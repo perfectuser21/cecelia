@@ -6,13 +6,15 @@ import { TERMINAL_STATUSES } from './task-status-transitions.js';
 import { tickTaskOwnershipSql } from './tick-task-ownership.js';
 import { nativeAgentOwnerSql } from './native-agent-authority.js';
 
+const ceceliaTask = `(tasks.payload->>'decomposition' IS NOT NULL
+  OR tasks.payload->>'requires_cortex' = 'true')`;
+
 export async function countCeceliaInProgress() {
   try {
     const result = await pool.query(`
       SELECT COUNT(*) FROM tasks
       WHERE status = 'in_progress'
-      AND (payload->>'decomposition' IS NOT NULL
-           OR payload->>'requires_cortex' = 'true')
+      AND ${ceceliaTask}
     `);
     return parseInt(result.rows[0].count, 10);
   } catch {
@@ -150,9 +152,28 @@ function recoveryExpired({ deadline, cleanup }, observedAt) {
     && new Date(end).toISOString() === deadline && new Date(final).toISOString() === cleanup;
 }
 
+// Only the monitor needs labels. Resolve them inside the baseline statement,
+// keeping the scheduler's count and candidate queries free of display fields.
+const runnerRows = `, (
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'id', tasks.id, 'title', tasks.title, 'task_type', tasks.task_type, 'started_at', tasks.started_at,
+    'account_id', tasks.payload->>'dispatched_account', 'model', tasks.payload->>'dispatched_model',
+    'zone', CASE WHEN scoped.id IS NULL THEN 'cecelia' ELSE 'taskPool' END,
+    'run_id', CASE WHEN (tasks.result#>>'{workflow_control,execution_stopped}') IS DISTINCT FROM 'true'
+      AND (current_run.id IS NULL OR (current_run.task_id=tasks.id AND current_run.status='running'
+        AND current_run.ended_at IS NULL AND current_run.result->'managed_coding_exit' IS NULL))
+      THEN run_key END
+  ) ORDER BY tasks.started_at NULLS LAST, tasks.id), '[]'::jsonb)
+  FROM tasks LEFT JOIN scoped ON scoped.id=tasks.id
+  CROSS JOIN LATERAL (SELECT COALESCE(tasks.payload->>'current_run_id', tasks.payload->>'run_id') AS run_key) binding
+  LEFT JOIN task_runs current_run ON current_run.run_id=run_key
+  WHERE tasks.status='in_progress' AND (scoped.id IS NOT NULL OR ${ceceliaTask})
+    AND ($2::uuid[] IS NULL OR tasks.id=ANY($2::uuid[]))
+) AS runners`;
+
 // Baseline and exclusion candidates share one PostgreSQL snapshot. Revalidation may
 // only retain that original exclusion set, never subtract newly appearing tasks.
-function ownershipQuery(stale = false) {
+function ownershipQuery({ stale = false, includeRunners = false } = {}) {
   const sameClaim = `l.source='claim' AND l.claimer=tasks.claimed_by
     AND l.claimed_at=tasks.claimed_at AND l.released_at IS NULL`;
   return `WITH scoped AS (
@@ -190,7 +211,8 @@ function ownershipQuery(stale = false) {
       AND NOT ${deterministicScriptSql('tasks')}`}
       AND ($2::uuid[] IS NULL OR tasks.id=ANY($2::uuid[]))
   ) SELECT count(*) AS count,
-    COALESCE(jsonb_agg(identity) FILTER (WHERE independent),'[]'::jsonb) AS independent_tasks FROM scoped`;
+    COALESCE(jsonb_agg(identity) FILTER (WHERE independent),'[]'::jsonb) AS independent_tasks
+    ${includeRunners ? runnerRows : ''} FROM scoped`;
 }
 
 export async function runtimeOwners() {
@@ -201,6 +223,7 @@ export async function runtimeOwners() {
     if (!Array.isArray(processes)) throw Error('registry observation unavailable');
     return {
       ok: true,
+      processes,
       ids: new Set([...processes.map(entry => entry.taskId), ...getTaskLaunchIds()]),
       runs: new Set(processes.map(entry => entry.runId)),
     };
@@ -210,32 +233,39 @@ export async function runtimeOwners() {
 }
 
 /** Only proven independent ownership subtracts from the original per-Task baseline. */
-export async function countAutoDispatchInProgress() {
+async function observeOwnership(includeRunners) {
   const observedAt = Date.now();
   const before = await runtimeOwners();
   let baseline;
   try {
-    baseline = (await pool.query(ownershipQuery(), [externalWorkerTypes, null, TERMINAL_STATUSES])).rows[0];
+    baseline = (await pool.query(ownershipQuery({ includeRunners }), [externalWorkerTypes, null, TERMINAL_STATUSES])).rows[0];
     if (!baseline || !Number.isSafeInteger(Number(baseline.count)) || Number(baseline.count) < 0) {
       throw Error('automatic pool baseline unavailable');
     }
   } catch (cause) {
     throw new Error('automatic pool ownership observation unavailable', { cause });
   }
-  const used = Number(baseline.count);
   const candidates = baseline.independent_tasks ?? [];
-  if (!before.ok || !Array.isArray(candidates) || candidates.length > used || candidates.length === 0) return used;
+  const retained = { baseline, excluded: new Set(), live: new Map() };
+  if (!before.ok || !Array.isArray(candidates) || candidates.length > Number(baseline.count)) return retained;
   try {
+    const live = includeRunners ? matchingRuns(before, baseline.runners) : new Map();
     const ids = candidates.map(item => item.id);
-    const checked = (await pool.query(ownershipQuery(), [externalWorkerTypes, ids, TERMINAL_STATUSES])).rows[0];
-    if (!Array.isArray(checked?.independent_tasks)) return used;
+    ids.push(...live.keys());
+    if (!ids.length) return retained;
+    const checked = (await pool.query(ownershipQuery({ includeRunners: live.size > 0 }), [externalWorkerTypes, ids, TERMINAL_STATUSES])).rows[0];
+    if (!Array.isArray(checked?.independent_tasks)) return retained;
     const after = await runtimeOwners();
-    if (!after.ok) return used;
-    const excluded = stableOwners(candidates, checked.independent_tasks, before, after, observedAt).length;
-    return used - excluded;
+    if (!after.ok) return retained;
+    const excluded = stableOwners(candidates, checked.independent_tasks, before, after, observedAt);
+    if (live.size) {
+      const confirmed = matchingRuns(after, checked.runners);
+      for (const [id, run] of live) if (confirmed.get(id) !== run) live.delete(id);
+    }
+    return { baseline, excluded: new Set(excluded.map(item => item.id)), live };
   } catch {
     // The baseline is known, but independent ownership is not: retain every slot.
-    return used;
+    return retained;
   }
 }
 
@@ -249,7 +279,7 @@ function stableOwners(candidates, confirmed, before, after, observedAt) {
 export async function staleOwnership(db) {
   const observedAt = Date.now();
   const before = await runtimeOwners();
-  const read = async ids => (await db.query(ownershipQuery(true), [externalWorkerTypes, ids, TERMINAL_STATUSES])).rows[0];
+  const read = async ids => (await db.query(ownershipQuery({ stale: true }), [externalWorkerTypes, ids, TERMINAL_STATUSES])).rows[0];
   const { count, independent_tasks: candidates } = await read(null);
   const total = Number(count);
   if (!Number.isSafeInteger(total) || total < 0 || !Array.isArray(candidates) || candidates.length > total) {
@@ -264,4 +294,27 @@ export async function staleOwnership(db) {
   } catch (error) {
     return { total, unresolved: candidates.length, error };
   }
+}
+
+function matchingRuns({ processes }, runners) {
+  const alive = new Map(processes.filter(p => p.alive === true).map(p => [p.taskId, p.runId]));
+  const matches = new Map();
+  for (const { id, run_id } of runners) {
+    if (run_id?.trim() && alive.get(id) === run_id) matches.set(id, run_id);
+  }
+  return matches;
+}
+
+export async function countAutoDispatchInProgress() {
+  const { baseline, excluded } = await observeOwnership(false);
+  return Number(baseline.count) - excluded.size;
+}
+
+export async function observeRunnerOwnership() {
+  const { baseline, excluded, live } = await observeOwnership(true);
+  const zones = { cecelia: [], taskPool: [] };
+  for (const { zone, run_id: _runId, ...row } of baseline.runners) {
+    if (!excluded.has(row.id)) zones[zone].push({ ...row, active: live.has(row.id) });
+  }
+  return zones;
 }

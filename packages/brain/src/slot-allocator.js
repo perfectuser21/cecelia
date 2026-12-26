@@ -234,13 +234,7 @@ function applySlotBuffer(newValue) {
 /** Reset buffer state (for testing) */
 function _resetSlotBuffer() { _previousPoolCBudget = null; }
 
-/**
- * Calculate the slot budget for each pool.
- * Called per-tick to determine how many auto-dispatches are allowed.
- *
- * @returns {Object} Budget breakdown with per-pool allocations
- */
-async function calculateSlotBudget() {
+export function readSlotCapacity() {
   const sessions = detectUserSessions();
   const userMode = detectUserMode(sessions);
   const userSlotsUsed = sessions.headed.length;
@@ -257,12 +251,21 @@ async function calculateSlotBudget() {
     ? getTotalEffectiveSlots()
     : resources.effectiveSlots;
 
+  const userReserve = userMode !== 'absent' ? USER_PRIORITY_HEADROOM : 0;
+  return { resources, schedulerMode, effectiveSlots, userSlotsUsed, userMode, userReserve };
+}
+
+/**
+ * Calculate the slot budget for each pool.
+ * Called per-tick to determine how many auto-dispatches are allowed.
+ *
+ * @returns {Object} Budget breakdown with per-pool allocations
+ */
+async function calculateSlotBudget() {
+  const { resources, schedulerMode, effectiveSlots, userSlotsUsed, userMode, userReserve } = readSlotCapacity();
   const ceceliaUsed = await countCeceliaInProgress();
   const autoDispatchUsed = await countAutoDispatchInProgress();
   const totalRunning = userSlotsUsed + ceceliaUsed + autoDispatchUsed;
-
-  // User reserve: 1 slot headroom when user is active
-  const userReserve = userMode !== 'absent' ? USER_PRIORITY_HEADROOM : 0;
 
   // Available = effective slots - actual running - user headroom
   const availableRaw = Math.max(0, effectiveSlots - totalRunning - userReserve);
