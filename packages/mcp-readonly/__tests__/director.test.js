@@ -272,6 +272,20 @@ it('注册后的项目、任务和交接工具通过受保护入口读取，隐�
   expect(fetch.mock.calls.every(([, opt]) => opt.method === 'GET')).toBe(true);
 });
 
+it('get_task_result 辅助事件记录失败不破坏回读并留下脱敏审计', async () => {
+  enable();
+  vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'internal-secret');
+  const records = [];
+  app = createDirectorApp({ aud, email, jwks, recordFailure: record => records.push(record) });
+  fetch.mockResolvedValueOnce(Response.json(parent))
+    .mockResolvedValueOnce(Response.json({ ...row, result: { summary: '已完成' } }))
+    .mockRejectedValueOnce(Error('https://private.example/?token=leak'));
+  const result = await invoke('get_task_result', { project_id: projectId, task_id: taskId });
+  expect(result.result).toEqual({ summary: '已完成' });
+  expect(records).toEqual([expect.objectContaining({ component: 'director_mcp', code: 'result_event_record_failed', task_id: taskId })]);
+  expect(JSON.stringify(records)).not.toMatch(/private\.example|internal-secret|token=leak/);
+});
+
 it('归档部门不能派工，已有同名任务只标记冲突', async () => {
   enable(true);
   replies({ ...area, archived: true });

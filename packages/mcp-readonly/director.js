@@ -58,12 +58,25 @@ async function readBrain({ path, schema }) {
 }
 
 const readRequest = z.union([InitializeRequestSchema, ListToolsRequestSchema, PingRequestSchema]);
+const eventMethods = new Set(['events/list', 'events/subscribe', 'events/unsubscribe']);
+const eventRequest = z.discriminatedUnion('method', [
+  z.object({ jsonrpc: z.literal('2.0'), id: z.union([z.string(), z.number()]), method: z.literal('events/list'),
+    params: z.object({ cursor: z.null().optional() }).strict().default({}) }).strict(),
+  z.object({ jsonrpc: z.literal('2.0'), id: z.union([z.string(), z.number()]), method: z.literal('events/subscribe'), params: z.object({
+    name: z.enum(['task.blocked', 'task.result_ready', 'task.decision_required']),
+    arguments: z.object({ project_id: z.string().uuid(), task_id: z.string().uuid().optional() }).strict(),
+    delivery: z.object({ mode: z.literal('webhook'), url: z.string().url(), secret: z.string() }).strict(), cursor: z.null(),
+  }).strict() }).strict(),
+  z.object({ jsonrpc: z.literal('2.0'), id: z.union([z.string(), z.number()]), method: z.literal('events/unsubscribe'),
+    params: z.object({ id: z.string().regex(/^sub_[0-9a-f]{40}$/) }).strict() }).strict(),
+]);
 
 function isRead(body, management) {
   if (body?.method === 'notifications/initialized') {
     return JSONRPCNotificationSchema.safeParse(body).success && InitializedNotificationSchema.safeParse(body).success;
   }
   if (!JSONRPCRequestSchema.safeParse(body).success) return false;
+  if (eventMethods.has(body.method)) return body.method === 'events/list';
   if (body.method !== 'tools/call') return readRequest.safeParse(body).success;
   if (!CallToolRequestSchema.safeParse(body).success) return false;
   const name = body.params.name;
@@ -77,8 +90,25 @@ function perMinute(limit) {
   });
 }
 
-async function handleMcp(req, res, management, run = fn => fn()) {
+function eventsConfigured(env = process.env) {
+  return env.DIRECTOR_MANAGEMENT_READS === '1' && Boolean(env.CECELIA_INTERNAL_TOKEN?.trim())
+    && Boolean(env.DIRECTOR_AREA_ID?.trim());
+}
+
+async function eventsReady() {
+  if (!eventsConfigured()) return false;
+  try {
+    const response = await fetch('http://127.0.0.1:5221/api/brain/internal/mcp-events/readiness', {
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { 'X-Internal-Token': process.env.CECELIA_INTERNAL_TOKEN },
+    });
+    return response.ok && (await response.json()).ready === true;
+  } catch { return false; }
+}
+
+async function handleMcp(req, res, management, run = fn => fn(), enableEvents = false) {
   const server = new McpServer({ name: 'cecelia-director', version: '1.0.0' });
+  if (enableEvents) server.server.registerCapabilities({ events: {} });
   for (const [name, tool] of Object.entries(tools)) {
     server.registerTool(name, {
       description: tool.description,
@@ -100,6 +130,8 @@ export function createDirectorApp({
   aud = process.env.DIRECTOR_ACCESS_AUD,
   email = process.env.DIRECTOR_ACCESS_EMAIL,
   jwks = createRemoteJWKSet(new URL('/cdn-cgi/access/certs', issuer)),
+  authenticate: authenticateOverride,
+  recordFailure = record => console.warn(JSON.stringify(record)),
 } = {}) {
   if (!aud?.trim() || !email?.trim()) {
     throw new Error('必须配置 DIRECTOR_ACCESS_AUD 和 DIRECTOR_ACCESS_EMAIL');
@@ -118,7 +150,7 @@ export function createDirectorApp({
     windowMs: 60_000, limit: 20, keyGenerator: () => 'director',
     standardHeaders: true, legacyHeaders: false, store: authStore,
   });
-  async function authenticate(req, res, next) {
+  async function authenticateJwt(req, res, next) {
     const resetAt = req.rateLimit.resetTime.getTime();
     try {
       const { payload } = await jwtVerify(req.get('Cf-Access-Jwt-Assertion'), jwks, {
@@ -131,15 +163,18 @@ export function createDirectorApp({
     if (Date.now() < resetAt) await authStore.decrement(req.rateLimit.key);
     next();
   }
+  const authenticate = authenticateOverride ?? authenticateJwt;
   function limitRequest(req, res, next) {
     res.locals.read = isRead(req.body, management);
     const limit = res.locals.read ? reads : writes;
     limit(req, res, next);
   }
-  function dispatch(req, res, next) {
+  async function dispatch(req, res, next) {
     if (Array.isArray(req.body)) return res.sendStatus(400);
+    if (eventMethods.has(req.body?.method)) return handleEvent(req, res).catch(next);
     if (!res.locals.read || req.body.method !== 'tools/call') {
-      return handleMcp(req, res, management).catch(next);
+      const enableEvents = req.body?.method === 'initialize' && await eventsReady();
+      return handleMcp(req, res, management, fn => fn(), enableEvents).catch(next);
     }
     if (res.destroyed) return;
     if (activeReads < 4) return startRead(req, res, next);
@@ -168,6 +203,31 @@ export function createDirectorApp({
     waitingReads.add(resume);
     res.once('close', cancel);
   }
+  async function handleEvent(req, res) {
+    if (!eventsConfigured()) return res.sendStatus(403);
+    if (!await eventsReady()) return res.sendStatus(503);
+    const parsed = eventRequest.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ jsonrpc: '2.0', id: req.body?.id ?? null,
+      error: { code: -32602, message: 'Invalid event parameters.' } });
+    let response;
+    try {
+      response = await fetch('http://127.0.0.1:5221/api/brain/internal/mcp-events', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12_000),
+        headers: { 'Content-Type': 'application/json', 'X-Internal-Token': process.env.CECELIA_INTERNAL_TOKEN },
+        body: JSON.stringify({ method: parsed.data.method, params: parsed.data.params ?? {}, principal: email,
+          area_id: process.env.DIRECTOR_AREA_ID }),
+      });
+    } catch {
+      recordFailure({ component: 'director_mcp', code: 'event_proxy_failed', method: parsed.data.method,
+        recorded_at: new Date().toISOString() });
+      return res.status(502).json({ jsonrpc: '2.0', id: req.body.id,
+        error: { code: -32603, message: 'Event request failed.' } });
+    }
+    const value = await response.json().catch(() => ({}));
+    if (!response.ok) return res.status(response.status >= 500 ? 502 : 400).json({ jsonrpc: '2.0', id: req.body.id,
+      error: { code: value.code ?? -32602, message: value.error ?? 'Event request failed.' } });
+    return res.json({ jsonrpc: '2.0', id: req.body.id, result: value });
+  }
   function release() {
     activeReads--;
     for (const resume of waitingReads) {
@@ -192,6 +252,15 @@ export function createDirectorApp({
       const answer = await tool.run(args);
       if (args.automation && args.automation.director_sha !== directorSha) throw new Error('现役版本不符');
       const candidate = answer.result?.ship_candidate;
+      if (name === 'get_task_result' && answer.result && process.env.CECELIA_INTERNAL_TOKEN) {
+        await fetch('http://127.0.0.1:5221/api/brain/internal/mcp-events/record-result', {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+          headers: { 'Content-Type': 'application/json', 'X-Internal-Token': process.env.CECELIA_INTERNAL_TOKEN },
+          body: JSON.stringify({ area_id: process.env.DIRECTOR_AREA_ID, project_id: args.project_id,
+            task_id: args.task_id, source_revision: directorSha ?? 'director-unversioned' }),
+        }).catch(() => recordFailure({ component: 'director_mcp', code: 'result_event_record_failed',
+          task_id: args.task_id, recorded_at: new Date().toISOString() }));
+      }
       if (name !== 'get_task_result' || candidate?.repo !== 'perfectuser21/cecelia') return answer;
       if (!answer.result.merge || !directorSha) return answer;
       const delivery = { ...answer.result.merge, director_sha: directorSha,
@@ -208,7 +277,7 @@ export function createDirectorApp({
     const registry = tool
       ? { ...management, [name]: { ...tool, run: args => run(() => execute(args)) } }
       : management;
-    handleMcp(req, res, registry, run).catch(next);
+    handleMcp(req, res, registry, run, false).catch(next);
   }
   const parse = express.json();
   app.post('/mcp', authLimit, authenticate, (req, res, next) => {

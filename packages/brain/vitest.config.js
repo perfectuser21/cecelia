@@ -15,6 +15,7 @@ export const INACTIVE_CONSCIOUSNESS_TESTS = [
 ];
 
 export const POSTGRES_INTEGRATION_TESTS = [
+  'src/__tests__/integration/mcp-events.pg.integration.test.js',
   'src/durable/__tests__/commander-action-store.pg.integration.test.js',
   'src/orchestrator/__tests__/commander-foundation-audit.pg.integration.test.js',
   'src/__tests__/integration/common-runner-device-quarantine.pg.integration.test.js',
