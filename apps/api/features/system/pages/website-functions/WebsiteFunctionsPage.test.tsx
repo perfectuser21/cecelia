@@ -20,7 +20,6 @@ describe('网站功能清单', () => {
     render(<WebsiteFunctionsPage />);
     fireEvent.change(screen.getByLabelText('搜索功能'), { target: { value: '/api/brain/conversations' } });
     expect(screen.queryAllByRole('article')).toHaveLength(0);
-    expect(screen.getByText(/38 条历史操作已退役/)).toBeVisible();
   });
 
   it('保留现有指挥页的读取功能，但不再用旧对话名称描述页面', () => {
@@ -38,8 +37,10 @@ describe('网站功能清单', () => {
     for (const category of ['查询', '输入', '变更', '输出']) {
       expect(screen.getByRole('button', { name: category, exact: true })).toBeVisible();
     }
-    expect(within(screen.getByRole('region', { name: '全站盘点数量' })).getByText('209')).toBeVisible();
+    expect(within(screen.getByRole('region', { name: '全站盘点数量' })).getByText('208')).toBeVisible();
     expect(screen.getByText(/可用数是已验收下限/)).toBeVisible();
+    expect(snapshot.rows.some(row => row['审计编号'] === 'DevGateMetrics:01')).toBe(true);
+    expect(screen.getByText(/39 条历史操作已退役/)).toBeVisible();
     expect(screen.getByText(/^盘点 2026-10-01/)).toBeVisible();
   });
 
@@ -48,7 +49,6 @@ describe('网站功能清单', () => {
     render(<WebsiteFunctionsPage />);
     fireEvent.change(screen.getByLabelText('搜索功能'), { target: { value: '旧质量运行控制台' } });
     expect(screen.queryAllByRole('article')).toHaveLength(0);
-    expect(screen.getByText(/38 条历史操作已退役/)).toBeVisible();
   });
 
   it('已退役模型页的历史回执不计入当前已验收操作', () => {
