@@ -10,6 +10,20 @@ import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 
+async function expectExit(pid, timeout) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error.code === 'ESRCH') return;
+      throw error;
+    }
+    await sleep(50);
+  }
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+}
+
 async function setup(t, installed = false) {
   const home = mkdtempSync(join(tmpdir(), 'pstack-cli-'));
   const cwd = join(home, 'work');
@@ -184,15 +198,7 @@ test('终端退出后继续运行，重复启动被拒，停止后无存活进�
   } finally {
     process.kill(guard, 'SIGCONT');
   }
-  for (let i = 0; i < 60; i++) {
-    try {
-      process.kill(client, 0);
-    } catch {
-      break;
-    }
-    await sleep(50);
-  }
-  assert.throws(() => process.kill(client, 0), { code: 'ESRCH' });
+  await expectExit(client, 3000);
   await assert.rejects(cli('stop'), /stale_lock_review_required/);
   const statePath = lock.slice(0, -5);
   const snapshot = readFileSync(statePath, 'utf8');
@@ -315,16 +321,7 @@ test('停止请求发布时换锁，不改投新进程也不删除新锁', async
   env.NODE_OPTIONS = '--require=' + hook;
   await assert.rejects(cli('stop'), /resume_identity_changed/);
   delete env.NODE_OPTIONS;
-  for (let i = 0; i < 150; i++) {
-    try {
-      process.kill(worker, 0);
-    } catch (error) {
-      if (error.code === 'ESRCH') break;
-      throw error;
-    }
-    await sleep(100);
-  }
-  assert.throws(() => process.kill(worker, 0), { code: 'ESRCH' });
+  await expectExit(worker, 15000);
   assert.equal(JSON.parse(readFileSync(file + '.stop')), worker);
   assert.equal(JSON.parse(readFileSync(file + '.lock')), process.pid);
 });
@@ -402,9 +399,10 @@ test('变基中拒绝工作树漂移、伪造现场和失权，并响应停止',
       const fixture = await conflict(child);
       const { cli, receipt, home, id } = fixture;
       const before = readFileSync(receipt + '.heartbeat', 'utf8');
-      await change(fixture);
       const lock = join(home, '.local/state/pstack', id + '.json.lock');
-      for (let i = 0; i < 200 && existsSync(lock); i++) await sleep(100);
+      const worker = JSON.parse(readFileSync(lock, 'utf8'));
+      await change(fixture);
+      await expectExit(worker, 20000);
       assert.ok(!existsSync(lock));
       assert.equal((await cli('status')).status, expected);
       assert.equal(readFileSync(receipt + '.heartbeat', 'utf8'), before);
