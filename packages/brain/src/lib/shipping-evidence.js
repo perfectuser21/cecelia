@@ -137,6 +137,124 @@ function reportLinksSql(rows, independent, trimWhitespaceSql, arrayElements, arr
 const bindingsSql = `CASE WHEN jsonb_typeof(candidate->'dod_evidence') = 'object'
   THEN candidate->'dod_evidence' ELSE '{}'::jsonb END`;
 
+const manifestScope = {
+  work_kind:'coding_mutation', executor:'codex', orchestrator:'codex-bridge',
+  director_request:true, repo:'cecelia', base_repo:'perfectuser21/cecelia',
+};
+const manifestRunId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const reportGroup = /^[A-Za-z0-9_-]+[.]log$/;
+const unsafeReportPath = /[\\\r\n]|\/[.]{1,2}\/|\/\//;
+const manifestIdentity = ['task_id','head_sha','actor','pr_url'];
+
+function requiresFrozenManifestCheck(task) {
+  const {ship_candidate:c, coding_pathway_verification:proof} = task.result;
+  const meta = c.evidence[0]?.path;
+  if (task.task_type !== 'codex_dev' || task.executor_kind !== 'external-worker'
+    || !Object.entries(manifestScope).every(([key, value]) => task.payload[key] === value)
+    || proof?.verdict !== 'pass' || !Array.isArray(proof.evidence)
+    || typeof meta !== 'string' || !meta.endsWith('meta.log')) return false;
+  const prefix = meta.slice(0, -'meta.log'.length);
+  const direct = proof.evidence.filter(row => typeof row?.sha256 === 'string'
+    && typeof c.dod_evidence[row.criterion] === 'string'
+    && c.dod_evidence[row.criterion].toLowerCase() === row.sha256);
+  const manifest = prefix + 'sha256.txt';
+  return direct.some(row => row.ref === manifest)
+    && c.evidence.some(file => independentReport(file)
+      ? !direct.some(row => row.ref === file.path && c.dod_evidence[row.criterion] === file.sha256)
+      : file != null && Object.hasOwn(file, 'base_sha'));
+}
+
+function validFrozenManifest(task, selection) {
+  const {ship_candidate:c, coding_pathway_verification:proof} = task.result;
+  const files = c.evidence, meta = files[0], manifest = files.at(-1);
+  const pairs = (files.length - 2) / 2;
+  if (!Number.isInteger(pairs) || pairs < 1 || typeof c.current_run_id !== 'string' || !manifestRunId.test(c.current_run_id)
+    || !manifestIdentity.every(key => typeof proof[key] === 'string' && proof[key] === c[key])
+    || proof.playbook !== selection.playbook || proof.source_revision !== selection.source_revision
+    || proof.evidence.length !== selection.acceptance.length) return false;
+
+  const paths = new Map(), hashes = new Set();
+  for (const file of files) {
+    if (typeof file?.path !== 'string' || unsafeReportPath.test(file.path) || paths.has(file.path) || hashes.has(file.sha256)
+      || typeof file.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(file.sha256)
+      || !file.base_sha || file.base_sha !== meta.base_sha || !file.verifier || file.verifier !== meta.verifier
+      || file.head_sha !== c.head_sha) return false;
+    paths.set(file.path, file.sha256);
+    hashes.add(file.sha256);
+  }
+  if (!proof.evidence.every((row, i) => row?.criterion === selection.acceptance[i]
+    && paths.has(row.ref) && paths.get(row.ref) === row.sha256 && c.dod_evidence[row.criterion] === row.sha256)
+    || !proof.evidence.some(row => row.ref === manifest.path)) return false;
+
+  const prefix = meta.path.slice(0, -'meta.log'.length);
+  if (manifest.path !== prefix + 'sha256.txt') return false;
+  const hash = createHash('sha256');
+  const append = file => hash.update(file.sha256 + '  ' + file.path + '\n');
+  // 冻结数组先列候选再列基线，原清单则从末组起逐组列基线和候选，最后列元数据。
+  for (let i = pairs; i > 0; i--) {
+    const base = files[i + pairs], candidate = files[i];
+    const suffix = base.path.slice((prefix + 'base-').length);
+    if (!reportGroup.test(suffix) || base.path !== prefix + 'base-' + suffix
+      || candidate.path !== prefix + 'candidate-' + suffix) return false;
+    append(base);
+    append(candidate);
+  }
+  append(meta);
+  return hash.digest('hex') === manifest.sha256;
+}
+
+function frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standard, independent}) {
+  const proof = "verification->'evidence'";
+  const files = "candidate->'evidence'";
+  const prefix = "left(candidate#>>'{evidence,0,path}',-length('meta.log'))";
+  const line = file => `(${file}->>'sha256') || '  ' || (${file}->>'path') || chr(10)`;
+  return `CASE WHEN tasks.task_type = 'codex_dev' AND to_jsonb(tasks)->>'executor_kind' = 'external-worker'
+    AND tasks.payload @> '${JSON.stringify(manifestScope)}'::jsonb AND verification->>'verdict' = 'pass'
+    AND candidate#>>'{evidence,0,path}' LIKE '%meta.log'
+    AND EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
+      WHERE v.row->>'ref' = ${prefix} || 'sha256.txt' AND jsonb_typeof(v.row->'sha256') = 'string'
+        AND jsonb_typeof(candidate->'dod_evidence'->(v.row->>'criterion')) = 'string'
+        AND v.row->>'sha256' = lower(candidate->'dod_evidence'->>(v.row->>'criterion')))
+    AND EXISTS (SELECT 1 FROM ${rows} AS item(value)
+      WHERE (item.value ? 'base_sha' AND NOT (${independent}))
+        OR ((${independent}) AND NOT EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
+          WHERE v.row->'ref' = item.value->'path' AND v.row->>'sha256' = lower(item.value->>'sha256')
+            AND candidate->'dod_evidence'->(v.row->>'criterion') = item.value->'sha256')))
+  THEN EXISTS (
+    WITH bundle AS (
+      SELECT ${files} AS files, ${files}->0 AS meta, ${files}->-1 AS manifest,
+        ${prefix} AS prefix,
+        (count(*)::int - 2) / 2 AS pairs
+      FROM ${rows} AS f(doc)
+      HAVING count(*) >= 4 AND count(*) % 2 = 0
+        AND count(DISTINCT doc->'path') = count(*) AND count(DISTINCT doc->'sha256') = count(*)
+        AND bool_and((doc->>'path' !~ '${unsafeReportPath.source}' AND doc->>'sha256' ~ '^[0-9a-f]{64}$'
+          AND jsonb_typeof(doc->'base_sha') = 'string' AND doc->'base_sha' = candidate#>'{evidence,0,base_sha}'
+          AND jsonb_typeof(doc->'verifier') = 'string' AND doc->'verifier' = candidate#>'{evidence,0,verifier}'
+          AND doc->'head_sha' = candidate->'head_sha') IS TRUE)
+    )
+    SELECT 1 FROM bundle
+    WHERE candidate->>'current_run_id' ~ '${manifestRunId.source}'
+      AND ${manifestIdentity.map(key => `verification->'${key}' = candidate->'${key}'`).join(' AND ')}
+      AND verification->'playbook' = coalesce(selection.code->'playbook', selection.code->'play')
+      AND verification->'source_revision' = coalesce(selection.code->'source_revision', selection.code->'upstream_sha')
+      AND ${acceptance} = (SELECT jsonb_agg(v.row->'criterion' ORDER BY ord) FROM ${arrayElements(proof)} WITH ORDINALITY AS v(row,ord))
+      AND ${arrayEvery(proof, `item.value->'sha256' = candidate->'dod_evidence'->(item.value->>'criterion')
+        AND EXISTS (SELECT 1 FROM ${rows} AS f(doc)
+          WHERE doc->'path' = item.value->'ref' AND doc->'sha256' = item.value->'sha256')`)}
+      AND manifest->>'path' = prefix || 'sha256.txt'
+      AND manifest->>'sha256' = (
+        SELECT encode(sha256(convert_to(string_agg(${line('base')} || ${line('head')}, '' ORDER BY i DESC)
+          || ${line('meta')}, 'UTF8')), 'hex')
+        FROM generate_series(1, pairs) AS idx(i)
+        CROSS JOIN LATERAL (SELECT files->(i+pairs) AS base, files->i AS head) AS pair
+        CROSS JOIN LATERAL (SELECT substr(base->>'path', length(prefix || 'base-') + 1) AS suffix) AS name
+        HAVING bool_and((suffix ~ '${reportGroup.source}' AND base->>'path' = prefix || 'base-' || suffix
+          AND head->>'path' = prefix || 'candidate-' || suffix) IS TRUE)
+      )
+  ) ELSE (${standard}) END`;
+}
+
 export function requiresDirectorRead(task) {
   return Boolean(task.payload?.director_request) || task.payload?.director_read_policy != null;
 }
@@ -177,7 +295,11 @@ export function shippingAssessment(task, selection) {
     || typeof c.dod_evidence !== 'object' || Array.isArray(c.dod_evidence)) return null;
 
   const linked = hasReportLinks(c);
-  if (linked ? !validReportLinks(task, selection.acceptance) : baselineReportError(c, selection)) return null;
+  if (linked) {
+    if (!validReportLinks(task, selection.acceptance)) return null;
+  } else if (requiresFrozenManifestCheck(task)) {
+    if (!validFrozenManifest(task, selection)) return null;
+  } else if (baselineReportError(c, selection)) return null;
   let verifier = null, base = payload.base_sha;
   const local = new Set(), failures = new Set();
   for (const item of c.evidence) {
@@ -241,6 +363,11 @@ export function preservesShippingEvidence(previous, candidate) {
 export function shippingSql({releasedEpoch, acceptance, actorSql, arrayElements, arrayEvery, nonblank, trimWhitespaceSql}) {
   const rows = arrayElements("candidate->'evidence'");
   const independent = "item.value ?| ARRAY['verifier','head_sha']";
+  const standard = `NOT EXISTS (SELECT 1 FROM ${rows} AS item(value)
+    WHERE (${independent}) AND item.value ? 'base_sha'
+      AND NOT EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) binding WHERE binding.value = item.value->'sha256')
+      AND NOT EXISTS (SELECT 1 FROM ${arrayElements(linksSql)} AS link(value)
+        WHERE link.value->'report_sha256' = item.value->'sha256' AND link.value->'verifier' = item.value->'verifier'))`;
   return `candidate->>'task_id' = tasks.id::text AND candidate->>'stage' = 'candidate'
     AND candidate->'schema_version' = '1'::jsonb AND candidate->>'pr_state' = 'OPEN'
     AND candidate->'merged' = 'false'::jsonb AND candidate->'actor' = ${actorSql}
@@ -274,6 +401,7 @@ export function shippingSql({releasedEpoch, acceptance, actorSql, arrayElements,
     AND terminal->'pending_criteria' = '[]'::jsonb
     AND ${terminalIdentity.map(key => `terminal->'${key}' = candidate->'${key}'`).join(' AND ')}
     AND (NOT (${linkFieldsSql}) OR ${reportLinksSql(rows, independent, trimWhitespaceSql, arrayElements, arrayEvery)})
+    AND ${frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standard, independent})}
     AND EXISTS (SELECT 1 FROM ${rows} AS item(value) WHERE ${independent})
     AND ${arrayEvery("candidate->'evidence'", `
       ${nonblank("item.value->'path'")} AND ${nonblank("item.value->'command'")} AND ${nonblank("item.value->'result'")}
@@ -283,10 +411,7 @@ export function shippingSql({releasedEpoch, acceptance, actorSql, arrayElements,
         AND item.value->>'head_sha' = candidate->>'head_sha' AND item.value->>'path' LIKE '/%'
         AND (NOT (item.value ? 'base_sha') OR (
           jsonb_typeof(item.value->'base_sha') = 'string' AND item.value->>'base_sha' ~ '^[0-9a-f]{40}$'
-          AND item.value->>'base_sha' <> candidate->>'head_sha'
-          AND (EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) binding WHERE binding.value = item.value->'sha256')
-            OR EXISTS (SELECT 1 FROM ${arrayElements(linksSql)} AS link(value)
-              WHERE link.value->'report_sha256' = item.value->'sha256' AND link.value->'verifier' = item.value->'verifier'))))
+          AND item.value->>'base_sha' <> candidate->>'head_sha'))
         AND upper(btrim(item.value->>'result',${trimWhitespaceSql})) IN ('PASS','PASS+NOTES')))`)}
     AND jsonb_typeof(candidate->'dod_evidence') = 'object'
     AND NOT EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) AS binding
