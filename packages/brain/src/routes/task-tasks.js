@@ -34,6 +34,7 @@ import { assertProjectRootForMultiTask } from '../lib/project-root-gate.js';
 import { governanceErrorResponse } from '../lib/governance-errors.js';
 import { registerTaskDependencyRoutes } from './task-dependencies.js';
 import { ACTIVE_DEDUP_STATUSES, findTaskTitleMatch, readTaskTitleWinner } from './task-title-dedup.js';
+import { requestDispatchWake } from '../lib/dispatch-wake.js';
 
 const router = Router();
 registerRetiredQaCancelRoute(router, pool);
@@ -342,6 +343,7 @@ router.post('/', async (req, res) => {
     // 顶层暴露 change_kind（与 gear 独立字段，两者均来自 payload 但语义完全分离）
     if (resolvedChangeKind !== null) responseBody.change_kind = resolvedChangeKind;
     res.status(201).json(responseBody);
+    if (initialStatus === 'queued') requestDispatchWake('task-created');
   } catch (err) {
     if (isAudioPlanFailure(err) || (err.status && err.code?.startsWith('canvas_'))) return res.status(err.status).json({ error: err.code, reason_code: err.code });
     if (err.code === 'task_type_retired') return res.status(410).json({error:err.code,task_type:err.task_type});

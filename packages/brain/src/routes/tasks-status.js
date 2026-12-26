@@ -21,6 +21,7 @@ import { resolveAllowedTransitions } from '../lib/task-status-transitions.js';
 import { afterTerminalTransition, isRelayTerminalStatus } from '../lib/task-terminal.js';
 import { getTaskType } from '../lib/task-type-registry.js';
 import { authoringMutationError } from '../workflow-authoring/task-guard.js';
+import { requestDispatchWake } from '../lib/dispatch-wake.js';
 
 export function registerTaskStatusRoutes(router) {
 
@@ -330,6 +331,10 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     if (becameRelayTerminal || handoffArrivedOnTerminal) {
       const hook = await pool.afterCommit(pool => afterTerminalTransition(pool, task_id, updatedTask?.status || status, { sessionId: req.headers['x-session-id'] || null }));
       relay = hook?.relay ?? null;
+    }
+
+    if (currentStatus === 'in_progress' && status && !isStatusNoop && status !== 'in_progress') {
+      await pool.afterCommit(() => requestDispatchWake('slot-released'));
     }
 
     if (status && !isStatusNoop) {
