@@ -160,7 +160,8 @@ function requiresFrozenManifestCheck(task) {
   const manifest = prefix + 'sha256.txt';
   return direct.some(row => row.ref === manifest)
     && c.evidence.some(file => independentReport(file)
-      && !direct.some(row => row.ref === file.path && c.dod_evidence[row.criterion] === file.sha256));
+      ? !direct.some(row => row.ref === file.path && c.dod_evidence[row.criterion] === file.sha256)
+      : file != null && Object.hasOwn(file, 'base_sha'));
 }
 
 function validFrozenManifest(task, selection) {
@@ -215,9 +216,10 @@ function frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standar
         AND jsonb_typeof(candidate->'dod_evidence'->(v.row->>'criterion')) = 'string'
         AND v.row->>'sha256' = lower(candidate->'dod_evidence'->>(v.row->>'criterion')))
     AND EXISTS (SELECT 1 FROM ${rows} AS item(value)
-      WHERE (${independent}) AND NOT EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
-        WHERE v.row->'ref' = item.value->'path' AND v.row->>'sha256' = lower(item.value->>'sha256')
-          AND candidate->'dod_evidence'->(v.row->>'criterion') = item.value->'sha256'))
+      WHERE (item.value ? 'base_sha' AND NOT (${independent}))
+        OR ((${independent}) AND NOT EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
+          WHERE v.row->'ref' = item.value->'path' AND v.row->>'sha256' = lower(item.value->>'sha256')
+            AND candidate->'dod_evidence'->(v.row->>'criterion') = item.value->'sha256')))
   THEN EXISTS (
     WITH bundle AS (
       SELECT ${files} AS files, ${files}->0 AS meta, ${files}->-1 AS manifest,
