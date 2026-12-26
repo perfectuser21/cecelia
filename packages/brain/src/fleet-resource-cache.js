@@ -14,6 +14,7 @@ import resourcePolicy from '../scripts/fleet-worker/attempt-resource-policy.cjs'
  *   - offline_reason: 'no_ping_grace_exceeded' | 'fetch_failed' | null
  */
 
+import { admitLateHealth, readPeriodicHealth } from './fleet-late-health.js';
 import { current } from './execution-directory/directory.js';
 import { workerBridgeUrlFor } from './machine-registry.js';
 import { calculatePhysicalCapacity } from './platform-utils.js';
@@ -44,25 +45,23 @@ export const SCRIPT_PRESSURE_LIMIT = 0.9;
 let _refreshTimer = null;
 let _refreshGeneration = 0;
 
-/**
- * 采集一台机器的资源状态
- * @param {object} server
- * @param {number|null} prevLastPingAt — 上次成功 ping 的时间戳（来自缓存）
- */
+const activeProbes = new Set();
 const WORKER_HEALTH_TIMEOUT_MS = 5_000;
+const WORKER_HEALTH_CUTOFF_MS = 8_000;
 
 /** 经 fleet-worker /health 采集一台 worker 的资源（映射为旧 stats 形状，公式零变化） */
-async function collectWorkerHttpStats(server, signal) {
+async function collectWorkerHttpStats(server, { signal, probe }) {
   const baseUrl = workerBridgeUrlFor(server.id, process.env);
   if (!baseUrl) throw new Error(`worker_url_unresolvable:${server.id}`);
   const response = await fetch(`${baseUrl}/health`, {
-    signal: signal ?? AbortSignal.timeout(WORKER_HEALTH_TIMEOUT_MS),
-    ...(signal ? { headers: { 'x-cecelia-script-pressure': '1' } } : {}),
+    signal,
+    ...(probe ? { redirect: 'error' } : { headers: { 'x-cecelia-script-pressure': '1' } }),
   });
   if (!response?.ok) throw new Error(`worker_health_http_${response?.status}`);
-  const health = await response.json();
+  const health = probe ? await readPeriodicHealth(response) : await response.json();
+  if (probe) Object.assign(probe, { baseUrl, response, health });
   const stats = parseWorkerResources(health, server.id);
-  if (!signal || !Object.hasOwn(health, 'script_pressure')) return stats;
+  if (probe || !Object.hasOwn(health, 'script_pressure')) return stats;
   const pressure = health.script_pressure;
   const checked = parseWorkerResources({
     ...health, observed_at: pressure?.observed_at,
@@ -76,14 +75,14 @@ async function collectWorkerHttpStats(server, signal) {
   return checked;
 }
 
-async function collectServerStats(server, prevLastPingAt, signal) {
+async function collectServerStats(server, prevLastPingAt, request) {
   try {
     // 2026-09-13 采集改 fleet-worker HTTP /health（handoff 202609131958 next_steps#1）：
     // 旧路径两条全是病——isLocal 采到【Brain 所在机】（Brain 迁 us-vps 后把 VPS 被
     // openclaw 邻居顶高的压力记在 us-mac-m4 头上 → effectiveSlots=0 → tick 永不派发）；
     // ssh 采集在 Brain 容器内无通路恒 offline。worker :5231 /health 自带 resources 段
     //（三台实测可达），且「health 可达」恰好就是「能接活」的正确语义。
-    const stats = await collectWorkerHttpStats(server, signal);
+    const stats = await collectWorkerHttpStats(server, request);
 
     const totalMemMB = Math.round(stats.memory.totalGB * 1024);
     const cpuCores = stats.cpu.cores;
@@ -106,25 +105,87 @@ async function collectServerStats(server, prevLastPingAt, signal) {
       admission_reason: null,
     };
   } catch (error) {
-    const now = Date.now();
-    const graceMs = getOfflineGraceMs();
-    // 从未成功 → fetch_failed；曾经成功但超出宽限 → no_ping_grace_exceeded
-    const offline_reason = (prevLastPingAt === null || prevLastPingAt === undefined)
-      ? 'fetch_failed'
-      : (now - prevLastPingAt > graceMs ? 'no_ping_grace_exceeded' : 'fetch_failed');
+    return offlineEntry(prevLastPingAt, error);
+  }
+}
 
-    return {
-      online: false,
-      stats: null,
-      physicalCapacity: 0,
-      effectiveSlots: 0,
-      pressure: 1,
-      lastUpdated: now,
-      last_ping_at: prevLastPingAt ?? null,   // 保留上次成功时间戳（如有）
-      offline_reason,
-      admission_reason: /^worker_health_[a-z_]+$/.test(error?.message)
-        ? error.message : 'worker_health_unavailable',
-    };
+function offlineEntry(prevLastPingAt, error) {
+  const now = Date.now();
+  const graceMs = getOfflineGraceMs();
+  // 从未成功 → fetch_failed；曾经成功但超出宽限 → no_ping_grace_exceeded
+  const offline_reason = (prevLastPingAt === null || prevLastPingAt === undefined)
+    ? 'fetch_failed'
+    : (now - prevLastPingAt > graceMs ? 'no_ping_grace_exceeded' : 'fetch_failed');
+
+  return {
+    online: false,
+    stats: null,
+    physicalCapacity: 0,
+    effectiveSlots: 0,
+    pressure: 1,
+    lastUpdated: now,
+    last_ping_at: prevLastPingAt ?? null,   // 保留上次成功时间戳（如有）
+    offline_reason,
+    admission_reason: /^worker_health_[a-z_]+$/.test(error?.message)
+      ? error.message : 'worker_health_unavailable',
+  };
+}
+
+async function refreshServer(server, snapshot, generation) {
+  const previous = _cache.get(server.id);
+  const lastPing = previous?.last_ping_at ?? null;
+  const controller = new AbortController();
+  const probe = { snapshot, node: server.node, startedAt: Date.now() };
+  const start = performance.now();
+  const elapsed = () => Math.max(Date.now() - probe.startedAt, performance.now() - start);
+  const pending = collectServerStats(server, lastPing, { signal: controller.signal, probe });
+  if (previous) scriptChecks.set(previous, pending);
+
+  function publish(entry) {
+    const next = { ...entry, id: server.id, role: server.role };
+    const high = previous?.scriptHigh ?? previous;
+    if (high?.pressure >= SCRIPT_PRESSURE_LIMIT && !cachedResourceReason(high)
+        && (!entry.online || entry.stats.observedAt <= high.stats.observedAt)) {
+      next.scriptHigh = high;
+      if (entry.pressure < SCRIPT_PRESSURE_LIMIT) scriptChecks.set(next, pending);
+    }
+    _cache.set(server.id, next);
+    return next;
+  }
+
+  // 五秒撤销容量，保留原连接。超时写入本身也是后续恢复所需的唯一缓存凭据。
+  let offline;
+  function expire() {
+    if (generation === _refreshGeneration && !offline && _cache.get(server.id) === previous) {
+      offline = publish(offlineEntry(lastPing));
+    }
+  }
+  const soft = setTimeout(expire, WORKER_HEALTH_TIMEOUT_MS);
+  const hard = setTimeout(() => controller.abort(), WORKER_HEALTH_CUTOFF_MS);
+  function cancel() {
+    if (previous && scriptChecks.get(previous) === pending) scriptChecks.delete(previous);
+    clearTimeout(soft);
+    clearTimeout(hard);
+    controller.abort();
+  }
+  activeProbes.add(cancel);
+  try {
+    const entry = await pending;
+    if (generation !== _refreshGeneration) return;
+    if (!offline && elapsed() < WORKER_HEALTH_TIMEOUT_MS) {
+      if (_cache.get(server.id) === previous) publish(entry);
+      return;
+    }
+    expire();
+    if (entry.online && offline && _cache.get(server.id) === offline
+        && !controller.signal.aborted && elapsed() < WORKER_HEALTH_CUTOFF_MS
+        && admitLateHealth(probe, previous) && elapsed() < WORKER_HEALTH_CUTOFF_MS) {
+      publish(entry);
+    }
+  } finally {
+    clearTimeout(soft);
+    clearTimeout(hard);
+    activeProbes.delete(cancel);
   }
 }
 
@@ -132,16 +193,16 @@ async function collectServerStats(server, prevLastPingAt, signal) {
  * 刷新所有编程机器的缓存
  */
 async function refreshFleetCache() {
-  let computeServers;
+  let computeServers, snapshot;
   try {
-    const snapshot = current();
+    snapshot = current();
     // 未发布/过期/不可读不代表成功空目录，保留之前的样本直到其自然过期。
     if (!snapshot || !Array.isArray(snapshot.nodes)) return;
     computeServers = snapshot.nodes.map(node => {
       if (!node || typeof node.canonical_id !== 'string' || !node.canonical_id) {
         throw new Error('fleet_directory_nodes_invalid');
       }
-      return { id: node.canonical_id, name: node.name };
+      return { id: node.canonical_id, node };
     });
   } catch {
     console.warn('[fleet-cache] 目录不可用，保留现有缓存');
@@ -152,23 +213,7 @@ async function refreshFleetCache() {
   const currentIds = new Set(computeServers.map(server => server.id));
   // 成功读取的成员关系立即生效，不能等其它worker采样结束才撤掉旧容量。
   for (const id of _cache.keys()) if (!currentIds.has(id)) _cache.delete(id);
-  await Promise.allSettled(computeServers.map(async server => {
-    const previous = _cache.get(server.id);
-    const pending = collectServerStats(server, previous?.last_ping_at ?? null);
-    if (previous) scriptChecks.set(previous, pending);
-    const entry = await pending;
-    // 保持原逐节点发布节奏，但只允许最新有效目录一轮写回。
-    if (generation === _refreshGeneration) {
-      const next = { ...entry, id: server.id, role: server.role };
-      const high = previous?.scriptHigh ?? previous;
-      if (high?.pressure >= SCRIPT_PRESSURE_LIMIT && !cachedResourceReason(high)
-          && (!entry.online || entry.stats.observedAt <= high.stats.observedAt)) {
-        next.scriptHigh = high;
-        if (entry.pressure < SCRIPT_PRESSURE_LIMIT) scriptChecks.set(next, pending);
-      }
-      _cache.set(server.id, next);
-    }
-  }));
+  await Promise.allSettled(computeServers.map(server => refreshServer(server, snapshot, generation)));
   // 较旧的并发采样不能复活已删除节点，或覆盖较新离线/健康结果。
   if (generation !== _refreshGeneration) return;
 
@@ -197,7 +242,7 @@ export async function recheckScriptPressure(target, deadline) {
     else timer = setTimeout(expire, remaining);
   });
   const check = Promise.race([
-    pending ?? collectServerStats(previous, previous.last_ping_at, controller.signal),
+    pending ?? collectServerStats(previous, previous.last_ping_at, { signal: controller.signal }),
     timeout,
   ]);
   if (!pending) scriptChecks.set(previous, check);
@@ -227,8 +272,11 @@ export async function recheckScriptPressure(target, deadline) {
 export function startFleetRefresh() {
   if (_refreshTimer) return;
   console.log(`[fleet-cache] 启动定时刷新 (${REFRESH_INTERVAL_MS / 1000}s, grace=${getOfflineGraceMs() / 60000}min)`);
-  refreshFleetCache(); // 立即采集一次
-  _refreshTimer = setInterval(refreshFleetCache, REFRESH_INTERVAL_MS);
+  const timer = setInterval(() => {
+    if (_refreshTimer === timer) return refreshFleetCache();
+  }, REFRESH_INTERVAL_MS);
+  _refreshTimer = timer;
+  refreshFleetCache();
 }
 
 /**
@@ -238,6 +286,9 @@ export function stopFleetRefresh() {
   if (_refreshTimer) {
     clearInterval(_refreshTimer);
     _refreshTimer = null;
+    ++_refreshGeneration;
+    for (const cancel of activeProbes) cancel();
+    activeProbes.clear();
   }
 }
 
