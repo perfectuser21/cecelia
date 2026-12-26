@@ -36,14 +36,17 @@ const eligible = `
 export function createLegacyManagedDeliveryReaper({ inspect } = {}) {
   let cursor = null;
   return async pool => {
-    const { rows } = await pool.query(`SELECT t.id, t.result->'ship_candidate' AS candidate
+    const { rows } = await pool.query(`SELECT t.id,t.status,t.task_type,t.executor_kind,t.claimed_by,t.payload,t.result
       ${source} ${eligible} AND ($1::uuid IS NULL OR t.id>$1) ORDER BY t.id LIMIT 10`, [cursor]);
     cursor = rows.length === 10 ? rows.at(-1).id : null;
     if (!rows.length) return;
     const { reconcileVerifiedMerge } = await import('./verified-merge-reconciliation.js');
+    const { readShippingEvidence } = await import('./coding-pathway-completion.js');
+    const { usesShippingEvidence } = await import('./shipping-evidence.js');
     for (const row of rows) {
       try {
-        await reconcileVerifiedMerge({ pool, taskId: row.id, managedDelivery: true, inspect, legacyCandidate: row.candidate });
+        if (usesShippingEvidence(row.result) && readShippingEvidence(row)?.pending_criteria.length !== 0) continue;
+        await reconcileVerifiedMerge({ pool, taskId: row.id, managedDelivery: true, inspect, legacyCandidate: row.result.ship_candidate });
       } catch (error) {
         console.warn('[legacy-managed-delivery] 复核未完成', row.id, error.code ?? 'unavailable');
       }
