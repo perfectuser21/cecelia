@@ -14,6 +14,27 @@ export const verifiedEnrollmentSql = `
     AND enrollment.trigger_source = 'node_onboarding'
     AND enrollment.payload->'node_onboarding' @> '{"mode":"enroll","reconciled":true}'::jsonb`;
 
+function settledRetrySql(alias) {
+  const payload = `${alias}.payload`;
+  const attempt = `${payload}#>'{script_attempts,0}'`;
+  return `(${payload}->'host_id' = ${payload}->'host'
+    AND ${payload}->'script_attempts' = jsonb_build_array(${attempt})
+    AND ${attempt}->'attempt' = '1'::jsonb
+    AND (${payload}->'script_run_id' = 'null'::jsonb OR
+      (${alias}.status = 'in_progress' AND ${payload}->>'script_run_id' = 'script-' || ${alias}.id || '-a2'))
+    AND EXISTS (
+      SELECT 1 FROM task_runs failed
+      JOIN task_events retry ON retry.task_id = failed.task_id AND retry.payload->>'run_id' = failed.run_id
+      WHERE failed.task_id = ${alias}.id AND failed.run_id = 'script-' || ${alias}.id || '-a1'
+        AND failed.run_id = ${attempt}->>'run_id'
+        AND failed.status IN ('failed','timeout') AND failed.ended_at IS NOT NULL
+        AND retry.event_type = 'script_attempt_failed' AND retry.payload->'will_retry' = 'true'::jsonb
+        AND retry.payload->'exit' = ${attempt}->'exit_code'
+        AND retry.payload->'timed_out' = ${attempt}->'timed_out'
+        AND retry.payload->'next_run_at' = ${payload}->'next_run_at'
+    ))`;
+}
+
 export function verifiedSampleSql(alias) {
   if (!/^[a-z_]+$/.test(alias)) throw new Error('unsafe table alias');
   const payload = `${alias}.payload`;
@@ -33,6 +54,8 @@ export function verifiedSampleSql(alias) {
           to_jsonb(extract(epoch FROM statement_timestamp() - ${lifetime}) * 1000)
           AND to_jsonb(extract(epoch FROM statement_timestamp()) * 1000)
         AND sample.evidence#>'{node_sample,payload}' = CASE
+          WHEN ${payload} ? 'script_attempts' AND ${settledRetrySql(alias)}
+            THEN ${payload} - ARRAY['routing_receipt_id','host_id','script_run_id','script_attempts','next_run_at']
           WHEN ${alias}.status = 'in_progress' THEN ${payload} - ARRAY['routing_receipt_id','host_id','script_run_id']
           ELSE ${payload} - 'routing_receipt_id' END
         AND machine.type = 'machine' AND machine.status = 'active'
