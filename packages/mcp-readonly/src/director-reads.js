@@ -8,7 +8,7 @@ const page = {
 };
 const short = z.string().max(256);
 const instant = z.iso.datetime({ offset: true }).nullish();
-const taskHead = z.object({
+export const taskHead = z.object({
   id, project_id: id, area_id: id.nullish(), title: z.string().max(1024),
   status: short, priority: short.nullish(), task_type: short.nullish(),
   started_at: instant, pr_merged_at: instant, updated_at: instant, completed_at: instant,
@@ -100,7 +100,7 @@ const reconciliation = z.union([
   }),
   z.object({ run_id: id, status: z.literal('failed'), dbos_status: z.literal('NOT_STARTED') }),
 ]);
-const verdict = z.object({ task_id: id, verdict: z.enum(['PASS', 'FAIL', 'PASS+NOTES', 'NEEDS_INPUT']) });
+export const verdict = z.object({ task_id: id, verdict: z.enum(['PASS', 'FAIL', 'PASS+NOTES', 'NEEDS_INPUT']) });
 
 function workflowResult(row) {
   const data = row.result ?? {};
