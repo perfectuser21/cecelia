@@ -1,7 +1,18 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
+import { createTask } from '../../actions.js';
 import { createOnboardingService } from '../service.js';
+import { createActionsWriterTables } from '../../__tests__/fixtures/actions-writer-pg.js';
+import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
+import { countAutoDispatchInProgress } from '../../lib/slot-ownership-count.js';
+import { claimDispatchCandidate } from '../../lib/project-dispatch.js';
+
+const store = vi.hoisted(() => ({ query: vi.fn() }));
+vi.mock('../../db.js', () => ({ default: store }));
+vi.mock('../../executor.js', () => ({ getActiveProcesses: () => [] }));
+vi.mock('../../drain.js', () => ({ getTaskLaunchIds: () => [] }));
+vi.mock('../../slot-allocator.js', () => ({ shouldBypassBackpressure: () => false }));
 
 const database = process.env.NODE_ONBOARDING_TEST_DB;
 const suite = database ? describe : describe.skip;
@@ -17,24 +28,28 @@ suite('机器接入真实数据库闭环（隔离 schema）', () => {
     admin = new pg.Pool({ connectionString: database });
     await admin.query(`CREATE SCHEMA ${schema}`);
     db = new pg.Pool({ connectionString: database, options: `-c search_path=${schema},public` });
-    await db.query(`CREATE TABLE tasks (
-      id uuid PRIMARY KEY, title text, task_type text, status text, payload jsonb,
-      result jsonb, error_message text, created_at timestamptz DEFAULT now(),
-      updated_at timestamptz DEFAULT now(), completed_at timestamptz,
-      parent_task_id uuid,claimed_by text,claimed_at timestamptz,started_at timestamptz
-    ); CREATE TABLE system_registry (
+    store.query.mockImplementation(db.query.bind(db));
+    await createActionsWriterTables(db);
+    await db.query(`ALTER TABLE tasks ADD COLUMN result jsonb, ADD COLUMN error_message text,
+      ADD COLUMN created_at timestamptz DEFAULT now(), ADD COLUMN updated_at timestamptz DEFAULT now(),
+      ADD COLUMN completed_at timestamptz, ADD COLUMN claimed_by text, ADD COLUMN claimed_at timestamptz,
+      ADD COLUMN started_at timestamptz, ADD COLUMN queued_at timestamptz DEFAULT now(), ADD COLUMN metadata jsonb;
+    CREATE TABLE workflows(id uuid, status text);
+    CREATE TABLE task_dependencies(from_task_id uuid, to_task_id uuid, edge_type text);
+    CREATE TABLE harness_gap_dependencies(source_task_id uuid, status text);
+    CREATE TABLE task_runs(id uuid, task_id uuid, run_id text, context jsonb, result jsonb,
+      status text, started_at timestamptz, ended_at timestamptz);
+    CREATE TABLE task_events(id uuid, task_id uuid, event_type text, payload jsonb);
+    CREATE TABLE task_leases(task_id uuid, source text, claimer text, claimed_at timestamptz,
+      lease_until timestamptz, released_at timestamptz);
+    CREATE TABLE device_locks(locked_by text, device_name text);
+    CREATE TABLE system_registry (
       id uuid PRIMARY KEY, type text, name text, description text, status text, metadata jsonb,
       created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(), UNIQUE(type,name)
     ); CREATE TABLE execution_nodes(machine_registry_id uuid PRIMARY KEY,current_version_id uuid)`);
-    const createTask = async args => {
-      const { rows } = await args.db.query(
-        `INSERT INTO tasks(id,title,task_type,status,payload,parent_task_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,
-        [randomUUID(), args.title, args.task_type, args.status??'queued',JSON.stringify(args.payload),args.parent_task_id??null]);
-      return { success: true, task: rows[0] };
-    };
-    service = createOnboardingService({ pool: db, createTask });
+    service = createOnboardingService({ pool: db });
   });
-  beforeEach(async () => { await db.query('TRUNCATE tasks, system_registry'); });
+  beforeEach(async () => { await db.query('TRUNCATE tasks, system_registry, workflows, work_routing_receipts'); });
   afterAll(async () => {
     await db?.end();
     if (admin) { if (schema) await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); }
@@ -167,5 +182,98 @@ suite('机器接入真实数据库闭环（隔离 schema）', () => {
     expect(tasks).toHaveLength(1);
     expect(tasks[0].payload.node_onboarding.id).toBe(v.id);
     expect((await service.list()).items).toHaveLength(1);
+  });
+
+  describe('健康采集独立脚本通道', () => {
+    const select = () => selectNextDispatchableTask(null, [], { codeOnly: true });
+
+    async function prepareProbe() {
+      const view = await service.create(input, key);
+      expect(await select()).toBeNull();
+      await finish(view);
+      await service.reconcile();
+      await db.query(`UPDATE system_registry SET metadata=jsonb_set(metadata,'{onboarding,next_probe_at}','"2020-01-01T00:00:00Z"')`);
+      return view;
+    }
+
+    async function schedule() {
+      const view = await prepareProbe();
+      expect((await service.scheduleProbes()).scheduled).toBe(1);
+      const { rows: [sample] } = await db.query("SELECT * FROM tasks WHERE status='queued'");
+      expect(sample.payload.node_onboarding.mode).toBe('sample');
+      return { view, sample };
+    }
+
+    it('通用池已占用时仍可选中和认领采集单，执行中不新增通用占用', async () => {
+      await db.query("INSERT INTO tasks(task_type,status,payload) VALUES('research','in_progress','{}')");
+      expect(await countAutoDispatchInProgress()).toBe(1);
+      const { sample } = await schedule();
+      const candidate = await select();
+      expect(candidate?.id).toBe(sample.id);
+      expect(await selectNextDispatchableTask(null, [], { excludeCode: true })).toBeNull();
+      expect((await claimDispatchCandidate(db, candidate, 'test', { codeOnly: true })).rowCount).toBe(1);
+      await db.query("UPDATE tasks SET status='in_progress' WHERE id=$1", [sample.id]);
+      expect(await countAutoDispatchInProgress()).toBe(1);
+    });
+
+    it('未找到接入原单的正式来源时不创建采集', async () => {
+      const view = await prepareProbe();
+      await db.query('DELETE FROM work_routing_receipts WHERE task_id=$1', [view.task_id]);
+      expect((await service.scheduleProbes()).scheduled).toBe(0);
+      expect((await db.query("SELECT id FROM tasks WHERE status='queued'")).rows).toHaveLength(0);
+    });
+
+    it('复制采集参数并自报同格式来源不能获得独立资格，也不能借用其他工作流', async () => {
+      const { sample, view } = await schedule();
+      await db.query("UPDATE tasks SET status='cancelled' WHERE id=$1", [sample.id]);
+      const attempt = sample.payload.node_onboarding.attempt + 1;
+      const forged = await createTask({
+        db, task_type: 'script_run', title: sample.title, allow_unscoped: true, source: 'api',
+        source_id: `node-onboarding:${view.id}:sample:${attempt}`,
+        trigger_source: 'node_onboarding', executor_kind: 'script',
+        payload: { ...sample.payload, node_onboarding: { ...sample.payload.node_onboarding, attempt } },
+      });
+      expect(forged.task.id).not.toBe(sample.id);
+      expect(await select()).toBeNull();
+      const workflow = randomUUID();
+      await db.query("INSERT INTO workflows VALUES($1,'active')", [workflow]);
+      const flags = { runtime_requires_llm: false, workflow_id: workflow };
+      await db.query('UPDATE tasks SET payload=payload || $2 WHERE id=$1', [forged.task.id, flags]);
+      expect(await select()).toBeNull();
+      await db.query("INSERT INTO tasks(task_type,status,payload) VALUES('script_run','queued',$1)", [flags]);
+      expect((await select()).payload).toEqual(flags);
+    });
+
+    it.each([
+      ['命令', { cmd: 'node other.mjs' }],
+      ['主机', { host: 'other-worker' }],
+      ['环境变量', { env: { TASK_ONBOARDING_REQUEST: 'changed' } }],
+      ['工作目录', { cwd: '/tmp' }],
+      ['产物路径', { artifact_paths: ['/tmp/other'] }],
+      ['超时限制', { timeout_sec: 3600 }],
+      ['模型调用', { requires_cortex: true }],
+    ])('更改%s后不再进入独立通道', async (_, patch) => {
+      const { sample } = await schedule();
+      expect((await select())?.id).toBe(sample.id);
+      await db.query('UPDATE tasks SET payload=payload || $2 WHERE id=$1', [sample.id, patch]);
+      expect(await select()).toBeNull();
+    });
+
+    it.each([
+      ['设备已停用', "UPDATE system_registry SET status='inactive' WHERE id=$1", 'machine'],
+      ['接入失效', "UPDATE tasks SET status='failed' WHERE id=$1", 'enroll'],
+      ['缺少接入回执', 'DELETE FROM work_routing_receipts WHERE task_id=$1', 'enroll'],
+      ['缺少采集回执', 'DELETE FROM work_routing_receipts WHERE task_id=$1', 'sample'],
+      ['采集授权过期', "UPDATE work_routing_receipts SET created_at=now()-interval '121 seconds' WHERE task_id=$1", 'sample'],
+      ['改写命令', `UPDATE tasks SET payload=jsonb_set(payload,'{cmd}','"node other.mjs"') WHERE id=$1`, 'sample'],
+    ])('选单后%s，重新选单和原子认领都拒绝', async (_, sql, target) => {
+      const { sample, view } = await schedule();
+      const candidate = await select();
+      expect(candidate?.id).toBe(sample.id);
+      const id = { machine: view.id, enroll: view.task_id, sample: sample.id }[target];
+      expect((await db.query(sql, [id])).rowCount).toBe(1);
+      expect(await select()).toBeNull();
+      expect((await claimDispatchCandidate(db, candidate, 'test', { codeOnly: true })).rowCount).toBe(0);
+    });
   });
 });
