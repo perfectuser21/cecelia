@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTempMigratedDb } from '../helpers/temp-migrated-db.js';
-import { createMcpEventService } from '../../lib/mcp-events.js';
+import { createMcpEventService, isReadableTaskResult } from '../../lib/mcp-events.js';
 
 const enabled = process.env.CI === 'true' && process.env.POSTGRES_INTEGRATION === '1';
 let fixture;
@@ -19,12 +19,30 @@ afterAll(async () => { if (fixture) await fixture.drop(); }, 30_000);
 
 describe.runIf(enabled)('MCP Events real PostgreSQL lifecycle', { concurrent: false }, () => {
   it('task result and real pending action writes create readable and decision events idempotently', async () => {
-    await fixture.pool.query("UPDATE tasks SET result=jsonb_build_object('summary','ready') WHERE id=$1", [ids.task]);
+    await fixture.pool.query("UPDATE tasks SET result=jsonb_build_object('common_runner',jsonb_build_object('run_id','run-1')) WHERE id=$1", [ids.task]);
+    expect((await fixture.pool.query("SELECT count(*)::int n FROM mcp_events WHERE task_id=$1 AND event_name='task.result_ready'", [ids.task])).rows[0].n).toBe(0);
+    await fixture.pool.query("UPDATE tasks SET result=result || jsonb_build_object('summary','ready') WHERE id=$1", [ids.task]);
     expect((await fixture.pool.query("SELECT data->>'result_state' state FROM mcp_events WHERE task_id=$1 AND event_name='task.result_ready'", [ids.task])).rows).toEqual([{ state: 'readable' }]);
     await fixture.pool.query("INSERT INTO pending_actions(action_type,params,status) VALUES('owner_decision',jsonb_build_object('task_id',$1::text),'pending_approval')", [ids.task]);
     expect((await fixture.pool.query("SELECT count(*)::int n FROM mcp_events WHERE task_id=$1 AND event_name='task.decision_required'", [ids.task])).rows[0].n).toBe(1);
     await fixture.pool.query('UPDATE tasks SET result=result WHERE id=$1', [ids.task]);
     expect((await fixture.pool.query("SELECT count(*)::int n FROM mcp_events WHERE task_id=$1 AND event_name='task.result_ready'", [ids.task])).rows[0].n).toBe(1);
+  });
+
+  it('keeps the JavaScript and PostgreSQL readable-result predicates equivalent', async () => {
+    const cases = [
+      ['in_progress', {}],
+      ['in_progress', { common_runner: { run_id: 'run-1' } }],
+      ['in_progress', { pending_resume: { status: 'queued' } }],
+      ['in_progress', { summary: 'ready' }],
+      ['in_progress', { handoff: { verdict: 'PASS' } }],
+      ['in_progress', { ship_candidate: { head_sha: 'a'.repeat(40) } }],
+      ['completed', {}],
+    ];
+    for (const [status, result] of cases) {
+      const sql = (await fixture.pool.query('SELECT task_result_is_readable($1,$2::jsonb) AS ready', [status, result])).rows[0].ready;
+      expect(sql).toBe(isReadableTaskResult({ status, result }));
+    }
   });
 
   it('one atomic lease owns a delivery and failures stop after five attempts', async () => {

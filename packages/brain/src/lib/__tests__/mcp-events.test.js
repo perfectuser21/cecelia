@@ -1,5 +1,6 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import { createMcpEventService, eventCatalog, isPublicAddress, prepareWebhook, startMcpEventDispatcher, validateCallbackUrl, validateWebhookSecret } from '../mcp-events.js';
+import { createMcpEventService, eventCatalog, isPublicAddress, isReadableTaskResult, prepareWebhook, secureWebhookPost, startMcpEventDispatcher, validateCallbackUrl, validateWebhookSecret } from '../mcp-events.js';
 
 const secret = 'whsec_' + Buffer.alloc(32, 7).toString('base64');
 
@@ -29,6 +30,42 @@ describe('MCP Events protocol primitives', () => {
     expect(request.headers['webhook-signature']).toMatch(/^v1,/);
     expect(request.headers['webhook-id']).toBe('evt_1');
     expect(JSON.parse(request.body)).toEqual(event);
+  });
+
+  it('rejects an oversized callback response exactly once without retaining its body', async () => {
+    const response = new EventEmitter();
+    response.statusCode = 200;
+    response.destroy = error => {
+      response.emit('error', error);
+      response.emit('aborted');
+      response.emit('close');
+    };
+    const requester = (_url, _options, onResponse) => {
+      const request = new EventEmitter();
+      request.end = () => {
+        onResponse(response);
+        response.emit('data', Buffer.alloc(16 * 1024 + 1, 97));
+      };
+      request.destroy = error => request.emit('error', error);
+      return request;
+    };
+    await expect(secureWebhookPost('https://events.example/cb', { headers: {}, body: '{}' }, {
+      resolver: async () => [{ address: '8.8.8.8', family: 4 }], requester,
+    })).rejects.toThrow('callback_response_too_large');
+  });
+
+  it('recognizes business-readable results but rejects runner bookkeeping', () => {
+    for (const result of [
+      { common_runner: { run_id: 'run-1' } },
+      { foundation_runner: { run_id: 'run-1' }, foundation_agent_process: { status: 'running' } },
+      { pending_resume: { status: 'queued' } },
+    ]) expect(isReadableTaskResult({ status: 'in_progress', result })).toBe(false);
+    for (const row of [
+      { status: 'in_progress', result: { summary: 'business result' } },
+      { status: 'in_progress', result: { handoff: { verdict: 'PASS' } } },
+      { status: 'in_progress', result: { ship_candidate: { head_sha: 'a'.repeat(40) } } },
+      { status: 'completed', result: {} },
+    ]) expect(isReadableTaskResult(row)).toBe(true);
   });
 });
 

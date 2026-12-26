@@ -77,29 +77,68 @@ async function resolvePublic(hostname, resolver = lookup) {
   return rows;
 }
 
-export async function secureWebhookPost(urlValue, request, { resolver = lookup, timeout = 10_000 } = {}) {
+export async function secureWebhookPost(urlValue, request, { resolver = lookup, timeout = 10_000, requester = https.request } = {}) {
   const url = validateCallbackUrl(urlValue);
   const addresses = await resolvePublic(url.hostname, resolver);
   let cursor = 0;
   return new Promise((resolve, reject) => {
-    const req = https.request(url, { method: 'POST', headers: request.headers, timeout, agent: false,
+    let settled = false;
+    const settle = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      callback(value);
+    };
+    const req = requester(url, { method: 'POST', headers: request.headers, timeout, agent: false,
       lookup: (_host, options, callback) => {
         const row = addresses[cursor++ % addresses.length];
         callback(null, options?.all ? addresses : row.address, options?.all ? undefined : row.family);
       },
     }, response => {
       const chunks = []; let size = 0;
+      const rejectResponse = error => {
+        chunks.length = 0;
+        settle(reject, error instanceof Error ? error : Error('callback_response_interrupted'));
+      };
+      response.once('error', rejectResponse);
+      response.once('aborted', () => rejectResponse(Error('callback_response_aborted')));
+      response.once('close', () => {
+        if (!response.complete) rejectResponse(Error('callback_response_closed'));
+      });
       response.on('data', chunk => {
+        if (settled) return;
         size += chunk.length;
-        if (size > 16 * 1024) { response.destroy(Error('callback_response_too_large')); return; }
+        if (size > 16 * 1024) {
+          const error = Error('callback_response_too_large');
+          rejectResponse(error);
+          response.destroy(error);
+          return;
+        }
         chunks.push(chunk);
       });
-      response.on('end', () => resolve({ accepted: response.statusCode >= 200 && response.statusCode < 300,
+      response.on('end', () => settle(resolve, { accepted: response.statusCode >= 200 && response.statusCode < 300,
         status: response.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
     });
     req.on('timeout', () => req.destroy(Error('callback_timeout')));
-    req.on('error', reject); req.end(request.body);
+    req.on('error', error => settle(reject, error)); req.end(request.body);
   });
+}
+
+const TERMINAL_TASK_STATUSES = new Set(['completed', 'completed_no_pr']);
+const TERMINAL_RESULT_STATUSES = new Set(['completed', 'success', 'failed']);
+
+export function isReadableTaskResult({ status, result }) {
+  if (TERMINAL_TASK_STATUSES.has(status)) return true;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
+  if (typeof result.summary === 'string' && result.summary.trim()) return true;
+  if (TERMINAL_RESULT_STATUSES.has(result.status)) return true;
+  return ['handoff', 'ship_candidate', 'ship_terminal', 'director_delivery', 'foundation_reconciliation']
+    .some(key => result[key] && typeof result[key] === 'object' && !Array.isArray(result[key]) && Object.keys(result[key]).length > 0)
+    || typeof result.merge?.merged_at === 'string';
+}
+
+function resultAcceptance(task) {
+  return task.pr_merged_at || task.result?.merge?.merged_at || task.result?.ship_terminal?.merge_sha
+    ? 'code_merged' : 'runtime_accepted';
 }
 
 function canonical(value) {
@@ -171,8 +210,8 @@ export function createMcpEventService({ pool, secretBox, decryptSecret, deliver 
     await authorize({ area_id, project_id, task_id });
     const { rows } = await pool.query(`SELECT id,project_id,status,pr_merged_at,result FROM tasks WHERE id=$1 AND project_id=$2`, [task_id, project_id]);
     const task = rows[0];
-    if (!task?.result || Object.keys(task.result).length === 0) throw Error('task_result_not_readable');
-    const acceptance = task.pr_merged_at || task.result?.merge?.merged_at || task.result?.ship_candidate?.merge_sha ? 'code_merged' : 'runtime_accepted';
+    if (!task || !isReadableTaskResult(task)) throw Error('task_result_not_readable');
+    const acceptance = resultAcceptance(task);
     return recordEvent({ name: 'task.result_ready', project_id, task_id,
       data: { project_id, task_id, result_state: task.status === 'completed' ? 'completed' : 'readable', acceptance }, source_revision });
   }

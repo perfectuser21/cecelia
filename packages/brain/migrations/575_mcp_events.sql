@@ -52,6 +52,22 @@ CREATE TABLE IF NOT EXISTS mcp_event_delivery_attempts (
 
 CREATE INDEX IF NOT EXISTS idx_mcp_delivery_due ON mcp_event_delivery_attempts(next_attempt_at) WHERE status IN ('pending','retry');
 
+CREATE OR REPLACE FUNCTION task_result_is_readable(task_status TEXT, task_result JSONB) RETURNS BOOLEAN
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT task_status IN ('completed','completed_no_pr') OR (
+    jsonb_typeof(task_result) = 'object' AND COALESCE((
+      NULLIF(BTRIM(task_result->>'summary'),'') IS NOT NULL
+      OR task_result->>'status' IN ('completed','success','failed')
+      OR COALESCE(jsonb_typeof(task_result->'handoff') = 'object' AND task_result->'handoff' <> '{}'::jsonb,FALSE)
+      OR COALESCE(jsonb_typeof(task_result->'ship_candidate') = 'object' AND task_result->'ship_candidate' <> '{}'::jsonb,FALSE)
+      OR COALESCE(jsonb_typeof(task_result->'ship_terminal') = 'object' AND task_result->'ship_terminal' <> '{}'::jsonb,FALSE)
+      OR COALESCE(jsonb_typeof(task_result->'director_delivery') = 'object' AND task_result->'director_delivery' <> '{}'::jsonb,FALSE)
+      OR COALESCE(jsonb_typeof(task_result->'foundation_reconciliation') = 'object' AND task_result->'foundation_reconciliation' <> '{}'::jsonb,FALSE)
+      OR NULLIF(task_result#>>'{merge,merged_at}','') IS NOT NULL
+    ),FALSE)
+  )
+$$;
+
 CREATE OR REPLACE FUNCTION record_task_mcp_event() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE ev_name TEXT; event_data JSONB; event_id TEXT; revision TEXT;
 BEGIN
@@ -61,9 +77,10 @@ BEGIN
   ELSIF NEW.status IS DISTINCT FROM OLD.status AND NEW.status = 'blocked' THEN
     ev_name := 'task.blocked'; event_data := jsonb_build_object('project_id',NEW.project_id,'task_id',NEW.id,'reason_code',COALESCE(NEW.blocked_reason,NEW.error_message,'blocked'));
   ELSIF NEW.status IS DISTINCT FROM OLD.status AND NEW.status IN ('completed','completed_no_pr') THEN
-    ev_name := 'task.result_ready'; event_data := jsonb_build_object('project_id',NEW.project_id,'task_id',NEW.id,'result_state','completed','acceptance',CASE WHEN NEW.pr_merged_at IS NOT NULL THEN 'code_merged' ELSE 'runtime_accepted' END);
-  ELSIF NEW.result IS DISTINCT FROM OLD.result AND NEW.result IS NOT NULL AND NEW.result <> '{}'::jsonb THEN
-    ev_name := 'task.result_ready'; event_data := jsonb_build_object('project_id',NEW.project_id,'task_id',NEW.id,'result_state','readable','acceptance',CASE WHEN NEW.pr_merged_at IS NOT NULL OR NEW.result#>>'{merge,merged_at}' IS NOT NULL OR NEW.result#>>'{ship_candidate,merge_sha}' IS NOT NULL THEN 'code_merged' ELSE 'runtime_accepted' END);
+    ev_name := 'task.result_ready'; event_data := jsonb_build_object('project_id',NEW.project_id,'task_id',NEW.id,'result_state','completed','acceptance',CASE WHEN NEW.pr_merged_at IS NOT NULL OR NULLIF(NEW.result#>>'{merge,merged_at}','') IS NOT NULL OR NULLIF(NEW.result#>>'{ship_terminal,merge_sha}','') IS NOT NULL THEN 'code_merged' ELSE 'runtime_accepted' END);
+  ELSIF NEW.result IS DISTINCT FROM OLD.result AND task_result_is_readable(NEW.status,NEW.result)
+        AND NOT task_result_is_readable(OLD.status,OLD.result) THEN
+    ev_name := 'task.result_ready'; event_data := jsonb_build_object('project_id',NEW.project_id,'task_id',NEW.id,'result_state','readable','acceptance',CASE WHEN NEW.pr_merged_at IS NOT NULL OR NULLIF(NEW.result#>>'{merge,merged_at}','') IS NOT NULL OR NULLIF(NEW.result#>>'{ship_terminal,merge_sha}','') IS NOT NULL THEN 'code_merged' ELSE 'runtime_accepted' END);
   ELSE RETURN NEW;
   END IF;
   revision := NEW.updated_at::text || ':' || NEW.status;
