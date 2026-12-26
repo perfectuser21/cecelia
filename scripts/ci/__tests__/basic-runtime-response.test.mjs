@@ -33,7 +33,7 @@ function runResponseCase(scenario) {
       const {appendFileSync} = require('node:fs');
       const scenario = process.env.RUNTIME_RESPONSE_CASE;
       const server = createServer((req, res) => {
-        appendFileSync(process.env.RUNTIME_RESPONSE_REQUESTS, req.url + '\\n');
+        appendFileSync(process.env.RUNTIME_RESPONSE_REQUESTS, req.method + ' ' + req.url + '\\n');
         res.setHeader('Content-Type', 'application/json');
         let body;
         if (req.url === '/') {
@@ -42,6 +42,8 @@ function runResponseCase(scenario) {
         } else if (req.url === '/api/brain/health') {
           res.statusCode = scenario === 'health-http' ? 503 : 200;
           body = {status: scenario === 'health-status' ? 'unknown' : scenario === 'degraded' ? 'degraded' : 'healthy', runtime: {isolated: true, background_automation: false}};
+        } else if (req.url === '/api/brain/task-intake') {
+          res.statusCode = scenario === 'active-' + req.method ? 200 : 404;
         } else {
           // 明确停止在任务边界，避免为后续业务复制另一个冒烟实现。
           res.statusCode = 418;
@@ -65,11 +67,12 @@ function runResponseCase(scenario) {
   } finally { rmSync(root, {recursive: true, force: true}); }
 }
 
-for (const scenario of ['root-http', 'root-service', 'root-status', 'health-http', 'health-status']) {
+for (const scenario of ['root-http', 'root-service', 'root-status', 'health-http', 'health-status', 'active-GET', 'active-POST']) {
   test(`现役运行冒烟拒绝响应合同错误：${scenario}`, () => {
     const result = runResponseCase(scenario);
-    assert.ok(result.requests.includes('/'), '必须实际请求本人服务的根路径');
-    assert.ok(!result.requests.includes('/api/brain/tasks'), '响应合同错误后不得进入任务写入');
+    assert.ok(result.requests.includes('GET /'), '必须实际请求本人服务的根路径');
+    if (scenario.startsWith('active-')) assert.match(result.stderr, /不应再进入中央交办接口/);
+    assert.ok(!result.requests.some(request => request.endsWith(' /api/brain/tasks')), '响应合同错误后不得进入任务写入');
     assert.doesNotMatch(result.stderr, /response-fixture-task-boundary/);
   });
 }
@@ -77,7 +80,10 @@ for (const scenario of ['root-http', 'root-service', 'root-status', 'health-http
 for (const scenario of ['healthy', 'degraded']) {
   test(`根路径和${scenario}健康响应合格后进入任务合同`, () => {
     const result = runResponseCase(scenario);
-    assert.deepEqual(result.requests, ['/', '/api/brain/health', '/api/brain/tasks']);
+    assert.deepEqual(result.requests, [
+      'GET /', 'GET /api/brain/health', 'GET /api/brain/task-intake',
+      'POST /api/brain/task-intake', 'POST /api/brain/tasks',
+    ]);
     assert.match(result.stderr, /response-fixture-task-boundary/);
   });
 }
