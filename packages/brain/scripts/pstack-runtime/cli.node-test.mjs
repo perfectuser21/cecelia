@@ -3,12 +3,26 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cpSync, readFileSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { chmodSync, cpSync, readFileSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
+
+async function expectExit(pid, timeout) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error.code === 'ESRCH') return;
+      throw error;
+    }
+    await sleep(50);
+  }
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+}
 
 async function setup(t, installed = false) {
   const home = mkdtempSync(join(tmpdir(), 'pstack-cli-'));
@@ -110,7 +124,13 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
       env.PSTACK_CODEX_BIN,
       `#!/usr/bin/env node
 if(process.argv.includes('--version')) console.log('codex-cli 1.0');
-else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{},1000);}
+else require('readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method,params}=JSON.parse(line);
+  if(!id)return;
+  if(method==='thread/goal/set') require('fs').writeFileSync('alive',String(process.pid));
+  const result={thread:{id:'test-thread',cwd:process.cwd(),ephemeral:false},goal:params};
+  console.log(JSON.stringify({id,result}));
+});
 `,
       { mode: 0o700 },
     );
@@ -122,7 +142,7 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
     server.close();
     rmSync(home, { recursive: true, force: true });
   });
-  return { cli, cwd, home, id, owners, receipt, env };
+  return { cli, cwd, home, id, owners, receipt, env, git, task };
 }
 
 test(
@@ -178,15 +198,7 @@ test('终端退出后继续运行，重复启动被拒，停止后无存活进�
   } finally {
     process.kill(guard, 'SIGCONT');
   }
-  for (let i = 0; i < 60; i++) {
-    try {
-      process.kill(client, 0);
-    } catch {
-      break;
-    }
-    await sleep(50);
-  }
-  assert.throws(() => process.kill(client, 0), { code: 'ESRCH' });
+  await expectExit(client, 3000);
   await assert.rejects(cli('stop'), /stale_lock_review_required/);
   const statePath = lock.slice(0, -5);
   const snapshot = readFileSync(statePath, 'utf8');
@@ -309,16 +321,102 @@ test('停止请求发布时换锁，不改投新进程也不删除新锁', async
   env.NODE_OPTIONS = '--require=' + hook;
   await assert.rejects(cli('stop'), /resume_identity_changed/);
   delete env.NODE_OPTIONS;
-  for (let i = 0; i < 150; i++) {
-    try {
-      process.kill(worker, 0);
-    } catch (error) {
-      if (error.code === 'ESRCH') break;
-      throw error;
-    }
-    await sleep(100);
-  }
-  assert.throws(() => process.kill(worker, 0), { code: 'ESRCH' });
+  await expectExit(worker, 15000);
   assert.equal(JSON.parse(readFileSync(file + '.stop')), worker);
   assert.equal(JSON.parse(readFileSync(file + '.lock')), process.pid);
+});
+
+async function conflict(t) {
+  const fixture = await setup(t, true);
+  const { git, cwd, home, cli, receipt } = fixture;
+  git('config', 'user.name', 'test');
+  git('config', 'user.email', 'test@example.com');
+  const work = (...args) => git('-C', cwd, ...args).toString().trim();
+  for (const dir of [home, cwd]) {
+    writeFileSync(join(dir, 'file'), dir);
+    git('-C', dir, 'add', 'file');
+    git('-C', dir, 'commit', '-qm', 'edit');
+  }
+  const target = git('rev-parse', 'HEAD').toString().trim();
+  await cli('start');
+  const client = () => readFileSync(join(cwd, 'alive'), 'utf8');
+  for (let i = 0; i < 100 && !existsSync(join(cwd, 'alive')); i++) await sleep(50);
+  const pid = client();
+  const heartbeat = () => JSON.parse(readFileSync(receipt + '.heartbeat')).confirmed_at;
+  const pulse = async () => {
+    const previous = heartbeat();
+    for (let i = 0; i < 300 && heartbeat() === previous; i++) await sleep(50);
+    const status = await cli('status');
+    assert.equal(status.status, 'running');
+    assert.notEqual(heartbeat(), previous);
+    assert.equal(status.threadId, 'test-thread');
+    assert.equal(client(), pid);
+  };
+  assert.throws(() => work('rebase', target), /CONFLICT|could not apply/);
+  assert.equal(work('branch', '--show-current'), '');
+  assert.equal(work('rev-parse', 'REBASE_HEAD'), work('rev-parse', 'cp-runtime'));
+  return { ...fixture, work, pulse };
+}
+
+test('隔离安装的 Codex 在原树变基冲突及恢复后持续续租', async (t) => {
+  const { cli, work, pulse, owners } = await conflict(t);
+  await pulse();
+  writeFileSync(join(work('rev-parse', '--show-toplevel'), 'file'), 'resolved');
+  work('add', 'file');
+  work('-c', 'core.editor=true', 'rebase', '--continue');
+  assert.equal(work('branch', '--show-current'), 'cp-runtime');
+  await pulse();
+  assert.equal(owners.size, 1);
+  assert.equal((await cli('stop')).status, 'stopped');
+});
+
+test('原树冲突解决后先提交再继续变基仍能续租', async (t) => {
+  const { cli, work, pulse, cwd } = await conflict(t);
+  writeFileSync(join(cwd, 'file'), 'resolved');
+  work('add', 'file');
+  work('commit', '-qm', 'resolve');
+  await pulse();
+  work('rebase', '--continue');
+  assert.equal(work('branch', '--show-current'), 'cp-runtime');
+  assert.equal((await cli('stop')).status, 'stopped');
+});
+
+test('变基中拒绝工作树漂移、伪造现场和失权，并响应停止', { concurrency: 4 }, async (t) => {
+  const cases = [
+    ['普通分离', ({ work }) => {
+      work('rebase', '--quit');
+    }],
+    ['伪造变基', ({ work }) => {
+      const target = work('rev-parse', 'HEAD');
+      work('checkout', '-f', '--detach', 'cp-runtime');
+      work('checkout', '--detach', target);
+    }],
+    ['他人可写的变基记录', ({ work }) => {
+      chmodSync(work('rev-parse', '--git-path', 'rebase-merge/head-name'), 0o666);
+    }],
+    ['伪造停止提交', ({ work }) => {
+      const base = work('merge-base', 'HEAD', 'cp-runtime');
+      for (const name of ['REBASE_HEAD', 'rebase-merge/stopped-sha'])
+        writeFileSync(work('rev-parse', '--git-path', name), base + '\n');
+    }],
+    ['原分支漂移', ({ work }) => work('update-ref', 'refs/heads/cp-runtime', 'HEAD')],
+    ['元数据冒名', ({ work }) => writeFileSync(work('rev-parse', '--git-path', 'rebase-merge/head-name'), 'refs/heads/cp-other\n')],
+    ['仓库漂移', ({ work }) => work('remote', 'set-url', 'origin', 'https://github.com/perfectuser21/other')],
+    ['改派', ({ task }) => (task.claimed_by = 'other'), 'authority_changed'],
+    ['停止', async ({ cli }) => assert.equal((await cli('stop')).status, 'stopped'), 'stopped'],
+  ];
+  await Promise.all(cases.map(([name, change, expected = 'workspace_invalid']) =>
+    t.test(name, async (child) => {
+      const fixture = await conflict(child);
+      const { cli, receipt, home, id } = fixture;
+      const before = readFileSync(receipt + '.heartbeat', 'utf8');
+      const lock = join(home, '.local/state/pstack', id + '.json.lock');
+      const worker = JSON.parse(readFileSync(lock, 'utf8'));
+      await change(fixture);
+      await expectExit(worker, 20000);
+      assert.ok(!existsSync(lock));
+      assert.equal((await cli('status')).status, expected);
+      assert.equal(readFileSync(receipt + '.heartbeat', 'utf8'), before);
+    }),
+  ));
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { fork, execFileSync, spawnSync } from 'node:child_process';
+import { fork, spawnSync } from 'node:child_process';
 import {
   lstatSync,
   openSync,
@@ -12,13 +12,13 @@ import {
   mkdirSync,
   unlinkSync,
   existsSync,
-  realpathSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runClient, probeClient } from './adapter.mjs';
+import { workspace } from './workspace.mjs';
 import { supervise } from './supervise.mjs';
 import { installedOnMac, launchEnvironment, submit } from './launch.mjs';
 
@@ -96,25 +96,6 @@ async function request(url, options = {}) {
   }
 }
 
-function workspace() {
-  const clean = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('GIT_')));
-  const git = (...args) =>
-    execFileSync('git', ['--no-replace-objects', ...args], { encoding: 'utf8', env: clean }).trim();
-  const remote = git('remote', 'get-url', 'origin');
-  const repo =
-    /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)perfectuser21\/([\w.-]+?)(?:\.git)?$/.exec(
-      remote,
-    )?.[1];
-  const branch = git('branch', '--show-current');
-  if (
-    !repo ||
-    !/^cp-/.test(branch) ||
-    realpathSync(git('rev-parse', '--show-toplevel')) !== process.cwd() ||
-    git('rev-parse', '--git-common-dir') === git('rev-parse', '--git-dir')
-  )
-    throw Error('isolated_checkout_required');
-  return { repo, branch, cwd: process.cwd() };
-}
 async function main() {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id ?? '')) throw Error('invalid_task_id');
   process.umask(0o077);
@@ -233,7 +214,7 @@ async function main() {
   const base = env.BRAIN_API_URL || 'http://localhost:5221';
   if (!/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(base)) throw Error('local_brain_required');
   const url = base + '/api/brain/tasks/' + id;
-  const identity = workspace();
+  const { identity, valid } = workspace();
   const lockFd = acquire(file + '.flock');
   const previousPid = lockPid();
   if (alive(previousPid)) throw Error('already_supervised');
@@ -319,8 +300,6 @@ async function main() {
       return task;
     };
     const renew = async () => {
-      const current = workspace();
-      if (current.repo !== identity.repo || current.branch !== identity.branch) return false;
       const { claimed_by, claim_epoch, lease_seconds } = receipt;
       const body = await request(url + '/heartbeat', {
         method: 'POST',
@@ -355,6 +334,7 @@ async function main() {
       signal: controller.signal,
       save,
       read: get,
+      workspaceValid: () => valid(runtime === 'codex' && Boolean(state.threadId)),
       renew,
       run: (args) => runClient({ ...args, lockFd }),
     });
