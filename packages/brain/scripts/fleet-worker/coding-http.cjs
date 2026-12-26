@@ -52,12 +52,15 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
   }
   try {
     const identity = await readJson(request, 4096);
+    const readMetrics = action === 'inspect' && identity?.read_metrics === true;
+    if (readMetrics) delete identity.read_metrics;
     const valid = action === 'shipping' ? validCodingShipping(identity) : validCodingStart(identity);
     if (!valid) {
       writeJson(response, 400, { error: 'coding_identity_invalid' });
       return;
     }
-    const result = await runner[method](Object.freeze(identity));
+    const result = readMetrics ? await runner.inspect(Object.freeze(identity),true)
+      : await runner[method](Object.freeze(identity));
     if (action === 'shipping') {
       if (result?.status !== 'requested') {
         writeJson(response, 409, { error: 'coding_shipping_unconfirmed' });
@@ -75,6 +78,8 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
         return;
       }
       const receipt = { schema_version: 'fleet-coding-inspect/v1', ...identity, status,
+        ...(status === 'exited' && readMetrics && result.metrics
+          ? { metrics:result.metrics } : {}),
         ...(status === 'exited' ? { exit_code: Number.isInteger(exit_code) ? exit_code : null,
           signal: typeof signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(signal) ? signal : null } : {}) };
       const signature = createHmac('sha256', token).update(JSON.stringify(receipt)).digest('hex');

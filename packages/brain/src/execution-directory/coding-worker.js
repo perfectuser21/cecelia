@@ -30,7 +30,7 @@ async function readEnvelope(response) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-async function callCodingWorker(action, { endpoint, identity, token, fetchFn = globalThis.fetch }) {
+async function callCodingWorker(action, { endpoint, identity, token, metrics = false, fetchFn = globalThis.fetch }) {
   if (!endpointValid(endpoint) || typeof token !== 'string' || token.length < 32) {
     throw fail('coding_worker_unavailable');
   }
@@ -40,7 +40,7 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
     response = await fetchFn(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify(identity),
+      body: JSON.stringify(metrics ? { ...identity, read_metrics:true } : identity),
       signal: AbortSignal.timeout(action === 'start' ? 15000 : 5000),
       redirect: 'error',
     });
@@ -71,7 +71,7 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
     || !validStatus
     || (isExit && !(Number.isInteger(receipt.exit_code) || receipt.exit_code === null))
     || (isExit && !(receipt.signal === null || (typeof receipt.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal))))
-    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2)
+    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2) + Number(isExit && metrics && Object.hasOwn(receipt,'metrics'))
     || !Object.entries(identity).every(([key, value]) => receipt[key] === value)) {
     throw fail('coding_worker_receipt_unconfirmed', true);
   }
@@ -99,7 +99,7 @@ function requireScopedGrant(repo, grant) {
   }
 }
 
-export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_id, repo, account_id, branch,
+export async function inspectManagedCodingRun({ pool, metrics = false, task_id, run_id, machine_id, repo, account_id, branch,
   token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   if (machine_id !== resolvePrimaryWorkerId()) throw fail('execution_coding_worker_unavailable');
   repo = codingRepository(repo);
@@ -108,7 +108,7 @@ export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_i
     provider: 'codex', account: account_id, profileId: profileFor(repo), repo,
   }, ({ node, grant }) => {
     requireScopedGrant(repo, grant);
-    return inspectCodingLaunch({ endpoint: node.endpoints.worker, token,
+    return inspectCodingLaunch({ metrics, endpoint: node.endpoints.worker, token,
       identity: { task_id, run_id, request_nonce: randomUUID(), machine_id, repo, account_id, branch } });
   });
 }

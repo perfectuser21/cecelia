@@ -214,6 +214,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
 
   it.each([
     ['exact', '优化首页'],
+    ['exact', '计量回执'],
     ['exact', '请勿创建下一棒。'],
     ['exact', '登记下一棒复核 CONTRIBUTING.md 链接但不要修改文件。', 'links'],
     ['exact', '登记下一棒复核首页但不要检查 CONTRIBUTING.md 链接。', 'relay'],
@@ -260,17 +261,31 @@ describe('Brain 自有 legacy Codex adapter', () => {
       writeFileSync(provider, `#!${process.execPath}\nconst i = process.argv.indexOf('--output-last-message');
 const prompt = process.argv.at(-1);
 require('node:fs').writeFileSync(${JSON.stringify(join(root, 'prompt'))}, prompt);
-console.log(${JSON.stringify(JSON.stringify(declaration))});
+if (process.argv.includes('--json')) {
+  process.stdout.write([
+    { type:'thread.started' }, { type:'turn.started' },
+    { type:'item.completed', item:{type:'command_execution',aggregated_output:'private-tool-output'} },
+    { type:'turn.completed', usage:{input_tokens:17,cached_input_tokens:5,output_tokens:0} },
+  ].map(item => JSON.stringify(item)).join('\\n'));
+} else console.log(${JSON.stringify(JSON.stringify(declaration))});
 if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFileSync(process.argv[i+1], ${JSON.stringify(JSON.stringify(final))});\n`, { mode: 0o755 });
       writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ number: pr, url, state: 'OPEN', headRefName: branch, headRefOid: head, isCrossRepository: false })}'\n`, { mode: 0o755 });
       const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', CODEX_MANAGED_ARGS_FILE: managed,
+        ...(description === '计量回执' ? {POTETO_EXPECTED_RUN:runId,POTETO_EXPECTED_OWNER:'actor'} : {}),
         CODEX_HOME: join(root, 'account'), POTETO_TOONFLOW_SHIPPING_RUN_ROOT: privateRun, POTETO_TOONFLOW_MANAGED_BASE: base,
         BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
       expect((await execute('git', ['init', '-q'], { cwd: root, env })).status).toBe(0);
       expect((await execute('git', ['remote', 'add', 'origin', `https://github.com/${repoName}.git`], { cwd: root, env })).status).toBe(0);
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', branch], { cwd: root, env });
       expect(result.status, result.stdout + result.stderr).toBe(0);
+      if (description === '计量回执') {
+        expect(result.stdout).not.toContain('private-tool-output');
+        const usageFile = join(root,'usage.json');
+        expect(existsSync(usageFile) ? JSON.parse(readFileSync(usageFile,'utf8')) : []).toEqual([
+          [{input_tokens:17,cached_input_tokens:5,output_tokens:0}],
+        ]);
+      }
       const prompt = readFileSync(join(root, 'prompt'), 'utf8');
       expect(prompt).not.toMatch(/PrepPRD|coding_pathway_prep_prd|开始改代码前 PATCH|"prd"/i);
       expect(prompt).toContain('恢复原 PR ' + url);
