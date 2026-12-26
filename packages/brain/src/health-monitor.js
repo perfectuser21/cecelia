@@ -45,12 +45,16 @@ async function runLayer2HealthCheck(pool) {
   }
 
   try {
-    const { total, owners } = await staleOwnership(pool);
-    const headed = owners.filter(item => item.executor_kind === 'headed-session').length;
-    const exited = owners.filter(item => item.stopped).length;
-    const value = total - owners.length;
-    checks.stuck_tasks = { value, total, headed, exited, external: owners.length - headed - exited,
-      ok: value <= THRESHOLDS.stuck_tasks.warning_above };
+    const { total, owners, unresolved, error } = await staleOwnership(pool);
+    const value = total - (unresolved ?? owners.length);
+    const ok = value <= THRESHOLDS.stuck_tasks.warning_above;
+    if (error) {
+      checks.stuck_tasks = { ...unavailable(error), value, total, unresolved, ok: ok ? null : false };
+    } else {
+      const headed = owners.filter(item => item.executor_kind === 'headed-session').length;
+      const exited = owners.filter(item => item.stopped).length;
+      checks.stuck_tasks = { value, total, headed, exited, external: owners.length - headed - exited, ok };
+    }
   } catch (err) {
     checks.stuck_tasks = unavailable(err);
   }

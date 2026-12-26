@@ -80,3 +80,15 @@ it('队列证据不可用时不把零派发解释成空闲或阻塞', async () =
     queue_depth: { available: false }, stuck_tasks: { available: false }, dispatched_1h: { value: 0, ok: null },
   } });
 });
+
+it.each([0, 4, 11])('归属复查失联仍保留 %i 条已知风险', async risk => {
+  const { getActiveProcesses } = await import('../../executor.js');
+  await seedTask(pool, { status: 'in_progress', executor_kind: 'headed-session', claimed_by: 'owner' });
+  await pool.query("UPDATE tasks SET updated_at=now()-interval '4 hours'");
+  await pool.query(`INSERT INTO tasks(id,status,updated_at)
+    SELECT gen_random_uuid(),'in_progress',now()-interval '3 hours' FROM generate_series(1,$1::int)`, [risk]);
+  getActiveProcesses.mockImplementationOnce(() => { throw Error('registry unavailable'); });
+  const result = await runLayer2HealthCheck(pool);
+  expect(result.checks.stuck_tasks).toMatchObject({ value: risk, total: risk + 1, unresolved: 1, available: false });
+  expect(result.level).toBe(risk === 11 ? 'critical' : risk === 4 ? 'warning' : 'unknown');
+});

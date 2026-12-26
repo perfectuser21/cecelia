@@ -255,8 +255,12 @@ export async function staleOwnership(db) {
     throw Error('invalid stale ownership evidence');
   }
   if (!candidates.length) return { total, owners: [] };
-  const confirmed = await read(candidates.map(item => item.id));
-  const after = await runtimeOwners();
-  if (!before.ok || !after.ok) throw Error('runtime ownership unavailable');
-  return { total, owners: stableOwners(candidates, confirmed.independent_tasks, before, after, observedAt) };
+  try {
+    const confirmed = await read(candidates.map(item => item.id));
+    const after = await runtimeOwners();
+    if (!before.ok || !after.ok) throw Error('runtime ownership unavailable');
+    return { total, owners: stableOwners(candidates, confirmed.independent_tasks, before, after, observedAt) };
+  } catch (error) {
+    return { total, unresolved: candidates.length, error };
+  }
 }
