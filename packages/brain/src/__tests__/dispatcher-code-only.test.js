@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockQuery = vi.fn();
 const mockTaskEvent=vi.fn(async()=>{});
@@ -15,7 +15,8 @@ let _cooling = false;
 let _fleet = [{id:'us-mac-m4',online:true,pressure:0.2}];
 const mockScriptDispatch = vi.fn(async()=>({outcome:'proceed'}));
 vi.mock('../script-executor.js',()=>({dispatchScriptTask:(...args)=>mockScriptDispatch(...args),SCRIPT_BREAKER_KEY:'script'}));
-vi.mock('../fleet-resource-cache.js',()=>({getFleetStatus:()=>_fleet}));
+import * as fleet from "../fleet-resource-cache.js";
+import { seedExecutionDirectoryFixture } from "./helpers/execution-directory-fixture.js";
 const mockTriggerCeceliaRun = vi.fn(async () => ({ success: true, runId: 'r' }));
 vi.mock('../executor.js', () => ({
   triggerCeceliaRun: (...args) => mockTriggerCeceliaRun(...args),
@@ -112,6 +113,8 @@ const selectOptions = () => mockSelectNextDispatchableTask.mock.calls.map(([, , 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.restoreAllMocks();
+  vi.spyOn(fleet, "getFleetStatus").mockImplementation(() => _fleet);
   mockQuery.mockReset();
   _candidatePool = [];
   _budget = closedBudget();
@@ -174,4 +177,48 @@ it('自动补位经真实派发器逐单检查主机压力，第三单不点火'
     vi.unstubAllEnvs();
     resetTickStateForTests();
   }
+});
+
+describe('代码调度复核目标机压力', () => {
+  const host = 'us-mac-m4';
+  const probe = vi.fn();
+  const dispatch = () => dispatchNextTask(null, { codeOnly: true });
+
+  function report(cpu, memory = 40, observed_at = new Date().toISOString()) {
+    return { ok: true, json: async () => ({
+      schema_version: 'fleet-node-health/v1', machine_id: host, observed_at,
+      resources: {
+        cpu_cores: 10, memory_bytes: 16 * 1024 ** 3,
+        cpu_pressure_percent: cpu, memory_pressure_percent: memory,
+        disk_free_bytes: 40 * 1024 ** 3, disk_used_percent: 60,
+      },
+    }) };
+  }
+
+  beforeEach(async () => {
+    fleet.getFleetStatus.mockRestore();
+    vi.useFakeTimers();
+    await seedExecutionDirectoryFixture({ machineIds: [host] });
+    vi.stubGlobal('fetch', probe.mockReset().mockResolvedValue(report(100)));
+    fleet.startFleetRefresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fleet.getFleetStatus()[0]).toMatchObject({ id: host, online: true, pressure: 1 });
+    _candidatePool = [codeTask];
+  });
+
+  afterEach(() => {
+    fleet.stopFleetRefresh();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('25 秒前负载满，目标已恢复时本轮即派发，后续复用', async () => {
+    await vi.advanceTimersByTimeAsync(25_000);
+    probe.mockResolvedValue(report(20));
+    expect((await dispatch()).dispatched).toBe(true);
+    _candidatePool = [{ ...codeTask, id: 'next' }];
+    expect((await dispatch()).dispatched).toBe(true);
+    expect(mockScriptDispatch.mock.calls.map(([task]) => task.id)).toEqual(['code1', 'next']);
+    expect(probe.mock.calls.map(([url]) => url)).toEqual(Array(2).fill(probe.mock.calls[0][0]));
+  });
 });
