@@ -1,3 +1,4 @@
+import './director-actor-recovery-cases.js';
 import { independentCompletionCases, shippingCompletionCases } from './independent-proof-fixture.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
