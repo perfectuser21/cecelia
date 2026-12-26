@@ -1,3 +1,5 @@
+import { createElement } from 'react';
+import { fireEvent, render } from '@testing-library/react';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { buildCoreConfig, coreFeatures } from './index';
 import type { CoreConfig } from './types';
@@ -7,6 +9,26 @@ describe('Cecelia 主导航', () => {
 
   beforeAll(async () => {
     config = await buildCoreConfig();
+  });
+
+  it('三个旧 DevGate 地址只跳转到现役 Engine 页面', () => {
+    for (const path of ['/system/devgate', '/devgate', '/ops/devgate']) {
+      expect(config.allRoutes.filter(route => route.path === path)).toEqual([
+        expect.objectContaining({ redirect: '/system/engine' }),
+      ]);
+    }
+    expect(config.pageComponents.DevGateMetrics).toBeUndefined();
+    expect(config.allRoutes.find(route => route.path === '/system/engine')).toMatchObject({
+      component: 'SystemTabbed', requireAuth: true,
+    });
+    expect(config.pageComponents.SystemTabbed).toBeTypeOf('function');
+  });
+
+  it('网站功能清单不再提供旧 DevGate 入口', async () => {
+    const page = await config.pageComponents.WebsiteFunctionsPage();
+    const view = render(createElement(page.default));
+    fireEvent.change(view.getByLabelText('搜索功能'), { target: { value: '/api/devgate/' } });
+    expect(view.queryAllByRole('article')).toHaveLength(0);
   });
 
   it('旧 PRD 调度地址只转到需要登录的任务列表', () => {
@@ -126,9 +148,8 @@ describe('Cecelia 主导航', () => {
 
 it('最终配置中系统兼容路径只有一个所有者且匹配现行跳转', async () => {
   const config = await buildCoreConfig();
-  for (const path of ['/ops/live', '/vps-monitor', '/ops/system/vps', '/claude-monitor', '/claude-stats', '/ops/claude', '/ops/claude/stats', '/devgate', '/ops/devgate', '/performance']) {
+  for (const path of ['/ops/live', '/vps-monitor', '/ops/system/vps', '/claude-monitor', '/claude-stats', '/ops/claude', '/ops/claude/stats', '/performance']) {
     expect(config.allRoutes?.filter(route => route.path === path)).toHaveLength(1);
   }
   expect(config.allRoutes?.find(route => route.path === '/vps-monitor')?.redirect).toBe('/system/infra');
-  expect(config.allRoutes?.find(route => route.path === '/devgate')?.redirect).toBe('/system/engine');
 });

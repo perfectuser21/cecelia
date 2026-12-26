@@ -81,7 +81,6 @@ const manifest: FeatureManifest = {
     { path: '/system/n8n/live-status/:instance/:executionId', component: 'N8nLiveStatusDetail' },
     { path: '/system/panorama', component: 'DevPanorama' },
     { path: '/system/panorama/repo/:repoName', component: 'RepoDetail' },
-    { path: '/system/devgate', component: 'DevGateMetrics' },
     // Immune System routes
     { path: '/immune', component: 'ImmuneDashboard' },
     { path: '/immune/dashboard', component: 'ImmuneDashboard' },
@@ -131,6 +130,7 @@ const manifest: FeatureManifest = {
     { path: '/claude-monitor', redirect: '/system/claude' },
     { path: '/claude-stats', redirect: '/system/claude' },
     { path: '/quality', redirect: '/system' },
+    { path: '/system/devgate', redirect: '/system/engine' },
     { path: '/devgate', redirect: '/system/engine' },
     // Legacy /ops redirects
     { path: '/ops', redirect: '/dashboard' },
@@ -184,7 +184,6 @@ const manifest: FeatureManifest = {
     AgentDetail: () => import('../execution/pages/AgentDetail'),
     N8nWorkflowDetail: () => import('../execution/pages/N8nWorkflowDetail'),
     N8nLiveStatusDetail: () => import('../execution/pages/N8nLiveStatusDetail'),
-    DevGateMetrics: () => import('../system/pages/DevGateMetrics'),
     DevPanorama: () => import('../planning/pages/DevPanorama'),
     RepoDetail: () => import('../planning/pages/RepoDetail'),
     // Immune System pages

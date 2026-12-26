@@ -14,7 +14,7 @@ const retiredOperationIds = new Set([
   'WarRoomGoldenPathPage:01', 'WarRoomGoldenPathPage:02',
   'WarRoomLineCommandPage:01', 'WarRoomLineCommandPage:02',
 ]);
-const retiredPagePrefixes = ['ViralAnalysisPage:', 'CollectionDashboardPage:', 'BrainModelsPage:', 'QualityMonitorPage:', 'ContentFactory:', 'ContentStudio:', 'ContentTypeConfigPage:', 'PipelineOutputPage:'];
+const retiredPagePrefixes = ['ViralAnalysisPage:', 'CollectionDashboardPage:', 'BrainModelsPage:', 'QualityMonitorPage:', 'DevGateMetrics:', 'ContentFactory:', 'ContentStudio:', 'ContentTypeConfigPage:', 'PipelineOutputPage:'];
 const currentPageNames: Record<string, string> = {
   'WarRoomGoldenPathPage:03': 'Golden Path 详情',
   'WarRoomLineCommandPage:03': '价值流指挥',
