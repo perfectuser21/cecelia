@@ -1,6 +1,8 @@
 import { reconcileManagedCodingExit } from './managed-coding-exit-reconcile.js';
+import { createPastRunReaper } from './managed-coding-past-runs.js';
 
-export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodingExit, recover } = {}) {
+export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodingExit, recover, inspect, emit } = {}) {
+  const reapPast = createPastRunReaper({ inspect, emit });
   let cursor = null;
   return async pool => {
     const { rows } = await pool.query(`
@@ -42,5 +44,6 @@ export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodi
       }
       catch (error) { console.warn('[managed-coding-exit] reconcile failed:', error.message); }
     }
+    await reapPast(pool);
   };
 }

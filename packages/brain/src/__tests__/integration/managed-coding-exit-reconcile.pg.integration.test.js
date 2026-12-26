@@ -189,3 +189,38 @@ it('签名错误、运行身份冲突、仍在途、无退出码和核验期间�
   expect((await pool.query("SELECT * FROM task_runs WHERE task_id=ANY($1) AND status='running' AND ended_at IS NULL", [ids])).rows).toHaveLength(5);
   expect((await pool.query('SELECT * FROM task_events WHERE task_id=ANY($1)', [ids])).rows).toHaveLength(0);
 });
+
+it('当前运行回退、启动记录冲突和缺少替换行均不能作为已交接证据', async () => {
+  const changed = await seedRun('in_progress', true);
+  const conflict = await seedRun('in_progress', true);
+  const missing = await seedRun('in_progress', true);
+  await pool.query("UPDATE task_runs SET context=jsonb_set(context,'{coding_launch,task_id}',to_jsonb($1::text)) WHERE run_id=$2",
+    [changed.id, conflict.current]);
+  await pool.query("UPDATE tasks SET payload=jsonb_set(payload,'{current_run_id}',to_jsonb($1::text)) WHERE id=$2",
+    [randomUUID(), missing.id]);
+  const inspected = [];
+  await signedReaper(async ({ run_id }) => {
+    inspected.push(run_id);
+    if (run_id === changed.run) await pool.query("UPDATE tasks SET payload=jsonb_set(payload,'{current_run_id}',to_jsonb($1::text)) WHERE id=$2",
+      [changed.run, changed.id]);
+    return { exit_code: 1 };
+  })(pool);
+  expect(inspected).toContain(changed.run);
+  expect(inspected).not.toContain(conflict.run);
+  expect(inspected).not.toContain(missing.run);
+  const ids = [changed.id, conflict.id, missing.id];
+  expect((await pool.query("SELECT * FROM task_runs WHERE task_id=ANY($1) AND status='running'", [ids])).rows).toHaveLength(6);
+});
+
+it('一页无法确认的旧运行不会阻塞后页', async () => {
+  const fixtures = await Promise.all(Array.from({ length: 11 }, () => seedRun('completed')));
+  const seen = new Set();
+  const reap = signedReaper(({ run_id }) => {
+    seen.add(run_id);
+    return { exit_code: null };
+  });
+  await reap(pool);
+  expect(seen.size).toBeLessThanOrEqual(10);
+  await reap(pool);
+  expect(fixtures.every(x => seen.has(x.run))).toBe(true);
+});
