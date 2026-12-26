@@ -1,5 +1,5 @@
 import { JOURNEY_ORGANIZATION_SQL } from './journey-organization.js';
-import { recurringOwner, ownership, readDepartments } from './recurring-owner.js';
+import { recurringOwner, ownership, ownerGroups, readDepartments } from './recurring-owner.js';
 
 const boardQuery = `
   WITH recent AS (
@@ -46,6 +46,23 @@ function label(value) {
   return typeof value === 'string' && /^[\p{L}\p{N}_.-]{1,64}$/u.test(value) ? value : null;
 }
 
+function executionRole(row) {
+  return { role: label(row.owner_role), executor_kind: label(row.executor_kind) };
+}
+
+function latestDispatch(runs) {
+  let latest = null;
+  for (const run of runs) {
+    const at = run.dispatches.at(-1)?.at;
+    if (!at || (latest && new Date(at) <= new Date(latest.at))) continue;
+    latest = {
+      at, task_id: run.id, role: run.role, executor_kind: run.executor_kind,
+      queue_ms: run.queue_ms, execution_ms: run.execution_ms,
+    };
+  }
+  return latest;
+}
+
 function instance(row, currentOwner) {
   const snapshot = label(row.dept) && label(row.agent) ? { dept: row.dept, agent: row.agent } : null;
   const owner = row.has_snapshot ? snapshot : currentOwner;
@@ -67,7 +84,7 @@ function instance(row, currentOwner) {
     slot: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(row.slot) && Number.isFinite(Date.parse(row.slot)) ? row.slot : null,
     status: row.status === 'completed' && !verified ? 'unconfirmed' : label(row.status),
     requeued,
-    role: label(row.owner_role), executor_kind: label(row.executor_kind),
+    ...executionRole(row),
     owner, owner_source: !owner ? 'unknown' : snapshot ? 'snapshot' : 'current',
     queue_ms: elapsed(row.queued_at, dispatches[0]?.at),
     execution_ms: finished ? attempts.reduce((total, a) => total + a.execution_ms, 0) : null,
@@ -91,7 +108,7 @@ async function readWorkflows(db, plans, dispatches) {
 export async function recurringBoard(db) {
   const { rows } = await db.query(boardQuery);
   const { rows: dispatches } = await db.query(`
-    SELECT id, payload#>>'{workflow_definition,workflow_id}' AS workflow_id
+    SELECT id, owner_role, executor_kind, payload#>>'{workflow_definition,workflow_id}' AS workflow_id
     FROM tasks WHERE task_type = 'workflow_dispatch'
     ORDER BY created_at DESC, id`);
   const workflows = await readWorkflows(db, rows, dispatches);
@@ -118,8 +135,11 @@ export async function recurringBoard(db) {
     const plan = plans.get(id);
     if (row.id) plan.runs.push(instance(row, plan.owner));
   }
+  for (const plan of plans.values()) plan.latest_dispatch = latestDispatch(plan.runs);
   return {
-    plans: [...plans.values()],
-    workflow_dispatches: dispatches.map(row => ({ id: row.id, owner: null, ...trace(row, null) })),
+    plans: [...plans.values()], owner_groups: ownerGroups(plans.values()),
+    workflow_dispatches: dispatches.map(row => ({
+      id: row.id, owner: null, ...executionRole(row), ...trace(row, null),
+    })),
   };
 }

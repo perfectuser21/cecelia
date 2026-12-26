@@ -15,6 +15,23 @@ export function recurringOwner(id) {
   return owners.get(id)?.owner ?? null;
 }
 
+export function ownerGroups(plans) {
+  const groups = Map.groupBy(plans, plan => plan.ownership.agent_id);
+  return Array.from(groups, ([agent_id, items]) => {
+    const gaps = new Map();
+    for (const plan of items) {
+      for (const reason of plan.ownership.gaps) {
+        if (!gaps.has(reason)) gaps.set(reason, []);
+        gaps.get(reason).push(plan.id);
+      }
+    }
+    return {
+      agent_id, owner: items[0].owner, plan_ids: items.map(plan => plan.id),
+      gaps: Array.from(gaps, ([reason, plan_ids]) => ({ reason, plan_ids })),
+    };
+  });
+}
+
 export async function readDepartments(db) {
   const { rows } = await db.query(`
     SELECT d.id, d.name, d.area_id, d.leader

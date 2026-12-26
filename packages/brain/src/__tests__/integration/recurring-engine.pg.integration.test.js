@@ -8,6 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { checkOwnerGroups, checkLatestDispatch } from './recurring-board-assertions.js';
 import express from 'express';
 import pg from 'pg';
 import request from 'supertest';
@@ -312,7 +313,7 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
       '41f5542b-df35-4741-8646-1d0091d5e3ae',
     ];
     const operations = ['cfab0102-3a1b-4d12-ae82-4198dcb93baa', 'aa9fa2a8-69f8-4ee6-9caa-1d6659221246'];
-    const unknown = randomUUID();
+    const unknown = '0caafa3a-ce05-4bfb-8e42-09bb0df84a8c';
     const area = randomUUID(), department = randomUUID(), workflow = randomUUID();
     const agent = 'recurring.commerce.head';
     try {
@@ -373,6 +374,7 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
         });
       }
       const { text } = await request(app).get('/r/board').expect(200);
+      checkOwnerGroups(body, text, commerce, operations, unknown);
       expect(text).not.toContain('secret');
       for (const label of [agent, department, '待认领', unknown, rows[0].id, '电商业务']) {
         expect(text).toContain(label);
@@ -382,7 +384,11 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
         )
         INSERT INTO org_unit_members(org_unit_id,member_type,member_ref) SELECT id,'agent',$1 FROM duplicate`, [agent]);
       await db.query("UPDATE tasks SET payload=payload-'workflow_definition' WHERE id=$1", [rows[0].id]);
+      await db.query("UPDATE recurring_tasks SET template='{}' WHERE id=ANY($1)", [commerce.slice(0, 2)]);
       const ambiguous = await request(app).get('/r/recent').expect(200);
+      const conflicts = ambiguous.body.owner_groups.find(group => group.agent_id === agent);
+      expect(conflicts.gaps.find(g => g.reason.includes('多个')).plan_ids).toHaveLength(5);
+      expect(conflicts.gaps.find(g => g.reason.includes('工作流')).plan_ids.sort()).toEqual(commerce.slice(0, 2).sort());
       expect(ambiguous.body.plans.find(p => p.id === commerce[0]).ownership).toMatchObject({
         department_id: null, gaps: expect.arrayContaining([expect.any(String)]),
       });
@@ -427,7 +433,7 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
         UPDATE tasks SET payload=payload || '{"recurring_owner":{"dept":"部门经营","agent":"经营主管","cmd":"secret"}}'
           WHERE title='12';
         INSERT INTO dispatch_events(task_id,event_type,created_at)
-          SELECT id, 'dispatched', at FROM tasks CROSS JOIN
+          SELECT id, 'dispatched', at + CASE WHEN title='11' THEN interval '1 minute' ELSE interval '0' END FROM tasks CROSS JOIN
             (VALUES ('2026-01-01 00:00:05Z'::timestamptz),('2026-01-01 00:01:00Z')) AS e(at)
           WHERE title IN ('11','12');
         INSERT INTO dispatch_events(task_id,event_type,reason)
@@ -448,6 +454,7 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
       expect(plans).toHaveLength(2);
       expect(plans[1]).toMatchObject({ owner: null, runs: [] });
       expect(plans[0].runs).toHaveLength(10);
+      checkLatestDispatch(plans, text);
       const [success, queued, missing, pending] = plans[0].runs;
       expect(success).toMatchObject({ owner_source: 'snapshot', owner: { dept: '部门经营', agent: '经营主管' },
         role: 'cmo', slot: '2026-01-01T00:00:00.000Z', status: 'completed', queue_ms: 5000, execution_ms: 4000, dispatch_count: 2 });
