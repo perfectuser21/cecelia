@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { taskLeaseFixture, seedTask } from '../helpers/task-lease-pg-fixture.js';
 import { reapExpiredLeases, setBrainLease } from '../../lib/task-lease.js';
+import { SCRIPT_LIMITS } from '../../lib/script-task-spec.js';
 import { startRun } from '../../lib/task-run.js';
 import { reapLegacyScriptRuns } from '../../script-executor.js';
 import { settleScriptRun } from '../../script-settlement.js';
@@ -36,11 +38,15 @@ beforeEach(async () => {
 });
 afterEach(async () => { await fixture?.close(); });
 
-it('定时只读巡检首轮确定阻断即失败，重复回调不改回执、不重排', async () => {
+it.each(['Python', 'JSON.stringify'])('%s 定时只读巡检首轮确定阻断即失败，重复回调不改回执、不重排', async format => {
+  const stdout = format === 'Python'
+    ? execFileSync('python3', ['-I', '-B', '-c', 'import json,sys; print(json.dumps(json.load(sys.stdin), ensure_ascii=False))'],
+      { input: JSON.stringify(receipt), encoding: 'utf8' })
+    : JSON.stringify(receipt) + '\n';
   const result = await reapLegacyScriptRuns(pool, {
     execFileFn(_file, args, _options, done) {
       const nonce = args.at(-1).match(/---OUT-([a-f0-9]+)---/)[1];
-      done(null, `EXIT=1\nTIMEDOUT=0\n---OUT-${nonce}---\n${JSON.stringify(receipt)}\n\n---ERR-${nonce}---\n`);
+      done(null, `EXIT=1\nTIMEDOUT=0\n---OUT-${nonce}---\n${stdout}\n---ERR-${nonce}---\n`);
     },
   });
   expect(result).toEqual({ reaped: 1, failed: 1, completed: 0, retried: 0 });
@@ -74,9 +80,15 @@ it.each([
   ['普通失败', () => ({ stdout: '业务阻断' })],
   ['日志夹带回执', () => ({ stdout: 'log\n' + JSON.stringify(receipt) })],
   ['多份回执', () => ({ stdout: [receipt, receipt].map(r => JSON.stringify(r)).join('\n') })],
+  ['多行对象', () => ({ stdout: JSON.stringify(receipt, null, 2) })],
+  ['字段带空格', () => { receipt.status = '业务 阻断'; }],
   ['同名键冲突', () => ({ stdout: '{"status":"失败",' + JSON.stringify(receipt).slice(1) })],
   ['仅标准错误', () => ({ stderr: JSON.stringify(receipt), stdout: '' })],
   ['stderr 同时有错误', () => ({ stderr: 'transport failure' })],
+  ['收割尾部可能截断', () => {
+    const json = JSON.stringify(receipt);
+    return { stdout: ' '.repeat(SCRIPT_LIMITS.MAX_STDOUT_BYTES - Buffer.byteLength(json)) + json };
+  }],
   ['日志截断', () => ({ logs_truncated: true })],
   ['运行故障', () => ({ failureCode: 'worker_error' })],
   ['其他退出码', () => ({ exit: 2 })],
