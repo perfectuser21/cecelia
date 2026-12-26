@@ -151,7 +151,7 @@ if (a[0] === 'run') {
     const built = !!state.source;
     const free = (built ? e.MAC_AFTER : e.MAC_BEFORE) ?? '25000000';
     const device = built && fault === 'device-change' ? 'beef' : 'abcd';
-    result(device + '\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vdb 30000000 5000000 ' +
+    result(device + '\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vdb 60000000 5000000 ' +
       free + ' 17% /var/lib/postgresql/data\n' + device);
   }
   if (contains('src/migrate.js')) {
@@ -197,7 +197,10 @@ if (a[0] === 'exec') {
       fs.writeSync(1, rows.join('\n') + '\n');
       process.exit(fault === 'df-failed' ? 1 : 0);
     }
-    if (contains('pg_database_size') && e.DB_BYTES) result(e.DB_BYTES);
+    if (contains('pg_database_size') && e.DB_BYTES) {
+      const built = e.DB_AFTER && JSON.parse(fs.readFileSync(path.join(e.STATE_DIR, 'mac-studio.json'))).source;
+      result(built ? e.DB_AFTER : e.DB_BYTES);
+    }
     if (contains('pg_database_size')) result(fault==='capacity-invalid'?'9007199254740992':fault==='capacity-reserve'?'999999999999':'100000000');
     if (contains('pg_dump')) { if (fault === 'dump') fail('dump failed'); if(fault==='dump-empty')process.exit(0);if(fault==='dump-partial'){fs.writeSync(1,'partial');fail('producer failed after bytes');} result('snapshot'); }
     fail('unexpected production exec');
