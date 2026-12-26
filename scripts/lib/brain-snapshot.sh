@@ -34,9 +34,10 @@ stage_snapshot_budget() {
     stage_snapshot_measure "$1" "$2"
 }
 stage_snapshot_measure() {
-    node - "$@" <<'NODE'
+    node --input-type=module - "$@" <<'NODE'
+import { pathToFileURL } from 'node:url';
 const [database_bytes, input, ...context] = process.argv.slice(2);
-const probe = context.length === 1;
+const probe = context.length === 3;
 const [request_id, sha, container_id, image_id] = probe ? [] : context;
 const identity = context.at(-1);
 const max = BigInt(Number.MAX_SAFE_INTEGER);
@@ -56,17 +57,26 @@ if (fromDf) {
 }
 if (probe && !dataMount) process.exit(1);
 if (![database_bytes, kib].every(valid)) process.exit(1);
-const reserve = 2n * BigInt(database_bytes) + 5368709120n, available = 1024n * BigInt(kib);
+const snapshotReserve = bytes => 2n * bytes + 5368709120n;
+const reserve = snapshotReserve(BigInt(database_bytes)), available = 1024n * BigInt(kib);
 if (reserve > max || available > max) process.exit(1);
-if (available > reserve) {
+let forecast;
+if (probe && context[0] === 'build' && available > reserve) {
+    const root = context[1];
+    const { recentBuildSpace } = await import(pathToFileURL(root + '/scripts/lib/brain-build-space.mjs'));
+    forecast = recentBuildSpace(root + '/logs', identity, snapshotReserve);
+}
+const required = reserve + (forecast?.bytes ?? 0n) + 1n;
+if (available >= required) {
     process.stdout.write(fromDf ? `${kib} ${reserve}` : String(reserve));
 } else {
     if (!identity || !dataMount) process.exit(1);
     const [daemon_id, filesystem_id] = identity.split(':');
     process.stdout.write(JSON.stringify({
         request_id, sha, container_id, image_id, daemon_id, filesystem_id, database_bytes,
-        available_bytes: String(available), required_bytes: String(reserve + 1n),
-        shortfall_bytes: String(reserve + 1n - available),
+        available_bytes: String(available), required_bytes: String(required),
+        shortfall_bytes: String(required - available),
+        build_bytes: forecast?.bytes.toString(), source: forecast?.source,
     }));
     process.exitCode = 2;
 }
@@ -109,7 +119,7 @@ stage_capacity_probe() {
     [[ "$daemon" == "$after" ]] || return 1
     sample=${sample#*$'\n'}
     sample=${sample%$'\n'*}
-    if budget=$(stage_snapshot_measure "$estimated" "$sample" "$daemon:$filesystem"); then
+    if budget=$(stage_snapshot_measure "$estimated" "$sample" "$1" "$ROOT_DIR" "$daemon:$filesystem"); then
         printf '[staging-probe] phase=%s filesystem=%s available_kib=%s reserve_bytes=%s\n' "$1" "$filesystem" "${budget% *}" "${budget#* }" >&2
         printf '%s:%s' "$daemon" "$filesystem"
     else
