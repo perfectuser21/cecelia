@@ -19,11 +19,13 @@ export function requiresFrozenManifestCheck(task) {
   const prefix = meta.slice(0, -'meta.log'.length);
   const direct = proof.evidence.filter(row => typeof row?.sha256 === 'string'
     && c.dod_evidence[row.criterion] === row.sha256);
-  if (!direct.some(row => row.ref === prefix + 'sha256.txt')) return false;
+  const manifest = prefix + 'sha256.txt';
+  if (!direct.some(row => row.ref === manifest)) return false;
+  const end = c.evidence.findIndex(file => file?.path === manifest);
   const paths = new Set(c.evidence.map(file => file?.path));
   const head = prefix + 'candidate-';
-  return c.evidence.some(file => !direct.some(row => row.ref === file?.path && row.sha256 === file?.sha256)
-    || (typeof file?.path === 'string' && file.path.startsWith(head)
+  return c.evidence.some((file, i) => !direct.some(row => row.ref === file?.path && row.sha256 === file?.sha256)
+    || (i < end && typeof file?.path === 'string' && file.path.startsWith(head)
       && !paths.has(prefix + 'base-' + file.path.slice(head.length))));
 }
 
@@ -77,11 +79,13 @@ export function frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, 
     AND EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
       WHERE v.row->>'ref' = ${prefix} || 'sha256.txt' AND jsonb_typeof(v.row->'sha256') = 'string'
         AND v.row->'sha256' = candidate->'dod_evidence'->(v.row->>'criterion'))
-    AND EXISTS (SELECT 1 FROM ${rows} AS f(doc)
+    AND EXISTS (SELECT 1 FROM ${rows} WITH ORDINALITY AS f(doc,ord)
       WHERE NOT EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
         WHERE v.row->'ref' = doc->'path' AND v.row->'sha256' = doc->'sha256'
           AND candidate->'dod_evidence'->(v.row->>'criterion') = doc->'sha256')
       OR (starts_with(doc->>'path', ${prefix} || 'candidate-')
+        AND f.ord < (SELECT min(m.ord) FROM ${rows} WITH ORDINALITY AS m(file,ord)
+          WHERE m.file->>'path' = ${prefix} || 'sha256.txt')
         AND NOT EXISTS (SELECT 1 FROM ${rows} AS b(file)
           WHERE file->>'path' = ${prefix} || 'base-' || substr(doc->>'path',length(${prefix} || 'candidate-')+1))))
   THEN EXISTS (
