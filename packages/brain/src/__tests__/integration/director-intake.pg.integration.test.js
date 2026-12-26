@@ -385,6 +385,22 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
   await pool.query("UPDATE tasks SET status='completed' WHERE id=ANY($1::uuid[])", [[first.task_id, second.task_id]]);
   console.log('director dispatch overlap evidence', JSON.stringify({ tasks: executed, overlap_ms }));
 
+  for (const removed of [false, true]) {
+    const driftRequest = randomUUID();
+    const node = `director_drift_${removed ? 'removed' : 'changed'}`;
+    await addScope(node, [`packages/brain/src/${node}.js`]);
+    configure({ coding: { ...coding, request_map_nodes: { ...coding.request_map_nodes, [driftRequest]: node } } });
+    const drifted = await send(driftRequest, removed ? '冻结节点撤销' : '冻结写集漂移');
+    if (removed) {
+      await pool.query('DELETE FROM map_projection_nodes WHERE run_id=$1 AND node_key=$2', [run, node]);
+    } else {
+      await pool.query("UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_key=$2",
+        [run, node, { exact_paths: ['packages/brain/src/changed-after-freeze.js'], path_prefixes: [] }]);
+    }
+    expect(await selectNextDispatchableTask(null)).toBeNull();
+    await pool.query("UPDATE tasks SET status='completed' WHERE id=$1", [drifted.task_id]);
+  }
+
   const revokedDispatch = randomUUID();
   await addScope('director_revoked_dispatch', ['packages/brain/src/revoked.js']);
   configure({ coding: { ...coding, request_map_nodes: {

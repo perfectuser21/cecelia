@@ -134,12 +134,17 @@ async function hasDirectorCeceliaRoute(db, task) {
   const p = task.payload;
   const route = await readDispatchRoutingReceipt(db, task, {latest:true});
   assertDispatchRoutingReceipt(task, route);
+  const trustedScopes = await readTrustedWriteScopes(db, p.base_repo, p.map_scope);
+  const currentWrites = trustedWriteSet(p.map_scope, trustedScopes);
+  const frozenWrites = p.director_coding_scope?.exact_paths;
   return route?.repo === p.repo && route.pipeline === 'agent_development'
     && route.orchestrator === 'codex-bridge' && route.work_kind === p.work_kind
     && route.change_kind === p.change_kind && route.impact_contract_required === false
     && route.evidence?.base_repo === p.base_repo && route.evidence?.base_ref === p.base_ref
     && route.evidence?.branch === p.branch && route.evidence?.base_sha === p.base_sha
     && isDeepStrictEqual(route.evidence?.director_coding_scope, p.director_coding_scope)
+    && currentWrites && Array.isArray(frozenWrites)
+    && isDeepStrictEqual([...currentWrites].sort(), [...frozenWrites].sort())
     && matchesRouteScope(route, p);
 }
 
