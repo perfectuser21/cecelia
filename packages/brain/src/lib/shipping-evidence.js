@@ -155,10 +155,11 @@ function requiresFrozenManifestCheck(task) {
     || typeof meta !== 'string' || !meta.endsWith('meta.log')) return false;
   const prefix = meta.slice(0, -'meta.log'.length);
   const direct = proof.evidence.filter(row => typeof row?.sha256 === 'string'
-    && c.dod_evidence[row.criterion] === row.sha256);
+    && typeof c.dod_evidence[row.criterion] === 'string'
+    && c.dod_evidence[row.criterion].toLowerCase() === row.sha256);
   const manifest = prefix + 'sha256.txt';
   return direct.some(row => row.ref === manifest)
-    && c.evidence.some(file => !direct.some(row => row.ref === file?.path && row.sha256 === file?.sha256));
+    && c.evidence.some(file => !direct.some(row => row.ref === file?.path && c.dod_evidence[row.criterion] === file?.sha256));
 }
 
 function validFrozenManifest(task, selection) {
@@ -210,10 +211,11 @@ function frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standar
     AND candidate#>>'{evidence,0,path}' LIKE '%meta.log'
     AND EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
       WHERE v.row->>'ref' = ${prefix} || 'sha256.txt' AND jsonb_typeof(v.row->'sha256') = 'string'
-        AND v.row->'sha256' = candidate->'dod_evidence'->(v.row->>'criterion'))
+        AND jsonb_typeof(candidate->'dod_evidence'->(v.row->>'criterion')) = 'string'
+        AND v.row->>'sha256' = lower(candidate->'dod_evidence'->>(v.row->>'criterion')))
     AND EXISTS (SELECT 1 FROM ${rows} AS f(doc)
       WHERE NOT EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
-        WHERE v.row->'ref' = doc->'path' AND v.row->'sha256' = doc->'sha256'
+        WHERE v.row->'ref' = doc->'path' AND v.row->>'sha256' = lower(doc->>'sha256')
           AND candidate->'dod_evidence'->(v.row->>'criterion') = doc->'sha256'))
   THEN EXISTS (
     WITH bundle AS (
