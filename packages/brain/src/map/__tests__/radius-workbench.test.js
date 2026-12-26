@@ -28,13 +28,18 @@ async function radius(changedFiles) {
   });
 }
 
-describe('交办台实现与验收文件的真实影响归属', () => {
-  it('共享前端源文件和交办模块归G1，CI守卫归F1，不能因目录别名漏掉实际改动', async () => {
+describe('工作台实现与验收文件的真实影响归属', () => {
+  it('共享前端源文件和任务结果归G1，CI守卫归F1，不能因目录别名漏掉实际改动', async () => {
     const result = await radius([
       'apps/api/features/gtd/pages/GTDInbox.tsx',
       'apps/api/features/gtd/components/QuickCapture.tsx',
-      'apps/api/features/workbench/task-desk/TaskDesk.tsx',
-      'apps/api/features/workbench/task-desk/service.ts',
+      'apps/api/features/gtd/components/capture-id.ts',
+      'apps/api/features/gtd/__tests__/workbench-api-paths.test.ts',
+      'apps/api/features/workbench/index.ts', 'apps/api/features/gtd/index.ts',
+      'apps/api/features/workbench/task-results/TaskResult.tsx',
+      'apps/api/features/workbench/task-results/results.ts',
+      'apps/api/features/workbench/task-results/service.ts',
+      'apps/api/features/system/pages/website-functions/inventory.json',
       'apps/api/features/navigation.ts',
       'apps/api/features/navigation.test.ts',
       'apps/api/features/shared/components/CeceliaChat.tsx',
@@ -48,7 +53,7 @@ describe('交办台实现与验收文件的真实影响归属', () => {
     expect(result.affected_nodes.map(node => node.capability_id).sort()).toEqual(['F1', 'G1']);
   });
 
-  it('补交办台归属不会顺带认领整个API服务端', async () => {
+  it('补工作台归属不会顺带认领整个API服务端', async () => {
     const result = await radius(['apps/api/src/unowned-handler.ts']);
     expect(result.freshness).toMatchObject({ status: 'unknown', reason_code: 'impact_anchor_missing' });
     expect(result.unclaimed_files).toEqual(['apps/api/src/unowned-handler.ts']);

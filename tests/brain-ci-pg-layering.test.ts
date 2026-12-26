@@ -60,7 +60,6 @@ describe('Brain PostgreSQL test layering', () => {
       'src/__tests__/integration/task-lease-device-pool.pg.integration.test.js',
       'src/__tests__/integration/native-agent-notion-flow.pg.integration.test.js',
       'src/__tests__/integration/staging-native-business.pg.integration.test.js',
-      'src/__tests__/integration/task-intake.pg.integration.test.js',
     ]));
     const debt = steps.findIndex(step => step.command === 'node'
       && step.args[0] === 'scripts/ci/run-debt-pg.mjs');

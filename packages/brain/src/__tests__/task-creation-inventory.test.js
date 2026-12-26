@@ -55,12 +55,6 @@ describe('task creation inventory', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
-  it('交办台按 API 来源登记到原子任务创建边界', () => {
-    expect(TASK_CREATION_INVENTORY.find(row => row.module === 'task-intake.js')).toEqual({
-      module: 'task-intake.js', source: 'api', creates_executable_task: true, migration_status: 'routed',
-    });
-  });
-
   it('意图扩展子任务的迁移模块仍登记为API原子创建边界', () => {
     expect(TASK_CREATION_INVENTORY.find(row => row.module === 'routes/tasks-manual-dispatch.js')).toEqual({
       module: 'routes/tasks-manual-dispatch.js', source: 'api', creates_executable_task: true, migration_status: 'routed',

@@ -19,9 +19,11 @@
     { "key": "MJ5", "name": "承诺地图", "value_stream_key": "factory", "order": 6, "path_prefixes": ["packages/brain/src/map/", "scripts/map/", "scripts/scan/"], "exact_paths": ["scripts/__tests__/run-all-scans.test.sh", "scripts/__tests__/rescan-if-changed.test.sh"] },
     {
       "key": "G1", "name": "指挥舱", "value_stream_key": "butler", "order": 1, "aliases": ["F5"],
-      "path_prefixes": ["apps/dashboard/", "apps/api/features/planning/", "apps/api/features/workbench/task-desk/"],
+      "path_prefixes": ["apps/dashboard/", "apps/api/features/planning/", "apps/api/features/workbench/task-results/", "apps/api/features/system/pages/website-functions/"],
       "exact_paths": [
         "apps/api/features/gtd/pages/GTDInbox.tsx", "apps/api/features/gtd/components/QuickCapture.tsx",
+        "apps/api/features/gtd/components/capture-id.ts", "apps/api/features/gtd/__tests__/workbench-api-paths.test.ts",
+        "apps/api/features/workbench/index.ts", "apps/api/features/gtd/index.ts",
         "apps/api/features/navigation.ts", "apps/api/features/navigation.test.ts",
         "apps/api/features/shared/components/CeceliaChat.tsx",
         "apps/api/features/cecelia/pages/ConsciousnessChat.tsx", "apps/api/features/cecelia/components/CommandPalette.tsx",
