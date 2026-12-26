@@ -4,7 +4,7 @@ import { runDeps } from './helpers/task-run-effects.js';
  *  - 终态回执 result 里的 stage / stage_status / metrics / evidence / probes 经 finishRun 合进 task_runs.result
  *    （evidence/probes 只留引用形态，不落大 blob）；artifacts / pr_url 逻辑原样保留
  *  - execution-callback 挂 internalAuthOrLoopback：CECELIA_INTERNAL_TOKEN 配置后缺头 401，带 Bearer 放行
- *  - 内部调用方（cecelia-run.sh / flush-callback-queue.sh / executor / bridge）接线：Bearer 头 / 容器 env 透传
+ *  - 队列补投和 Codex 回调鉴权，bridge 退役拒绝
  */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -114,14 +114,10 @@ describe('execution-callback 路由鉴权（internalAuthOrLoopback）', () => {
 });
 
 describe('内部调用方接线（Bearer 头只从 env CECELIA_INTERNAL_TOKEN 读）', () => {
-  it('cecelia-run.sh / flush-callback-queue.sh 回执 curl 带 Authorization: Bearer', () => {
-    const run = read('scripts/cecelia-run.sh');
+  it('flush-callback-queue.sh 只从环境变量读取 Bearer 凭据', () => {
     const flush = read('scripts/flush-callback-queue.sh');
-    for (const sh of [run, flush]) {
-      expect(sh).toMatch(/Authorization: Bearer \$\{?CECELIA_INTERNAL_TOKEN\}?/);
-    }
-    // 只从 env 读：脚本不得出现字面 token 赋值
-    expect(run).not.toMatch(/CECELIA_INTERNAL_TOKEN=["'][^"'$]/);
+    expect(flush).toMatch(/Authorization: Bearer \$\{?CECELIA_INTERNAL_TOKEN\}?/);
+    expect(flush).not.toMatch(/CECELIA_INTERNAL_TOKEN=["'][^"'$]/);
   });
 
   it('executor.js 的两处 Codex 回调使用内部鉴权头', () => {

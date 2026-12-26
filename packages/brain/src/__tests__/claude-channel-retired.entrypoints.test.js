@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, rmSync, realpathSync, symlinkSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -133,31 +133,37 @@ describe('server.js：不再自动拉起 cecelia-bridge', () => {
 describe('cecelia-run.sh：claude 执行器下线', () => {
   const script = path.join(BRAIN_ROOT, 'scripts/cecelia-run.sh');
 
-  it('退役闸位于参数校验与一切副作用之前', () => {
-    const src = readFileSync(script, 'utf8');
-    const guard = src.indexOf('claude_channel_retired');
-    expect(guard).toBeGreaterThan(-1);
-    for (const marker of ['mkdir -p "$(dirname "$LOG_FILE")"', 'TASK_ID="${1:?', 'mkdir -p "$LOCK_DIR"', 'send_webhook "', 'setsid bash -c']) {
-      const at = src.indexOf(marker);
-      if (at > -1) expect(guard).toBeLessThan(at);
-    }
+  it('不再包含执行、提权、锁、重试或回调逻辑', () => {
+    expect(readFileSync(script, 'utf8')).not.toMatch(/setsid|sudo|MAX_CONCURRENT|MAX_RETRIES|LOCK_DIR|LOG_FILE|send_webhook|curl|mkdir|worktree/);
   });
 
-  it('真实执行：以非零码退出并报 claude_channel_retired，不建锁目录', () => {
+  it('经软链调用时仅独立 --dry-run 打印标识，其他输入均拒绝且无文件副作用', () => {
     const src = readFileSync(script, 'utf8');
-    if (!src.includes('claude_channel_retired')) throw new Error('退役闸缺失，拒绝执行旧脚本（它会回调生产 Brain）');
+    if (!src.includes('claude_channel_retired') || /send_webhook|setsid|curl/.test(src)) {
+      throw new Error('拒绝执行可能回调生产 Brain 的旧脚本');
+    }
     const sandbox = mkdtempSync(path.join(os.tmpdir(), 'cecelia-run-retired-'));
     try {
-      const promptFile = path.join(sandbox, 'p.prompt');
-      writeFileSync(promptFile, 'prompt');
-      const lockDir = path.join(sandbox, 'locks');
-      const r = spawnSync('/bin/bash', [script, 'task-1', 'cp-1', promptFile], {
-        encoding: 'utf8', timeout: 15000,
-        env: { PATH: process.env.PATH, HOME: sandbox, LOCK_DIR: lockDir },
+      const link = path.join(sandbox, 'cecelia-run');
+      symlinkSync(path.relative(realpathSync(sandbox), script), link);
+      const run = (args, searchPath) => spawnSync('/bin/bash', [link, ...args], {
+        cwd: sandbox, encoding: 'utf8', timeout: 5000,
+        env: { PATH: searchPath, HOME: sandbox, LOCK_DIR: path.join(sandbox, 'locks') },
       });
-      expect(r.status).not.toBe(0);
-      expect(r.stdout + r.stderr).toContain('claude_channel_retired');
-      expect(readdirSync(sandbox)).toEqual(['p.prompt']);
+      for (const args of [[], ['task', 'cp', 'prompt'], ['task --dry-run text'], ['--dry-run=yes']]) {
+        const r = run(args, sandbox);
+        expect(r.status).toBe(1);
+        expect(r.stdout).toBe('');
+        expect(r.stderr).toBe('{"success":false,"error":"claude_channel_retired"}\n');
+      }
+      for (const args of [['--dry-run', 'task'], ['task', 'cp', '--dry-run']]) {
+        const r = run(args, process.env.PATH);
+        expect(r.status).toBe(0);
+        expect(r.stderr).toBe('');
+        expect(r.stdout).toMatch(/^CECELIA_DISPATCH=1 CECELIA_LAUNCHED_BY=cecelia-run HARNESS_TASK_ID=task CLAUDE_SESSION_ID=[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12} bash /);
+        expect(r.stdout.endsWith(path.join(REPO_ROOT, 'scripts/claude-launch.sh') + ' -p <prompt>\n')).toBe(true);
+      }
+      expect(readdirSync(sandbox)).toEqual(['cecelia-run']);
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }

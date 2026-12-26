@@ -4,7 +4,7 @@ import { runDeps } from './helpers/task-run-effects.js';
  *  - recordRunFromCallback / startRunForExecResult 的分支语义（内存 pool 替身，只验 SQL 走向）
  *  - fail-open：DB 抛错绝不外泄
  *  - 五条执行路径的接线钉子（executor 漏斗 / dispatcher / openclaw-agent / 回执通道 / kernel 终态）
- *  - cecelia-run.sh 终态回执携带 run_id + exit_code（脚本侧不改码的前提，钉死这一耦合）
+ *  - 保留历史回执解析，退役入口不再发送回调
  * 真 PG 落库语义见 integration/task-run-primitive.pg.integration.test.js。
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -333,14 +333,9 @@ describe('执行路径接线钉子（漏接即红）', () => {
     expect(at).toBeLessThan(src.indexOf('幂等性保护：run_id + status 组合去重'));
   });
 
-  it('cecelia-run.sh 终态回执带 run_id + exit_code（脚本不改码，由 execution-callback 收尾）', () => {
+  it('退役入口不再生成终态回执', () => {
     const sh = read('scripts/cecelia-run.sh');
-    expect(sh).toMatch(/--arg run_id "\$CHECKPOINT_ID"/);
-    expect(sh).toMatch(/run_id: \$run_id/);
-    expect(sh).toMatch(/exit_code: \$exit_code_val/);
-    expect(sh).toMatch(/execution-callback/);
-    // 原「cecelia-bridge.cjs 透传 checkpoint_id / execution-callback」断言随 Claude 通道退役改写（任务 76a160b3）：
-    // bridge 不再拉起 cecelia-run，/trigger-cecelia 一律 410；cecelia-run.sh 开头即以 claude_channel_retired 退出。
+    expect(sh).not.toMatch(/execution-callback|send_webhook|flush-callback-queue/);
     const bridge = read('scripts/cecelia-bridge.cjs');
     expect(bridge).not.toMatch(/execution-callback/);
     expect(bridge).not.toMatch(/checkpoint_id/);

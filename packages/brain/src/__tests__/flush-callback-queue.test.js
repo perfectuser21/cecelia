@@ -2,7 +2,7 @@
 // 驱动真实 bash 脚本(仓库 hook 测试同套路):起本地 http server 当假 webhook
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, existsSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -13,7 +13,7 @@ const SCRIPT = join(HERE, '../../scripts/flush-callback-queue.sh');
 
 function runFlush(queueDir, webhookUrl) {
   return spawnSync('bash', [SCRIPT], {
-    env: { ...process.env, CALLBACK_QUEUE_DIR: queueDir, WEBHOOK_URL: webhookUrl },
+    env: { PATH: process.env.PATH, CECELIA_INTERNAL_TOKEN: 'test-internal', CALLBACK_QUEUE_DIR: queueDir, WEBHOOK_URL: webhookUrl },
     encoding: 'utf8', timeout: 30000,
   });
 }
@@ -24,7 +24,7 @@ function runFlush(queueDir, webhookUrl) {
 function runFlushAsync(queueDir, webhookUrl) {
   return new Promise((resolve) => {
     const child = spawn('bash', [SCRIPT], {
-      env: { ...process.env, CALLBACK_QUEUE_DIR: queueDir, WEBHOOK_URL: webhookUrl },
+      env: { PATH: process.env.PATH, CECELIA_INTERNAL_TOKEN: 'test-internal', CALLBACK_QUEUE_DIR: queueDir, WEBHOOK_URL: webhookUrl },
     });
     let stdout = '';
     let stderr = '';
@@ -40,12 +40,21 @@ describe('flush-callback-queue.sh 死信队列自愈', () => {
   afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
   it('webhook 200:队列文件被删除,exit 0', async () => {
-    writeFileSync(join(dir, 'task-a.json'), JSON.stringify({ task_id: 'a', status: 'completed' }));
-    const srv = createServer((req, res) => { res.writeHead(200); res.end('{"success":true}'); });
+    const receipt = { task_id: 'a', run_id: 'cp-1', status: 'AI Failed', exit_code: 7 };
+    writeFileSync(join(dir, 'task-a.json'), JSON.stringify(receipt));
+    let authorization;
+    let body = '';
+    const srv = createServer((req, res) => {
+      authorization = req.headers.authorization;
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => res.end('{"success":true}'));
+    });
     await new Promise((r) => srv.listen(0, '127.0.0.1', r));
     const port = srv.address().port;
     const out = await runFlushAsync(dir, `http://127.0.0.1:${port}/cb`);
     srv.close();
+    expect(authorization).toBe('Bearer test-internal');
+    expect(JSON.parse(body)).toEqual(receipt);
     expect(out.status).toBe(0);
     expect(existsSync(join(dir, 'task-a.json'))).toBe(false);
   });
@@ -71,10 +80,5 @@ describe('flush-callback-queue.sh 死信队列自愈', () => {
   it('队列目录不存在:直接 exit 0', () => {
     const out = runFlush(join(dir, 'nope'), 'http://127.0.0.1:1/cb');
     expect(out.status).toBe(0);
-  });
-
-  it('cecelia-run.sh 已接线调用 flush 脚本', () => {
-    const runSh = readFileSync(join(HERE, '../../scripts/cecelia-run.sh'), 'utf8');
-    expect(runSh).toMatch(/flush-callback-queue\.sh/);
   });
 });
