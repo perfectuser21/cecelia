@@ -172,3 +172,31 @@ it('保留已更新系统基线的原登记机器', async () => {
   await reply();
   expect(capacity().effectiveSlots).toBeGreaterThan(0);
 });
+
+it('已在线节点五秒前保留容量，到点撤销，合法回执恢复', async () => {
+  fetch.mockResolvedValueOnce(response({ ...report, observed_at: new Date(started - 1000).toISOString() }));
+  cache.startFleetRefresh();
+  await vi.advanceTimersByTimeAsync(0);
+  const done = refresh();
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(capacity().effectiveSlots).toBeGreaterThan(0);
+  await vi.advanceTimersByTimeAsync(1);
+  offline();
+  await reply();
+  await done;
+  expect(capacity().effectiveSlots).toBeGreaterThan(0);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('停止后重启不能被旧的成功回调覆盖', async () => {
+  cache.startFleetRefresh();
+  const old = resolve;
+  cache.stopFleetRefresh();
+  expect(signal.aborted).toBe(true);
+  fetch.mockRejectedValueOnce(Error('offline'));
+  cache.startFleetRefresh();
+  await vi.advanceTimersByTimeAsync(5500);
+  old(response(report));
+  await vi.advanceTimersByTimeAsync(0);
+  offline();
+});
