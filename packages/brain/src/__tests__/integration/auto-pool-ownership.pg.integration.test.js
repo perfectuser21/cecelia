@@ -451,6 +451,16 @@ it.each(['failed', 'candidate'])('受管编程 %s 只释放当前、稳定且无
   const inspect = async () => ({ ...identity, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1 });
   expect((await reconcileManagedCodingExit({ pool: fx.pool, taskId: id }, { inspect, emit: vi.fn() })).status)
     .toBe(mode === 'candidate' ? 'released' : 'failed');
+  expect(await countAutoDispatchInProgress()).toBe(0);
+  const writer = await fx.pool.connect();
+  try {
+    await writer.query('BEGIN');
+    await writer.query("SELECT pg_advisory_xact_lock(hashtextextended('headed_task_owner:' || $1::text,0))", [id]);
+    expect(await countAutoDispatchInProgress()).toBe(1);
+  } finally {
+    await writer.query('ROLLBACK');
+    writer.release();
+  }
   await fx.pool.query(`UPDATE task_runs SET result=result #- '{managed_coding_exit,status}'
     #- '{managed_coding_exit,schema_version}' WHERE task_id=$1`, [id]);
   expect(await countManagedCodingInProgress()).toBe(0);
