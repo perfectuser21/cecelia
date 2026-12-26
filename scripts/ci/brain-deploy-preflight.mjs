@@ -13,6 +13,12 @@ const VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const CERT_PATH = 'scripts/ci/brain-deploy-certification.json';
 const CERT_SCHEMA = 'brain-deploy-certification/v1';
 const CERT_POLICY = 'brain-deploy-git-tree-five-paths-v1';
+const TEST_POLICY = 'brain-deploy-separate-tests-v2';
+const TESTS = new Set([
+  'scripts/ci/__tests__/basic-native-agent-deploy.test.mjs',
+  'scripts/ci/__tests__/basic-managed-pr-resume.test.mjs',
+  'scripts/ci/__tests__/basic-managed-investigation-release.test.mjs',
+]);
 const DOCS = new Set(['.prd.md', '.dod.md', 'DoD.md']);
 const OPS = new Set(['scripts/ops/us-vps/opc-watchdog.sh', 'scripts/ops/__tests__/watchdog/retired-brief.test.sh']);
 const fail = code => { throw new Error(code); };
@@ -94,18 +100,19 @@ function parseTree(bytes) {
   }
   return entries;
 }
-function projection(repoRoot, sha, timeout) {
+function projection(repoRoot, sha, timeout, testLane = false) {
   const entries = parseTree(git(repoRoot, ['ls-tree', '-rz', '--full-tree', sha], timeout));
+  const textFiles = testLane ? TESTS : DOCS;
   const included = [], all = new Map(), excluded = new Set();
   for (const entry of entries) {
     const key = entry.path.toString('hex'), name = entry.path.toString('utf8');
     all.set(key, entry);
     // Byte equality prevents malformed UTF-8 paths being mistaken for policy names.
     const exact = Buffer.from(name).equals(entry.path);
-    let certified = exact && entry.type === 'blob' && OPS.has(name) && ['100644', '100755'].includes(entry.mode);
-    if (exact && entry.type === 'blob' && DOCS.has(name) && entry.mode === '100644') {
+    let certified = !testLane && exact && entry.type === 'blob' && OPS.has(name) && ['100644', '100755'].includes(entry.mode);
+    if (exact && entry.type === 'blob' && textFiles.has(name) && entry.mode === '100644') {
       const content = git(repoRoot, ['cat-file', 'blob', entry.oid], timeout);
-      try { new TextDecoder('utf-8', { fatal: true }).decode(content); certified = !content.includes(0); } catch { certified = false; }
+      try { new TextDecoder('utf-8', { fatal: true }).decode(content); certified = !content.includes(0) && (!testLane || content.length > 0); } catch { certified = false; }
     }
     if (certified) excluded.add(key); else included.push(entry.raw);
   }
@@ -123,12 +130,25 @@ function certification(repoRoot, tree, timeout) {
   let value;
   try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(git(repoRoot, ['cat-file', 'blob', entry.oid], timeout))); }
   catch { fail('certification_unavailable'); }
-  if (!value || typeof value !== 'object' || Array.isArray(value)
-      || Object.keys(value).sort().join(',') !== 'consumer_tree_sha256,policy_id,schema'
-      || value.schema !== CERT_SCHEMA || value.policy_id !== CERT_POLICY
-      || !HEX64.test(value.consumer_tree_sha256 ?? '')) fail('certification_unavailable');
+  const separate = value?.schema === 'brain-deploy-certification/v2' && value.policy_id === TEST_POLICY;
+  const keys = 'consumer_tree_sha256,policy_id,schema' + (separate ? ',test_consumer_tree_sha256' : '');
+  const digest = hash => typeof hash === 'string' && HEX64.test(hash);
+  if (!value || Object.keys(value).sort().join(',') !== keys || !digest(value.consumer_tree_sha256)
+      || (separate ? !digest(value.test_consumer_tree_sha256)
+        : value.schema !== CERT_SCHEMA || value.policy_id !== CERT_POLICY)) fail('certification_unavailable');
   return { value, oid: entry.oid };
 }
+
+async function verifyTestLane(repoRoot, report) {
+  const { GITHUB_ACTIONS, GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_JOB, GITHUB_SHA } = process.env;
+  if (!report.run || GITHUB_ACTIONS !== 'true' || GITHUB_EVENT_NAME !== 'push'
+      || GITHUB_REF !== 'refs/heads/main' || GITHUB_JOB !== 'brain-deploy'
+      || GITHUB_SHA !== report.target_sha) fail('component_ci_unverified');
+  const { directorChanged } = await import('../../packages/brain/src/lib/director-inputs.js');
+  if (directorChanged(report.actual_runtime_sha, report.target_sha, repoRoot)) fail('director_inputs_changed');
+  report.component_proof = 'required_scripts_tests';
+}
+
 function changedExclusions(baseline, target) {
   const result = [];
   for (const key of new Set([...baseline.all.keys(), ...target.all.keys()])) {
@@ -225,24 +245,27 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
     };
     const first = await observe(); report.actual_runtime_sha = first.id.git_sha;
     if (force) fail('forced');
-    const baseline = projection(repoRoot, first.id.git_sha, gitTimeoutMs);
     const sameCommit = first.id.git_sha === target;
-    const current = sameCommit ? baseline : projection(repoRoot, target, gitTimeoutMs);
+    const testLane = !sameCommit && git(repoRoot, ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z',
+      first.id.git_sha, target, '--', ...TESTS], gitTimeoutMs).length > 0;
+    const baseline = projection(repoRoot, first.id.git_sha, gitTimeoutMs, testLane);
+    const current = sameCommit ? baseline : projection(repoRoot, target, gitTimeoutMs, testLane);
     if (sameCommit) {
       report.certification_status = 'not_required';
     } else {
-      report.observed_consumer_tree_sha256 = current.consumerHash;
-      report.baseline_consumer_tree_sha256 = baseline.consumerHash;
       const baselineCert = certification(repoRoot, baseline, gitTimeoutMs);
       const targetCert = certification(repoRoot, current, gitTimeoutMs);
-      Object.assign(report, { certification_schema: targetCert.value.schema,
-        certification_policy_id: targetCert.value.policy_id,
-        certification_consumer_tree_sha256: targetCert.value.consumer_tree_sha256 });
       if (baselineCert.oid !== targetCert.oid) fail('certification_changed');
-      if (baseline.consumerHash !== baselineCert.value.consumer_tree_sha256
-          || current.consumerHash !== targetCert.value.consumer_tree_sha256) {
+      const cert = targetCert.value;
+      const expected = testLane ? cert.test_consumer_tree_sha256 : cert.consumer_tree_sha256;
+      Object.assign(report, { certification_schema: cert.schema, certification_policy_id: cert.policy_id,
+        observed_consumer_tree_sha256: current.consumerHash, baseline_consumer_tree_sha256: baseline.consumerHash,
+        certification_consumer_tree_sha256: expected });
+      if (!expected || baseline.consumerHash !== expected || current.consumerHash !== expected
+          || (testLane && (baseline.excluded.size !== TESTS.size || current.excluded.size !== TESTS.size))) {
         report.certification_status = 'expired'; fail('certification_expired');
       }
+      if (testLane) await verifyTestLane(repoRoot, report);
       report.certification_status = 'valid';
     }
     const second = await observe(first);
@@ -261,7 +284,7 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
       report.action = 'rejected'; report.deploy_required = false; report.result = 'rejected';
     }
     // Do not copy subprocess output, network bodies, credentials or arbitrary paths into logs.
-    const known = new Set(['forced','invalid_target','invalid_brain_url','head_target_mismatch','unknown_commit',
+    const known = new Set(['component_ci_unverified','director_inputs_changed','forced','invalid_target','invalid_brain_url','head_target_mismatch','unknown_commit',
       'runtime_drift','brain_projection_changed','native_unsettled','business_unverified','health_unverified',
       'http_unavailable','response_too_large','invalid_json_shape','invalid_git_tree',
       'certification_unavailable','certification_changed','certification_expired','target_stale','migration_order','order_unknown']);
