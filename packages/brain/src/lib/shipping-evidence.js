@@ -159,7 +159,8 @@ function requiresFrozenManifestCheck(task) {
     && c.dod_evidence[row.criterion].toLowerCase() === row.sha256);
   const manifest = prefix + 'sha256.txt';
   return direct.some(row => row.ref === manifest)
-    && c.evidence.some(file => !direct.some(row => row.ref === file?.path && c.dod_evidence[row.criterion] === file?.sha256));
+    && c.evidence.some(file => independentReport(file)
+      && !direct.some(row => row.ref === file.path && c.dod_evidence[row.criterion] === file.sha256));
 }
 
 function validFrozenManifest(task, selection) {
@@ -201,7 +202,7 @@ function validFrozenManifest(task, selection) {
   return hash.digest('hex') === manifest.sha256;
 }
 
-function frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standard}) {
+function frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standard, independent}) {
   const proof = "verification->'evidence'";
   const files = "candidate->'evidence'";
   const prefix = "left(candidate#>>'{evidence,0,path}',-length('meta.log'))";
@@ -213,10 +214,10 @@ function frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standar
       WHERE v.row->>'ref' = ${prefix} || 'sha256.txt' AND jsonb_typeof(v.row->'sha256') = 'string'
         AND jsonb_typeof(candidate->'dod_evidence'->(v.row->>'criterion')) = 'string'
         AND v.row->>'sha256' = lower(candidate->'dod_evidence'->>(v.row->>'criterion')))
-    AND EXISTS (SELECT 1 FROM ${rows} AS f(doc)
-      WHERE NOT EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
-        WHERE v.row->'ref' = doc->'path' AND v.row->>'sha256' = lower(doc->>'sha256')
-          AND candidate->'dod_evidence'->(v.row->>'criterion') = doc->'sha256'))
+    AND EXISTS (SELECT 1 FROM ${rows} AS item(value)
+      WHERE (${independent}) AND NOT EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
+        WHERE v.row->'ref' = item.value->'path' AND v.row->>'sha256' = lower(item.value->>'sha256')
+          AND candidate->'dod_evidence'->(v.row->>'criterion') = item.value->'sha256'))
   THEN EXISTS (
     WITH bundle AS (
       SELECT ${files} AS files, ${files}->0 AS meta, ${files}->-1 AS manifest,
@@ -398,7 +399,7 @@ export function shippingSql({releasedEpoch, acceptance, actorSql, arrayElements,
     AND terminal->'pending_criteria' = '[]'::jsonb
     AND ${terminalIdentity.map(key => `terminal->'${key}' = candidate->'${key}'`).join(' AND ')}
     AND (NOT (${linkFieldsSql}) OR ${reportLinksSql(rows, independent, trimWhitespaceSql, arrayElements, arrayEvery)})
-    AND ${frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standard})}
+    AND ${frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standard, independent})}
     AND EXISTS (SELECT 1 FROM ${rows} AS item(value) WHERE ${independent})
     AND ${arrayEvery("candidate->'evidence'", `
       ${nonblank("item.value->'path'")} AND ${nonblank("item.value->'command'")} AND ${nonblank("item.value->'result'")}
