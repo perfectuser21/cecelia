@@ -212,6 +212,36 @@ describe('代码调度复核目标机压力', () => {
     vi.useRealTimers();
   });
 
+  it('worker 仍缓存完整健康报告时只复采压力，恢复后同轮派发', async () => {
+    const { createFleetWorkerServer } = await import('../../scripts/fleet-worker/fleet-worker.cjs');
+    const health = await report(100).json();
+    const probeHealth = vi.fn(async () => ({
+      ...health, orbstack: { version: '1' }, docker: { available: true },
+      tailscale: { connected: true }, callback: { reachable: true }, worktree: { root_ready: true },
+      container: { probe_succeeded: true }, runtime_resources: { postgres: { available: true } },
+    }));
+    const execFileFn = vi.fn(async (file, args) => {
+      if (file === 'memory_pressure') return 'System-wide memory free percentage: 60%';
+      if (args.includes('vm.loadavg')) return '{ 2.00 5.00 7.00 }';
+      if (args.includes('hw.ncpu')) return '10';
+      throw Error(file);
+    });
+    const worker = createFleetWorkerServer({ machineId: host, platform: 'darwin', probeHealth, execFileFn });
+    probe.mockImplementation((url, { headers }) => new Promise(resolve => {
+      worker.emit('request', { method: 'GET', url: new URL(url).pathname, headers }, {
+        writeHead(status) { this.status = status; },
+        end(body) { resolve(new Response(body, { status: this.status })); },
+      });
+    }));
+    fleet.stopFleetRefresh();
+    fleet.startFleetRefresh();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(fleet.getFleetStatus()[0].pressure).toBe(1);
+    expect((await dispatch()).dispatched).toBe(true);
+    expect(probeHealth).toHaveBeenCalledTimes(1);
+    expect(fleet.getFleetStatus()[0].pressure).toBe(1);
+  });
+
   it('25 秒前负载满，目标已恢复时本轮即派发，后续复用', async () => {
     await vi.advanceTimersByTimeAsync(25_000);
     probe.mockResolvedValue(report(20));
