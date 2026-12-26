@@ -40,6 +40,14 @@ function frozenTask() {
 }
 
 export function frozenManifestCases(getDb) {
+  async function expectEvidence(task, valid, name) {
+    const db = getDb();
+    await db.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS executor_kind text');
+    const gate = await db.query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed
+      FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`, [task]);
+    expect([Boolean(readShippingEvidence(task)), gate.rows[0].allowed], name).toEqual([valid, valid]);
+  }
+
   it('冻结清单只供复核，新增和追加候选仍须逐份绑定', () => {
     const task = frozenTask();
     const { ship_candidate, coding_pathway_selection } = task.result;
@@ -72,10 +80,7 @@ export function frozenManifestCases(getDb) {
     }
     const patch = { ship_candidate:c, coding_pathway_verification:v };
     expect(codingPathwayMutationError({ ...task, result:{ coding_pathway_selection:s } }, patch, task.status)).toBeNull();
-    await getDb().query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS executor_kind text');
-    const gate = await getDb().query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed
-      FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`, [task]);
-    expect([Boolean(readShippingEvidence(task)), gate.rows[0].allowed]).toEqual([true, true]);
+    await expectEvidence(task, true);
   });
 
   it.each(['额外性能报告', '独立命名基线'])('全量直绑及阶段验收允许%s', async kind => {
@@ -100,9 +105,7 @@ export function frozenManifestCases(getDb) {
     expect(codingPathwayMutationError({ ...task, result:start }, stage, task.status)).toBeNull();
     expect(codingPathwayMutationError({ ...task, result:{ ...start, ...stage } },
       { coding_pathway_verification:v }, task.status)).toBeNull();
-    const gate = await getDb().query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed
-      FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`, [task]);
-    expect([Boolean(readShippingEvidence(task)), gate.rows[0].allowed]).toEqual([true, true]);
+    await expectEvidence(task, true);
   });
 
   it('同一已冻结候选不得删除未单独绑定的报告', () => {
@@ -116,15 +119,16 @@ export function frozenManifestCases(getDb) {
   });
 
   it('冻结清单覆盖双版本报告且 JS 和 PostgreSQL 一致拒绝异常证据', async () => {
-    const db = getDb();
-    await db.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS executor_kind text');
     for (const [name, mutate] of [
       ['完整清单', null],
       ['替换未映射内容', rows => { rows[4].sha256 = hash('替换'); }],
       ['伪清单', (rows, c, v) => { rows[5].sha256 = c.dod_evidence.独验 = v.evidence[4].sha256 = hash('伪'); }],
       ['缺元数据', rows => rows.shift()],
       ['缺配对', rows => rows.splice(2, 1)],
-      ['缺未映射报告', rows => rows.splice(4, 1)],
+      ['清单遗漏未映射报告', (rows, c, v) => {
+        const without = [rows[2], rows[3], rows[1], rows[0]].map(r => `${r.sha256}  ${r.path}\n`).join('');
+        rows[5].sha256 = c.dod_evidence.独验 = v.evidence[4].sha256 = hash(without);
+      }],
       ['未映射报告缺基线', rows => { delete rows[4].base_sha; }],
       ['重复报告', rows => rows.push(rows[4])],
       ['借用直绑摘要', rows => { rows[4].sha256 = rows[3].sha256; }],
@@ -146,9 +150,7 @@ export function frozenManifestCases(getDb) {
       const task = frozenTask();
       const { ship_candidate:c, coding_pathway_verification:v } = task.result;
       mutate?.(c.evidence, c, v, task);
-      const gate = await db.query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed
-        FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`, [task]);
-      expect([Boolean(readShippingEvidence(task)), gate.rows[0].allowed], name).toEqual([!mutate, !mutate]);
+      await expectEvidence(task, !mutate, name);
     }
   });
 }
