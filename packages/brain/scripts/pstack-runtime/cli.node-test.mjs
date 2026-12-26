@@ -370,6 +370,17 @@ test('隔离安装的 Codex 在原树变基冲突及恢复后持续续租', asyn
   assert.equal((await cli('stop')).status, 'stopped');
 });
 
+test('原树冲突解决后先提交再继续变基仍能续租', async (t) => {
+  const { cli, work, pulse, cwd } = await conflict(t);
+  writeFileSync(join(cwd, 'file'), 'resolved');
+  work('add', 'file');
+  work('commit', '-qm', 'resolve');
+  await pulse();
+  work('rebase', '--continue');
+  assert.equal(work('branch', '--show-current'), 'cp-runtime');
+  assert.equal((await cli('stop')).status, 'stopped');
+});
+
 test('变基中拒绝工作树漂移、伪造现场和失权，并响应停止', { concurrency: 4 }, async (t) => {
   const cases = [
     ['普通分离', ({ work }) => {
