@@ -85,6 +85,8 @@ run(args[0],args.slice(1));
     // pg_dump命令使用整个独占数据库，不加schema/table过滤，默认完整包含大对象。
     writeFileSync(join(dir, 'pg_dump'), `#!/usr/bin/env bash
 set -euo pipefail
+if [[ "$1" == --version ]]; then exit 1; fi
+if [[ "\${SNAPSHOT_CORRUPT:-0}" == 1 ]]; then printf broken; exit 0; fi
 args=()
 while (($#)); do case "$1" in -h|-p|-U|-d) shift 2;; *) args+=("$1"); shift;; esac; done
 ${service ? `docker exec -i -e PGUSER -e PGPASSWORD -e PGHOST=127.0.0.1 -e PGPORT=5432 ${quote(service)} pg_dump` : quote(dump)} -d "$SNAPSHOT_SOURCE" "\${args[@]}"
@@ -115,7 +117,7 @@ printf 'MIGRATION_ALLOWED\\n'
     const restore = commands.find(x=>x.args.includes('pg_restore'));
     expect(restore.args).toContain('-i');expect(restore.args).toContain('e'.repeat(64));expect(restore.args.some(x=>x.startsWith('--jobs'))).toBe(false);
     expect(commands.filter(x=>x.kind==='source'&&x.args.includes('sh'))).toHaveLength(1);
-    const sourceDump = commands.find(x=>x.kind==='source'&&x.args.includes('sh')).args.at(-1);
+    const sourceDump = commands.find(x=>x.kind==='source'&&x.args.includes('sh')).args.join(' ');
     expect(sourceDump).not.toMatch(/--exclude|--schema|--table/);
     expect(commands.some(x=>x.args.some(arg=>/snapshot-(create|receive|commit|cleanup)|archive\.part/.test(arg)))).toBe(false);
     expect(result.stdout).toContain('phase=export_transfer_restore');
@@ -127,6 +129,11 @@ printf 'MIGRATION_ALLOWED\\n'
     restoredClient=new pg.Client({...DB_DEFAULTS,database:target});await restoredClient.connect();
     expect((await restoredClient.query('SELECT count(*)::int AS count FROM snapshot_extra.capture_atoms')).rows).toEqual([{count:1}]);
     // 真pg_restore错误也必须阻断helper之后的迁移标记。
+    const corrupt = spawnSync('bash',['-c',body],{env:{...env,SNAPSHOT_CORRUPT:'1'},encoding:'utf8',timeout:60000});
+    expect(corrupt.status).toBe(1);
+    expect(corrupt.stdout).not.toContain('MIGRATION_ALLOWED');
+    const exports = readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).filter(x=>x.kind==='source'&&x.args.includes('sh'));
+    expect(exports).toHaveLength(3);
     const failed = spawnSync('bash',['-c',body],{env:{...env,SNAPSHOT_FAIL_RESTORE:'1'},encoding:'utf8',timeout:60000});
     expect(failed.status,failed.stderr).not.toBe(0);expect(failed.stdout).not.toContain('MIGRATION_ALLOWED');
   } finally {
