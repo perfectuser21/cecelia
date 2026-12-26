@@ -9,11 +9,27 @@ export function exitCheckIdOrNullSql(alias) {
   return `CASE WHEN ${alias}.task_type='codex_dev' AND ${alias}.payload->>'current_run_id' IS NOT NULL THEN ${alias}.id END`;
 }
 
+async function projectWritersIdle(db, ids) {
+  const { rows: [state] } = await db.query(`
+    WITH owner_keys AS (
+      SELECT hashtextextended('headed_task_owner:' || id::text, 0) AS key
+      FROM unnest($1::uuid[]) AS peers(id)
+    )
+    SELECT NOT EXISTS (
+      SELECT FROM pg_locks l JOIN owner_keys k
+        ON l.classid::bigint = ((k.key >> 32) & 4294967295)
+        AND l.objid::bigint = (k.key & 4294967295)
+      WHERE l.locktype='advisory' AND l.objsubid=1 AND l.granted
+        AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+    ) AS idle`, [ids]);
+  return state?.idle === true;
+}
+
 export async function allPeersExited(db, ids, lock) {
   if (!ids.length) return true;
   if (ids.some(id => !id)) return false;
   const before = await runtimeOwners();
-  if (!before.ok) return false;
+  if (!before.ok || !await projectWritersIdle(db, ids)) return false;
   const { rows } = await db.query(`
     SELECT tasks.id, r.run_id
     FROM tasks JOIN task_runs r ON r.task_id=tasks.id AND r.run_id=tasks.payload->>'current_run_id'
@@ -47,6 +63,7 @@ export async function allPeersExited(db, ids, lock) {
       AND NOT EXISTS (SELECT FROM callback_queue WHERE (task_id=tasks.id OR run_id=r.run_id) AND processed_at IS NULL)
       AND NOT EXISTS (SELECT FROM task_leases WHERE task_id=tasks.id AND released_at IS NULL)
       AND NOT EXISTS (SELECT FROM capacity_reservations WHERE task_id=tasks.id AND status IS DISTINCT FROM 'released')
+      AND NOT EXISTS (SELECT FROM kernel_controller_sessions WHERE task_id=tasks.id AND status='active')
       AND NOT EXISTS (SELECT FROM headed_task_takeovers WHERE task_id=tasks.id)
       AND NOT EXISTS (SELECT FROM initiative_runs WHERE current_task_id=tasks.id AND (phase IN ('done','failed')) IS NOT TRUE)
       AND NOT EXISTS (SELECT FROM device_locks WHERE locked_by=tasks.id::text)
