@@ -62,7 +62,7 @@ export function frozenManifestCases(getDb) {
     bind('基线', rows[4]);
     if (action === '换序') [rows[1], rows[2]] = [rows[2], rows[1]];
     else {
-      const extra = { ...rows[0], path:'/fixtures/extra.log', sha256:hash('追加') };
+      const extra = { ...rows[0], path:'/fixtures/run-candidate-perf.log', sha256:hash('追加') };
       rows.push(extra);
       bind('追加', extra);
     }
