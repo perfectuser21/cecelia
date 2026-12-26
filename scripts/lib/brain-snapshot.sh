@@ -166,7 +166,7 @@ stage_snapshot_restore() {
         test "$config" = "PostgreSQL ${version#*PostgreSQL) }"
         flags=$(pg_config --configure)
         printf "%s\n" "$flags" | tr -d "\047" | grep -Eq "(^| )--with-zstd( |$)"
-    ' >/dev/null 2>&1; then
+    ' </dev/null >/dev/null 2>&1; then
         compression=zstd:1
     fi
     stage_snapshot_identity || return 1
