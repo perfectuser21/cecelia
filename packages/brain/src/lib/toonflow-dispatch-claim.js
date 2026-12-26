@@ -20,8 +20,13 @@ export function toonflowClaimPredicate(start) {
 }
 
 export async function reserveToonflowCodingRun(db, task, runId, claim) {
+  if (!isQueuedToonflowCandidate(task)) return false;
+  return reserveClaimedCodingRun(db, task, runId, claim);
+}
+
+export async function reserveClaimedCodingRun(db, task, runId, claim) {
   const binding = toonflowClaimBinding(claim);
-  if (!binding || !isQueuedToonflowCandidate(task) || task.payload.current_run_id === runId) return false;
+  if (!binding || task.payload.current_run_id === runId) return false;
   return withNativeAgentMutationGuard(db, task.id, async client => {
     const result = await client.query(`
       UPDATE tasks SET executor_kind = 'external-worker',
@@ -36,8 +41,13 @@ export async function reserveToonflowCodingRun(db, task, runId, claim) {
 
 /** Call only before transport or with a protocol rejection proving the exact reserved run did not start. */
 export async function restoreUnstartedToonflowTask(db, task, claim, rejectedRunId = null) {
+  if (!isQueuedToonflowCandidate(task)) return false;
+  return restoreUnstartedCodingTask(db, task, claim, rejectedRunId);
+}
+
+export async function restoreUnstartedCodingTask(db, task, claim, rejectedRunId = null) {
   const binding = toonflowClaimBinding(claim);
-  if (!binding || !isQueuedToonflowCandidate(task) || task.executor_kind != null
+  if (!binding || task.executor_kind != null
     || RUN_KEYS.some(key => task.payload[key] != null)) return false;
   return withNativeAgentMutationGuard(db, task.id, async client => {
     const { rows: [history] } = await client.query(HAS_ANY_RUN_SQL, [task.id]);

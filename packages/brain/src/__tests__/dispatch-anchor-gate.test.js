@@ -150,6 +150,7 @@ describe('POST /tasks/:id/dispatch — S2 锚点闸站岗', () => {
 
   it('带锚任务 → 照常点火', async () => {
     const anchored = freshTask({
+      task_type: 'knowledge',
       payload: { anchor: { journey_id: 'j1', gp_id: 'g1', step_id: 's1' } },
     });
     mockQuery.mockResolvedValue({ rows: [anchored] });

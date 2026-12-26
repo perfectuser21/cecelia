@@ -266,6 +266,7 @@ for (const route of ['now','task']) {
 
 it.each(['now','task'])('定向 %s 通过正式路由认领并启动本地 Worker',async route=>{
   const id=await enqueue(repo);
+  if(route==='task') await harness.pool.query('UPDATE tasks SET project_id=NULL WHERE id=$1',[id]);
   const response=await directed(route,id);
   expect(response.status,JSON.stringify(response.body)).toBe(route==='now'?200:202);
   const run=route==='now'?response.body.runId:response.body.run_id;
@@ -284,6 +285,8 @@ it.each(['同一任务','最后一席','自动与定向'])('%s争用时仅一次
   const [a,b]=await Promise.all([directed('now',id),kind==='自动与定向'?dispatchNextTask(null):directed('task',other)]);
   const accepted=Number(a.status===200)+Number(kind==='自动与定向'?b.dispatched:b.status===202);
   expect(accepted).toBe(1);
+  if(a.status!==200) expect(a.status).toBe(409);
+  if(kind!=='自动与定向' && b.status!==202) expect(b.status).toBe(409);
   expect(hits.filter(url=>url==='/coding/runs/start')).toHaveLength(1);
   const {rows}=await harness.pool.query("SELECT id,status,claimed_by,payload FROM tasks WHERE status='in_progress' OR claimed_by IS NOT NULL");
   expect(rows).toHaveLength(1);
@@ -313,4 +316,37 @@ it.each([false,true])('定向启动被明确拒绝，仅归还本次认领，期
     expect(task).toMatchObject({status:'queued',claimed_by:null,claimed_at:null});
     expect(task.payload.current_run_id).toBeUndefined();
   }
+});
+
+it.each(['未释放租约','活动运行','过期路由','禁用执行器'])('无项目定向遇到%s时不改任务和运行记录',async reason=>{
+  const id=await enqueue(repo);
+  const db=harness.pool;
+  await db.query('UPDATE tasks SET project_id=NULL WHERE id=$1',[id]);
+  if(reason==='未释放租约') await db.query("INSERT INTO task_leases(task_id,lease_until) VALUES($1,now()+interval '1 hour')",[id]);
+  if(reason==='活动运行') await db.query("INSERT INTO task_runs(task_id,run_id,status) VALUES($1,'original','running')",[id]);
+  if(reason==='过期路由') await db.query("UPDATE work_routing_receipts SET evidence='{}' WHERE task_id=$1",[id]);
+  if(reason==='禁用执行器') await db.query(`UPDATE tasks SET payload=payload||'{"executor":"claude"}' WHERE id=$1`,[id]);
+  const read=async()=> (await db.query('SELECT to_jsonb(t) AS task,t.xmin::text AS version,to_jsonb(r) AS run FROM tasks t LEFT JOIN task_runs r ON r.task_id=t.id')).rows;
+  const before=await read();
+  expect((await directed('now',id)).status).toBe(409);
+  expect(await read()).toEqual(before);
+  expect(hits).toEqual([]);
+});
+
+it('定向 Worker 启动回执与查询均丢失时保留认领，重复请求不再提交',async()=>{
+  const id=await enqueue(repo);
+  const calls=[];
+  vi.stubGlobal('fetch',async url=>{
+    calls.push(new URL(url).pathname);
+    throw Error('响应丢失');
+  });
+  const response=await directed('task',id);
+  const {rows:[task]}=await harness.pool.query('SELECT status,claimed_by,payload FROM tasks WHERE id=$1',[id]);
+  expect(task.status).toBe('in_progress');
+  expect(task.claimed_by).toBeTruthy();
+  expect(task.payload.current_run_id).toBeTruthy();
+  expect(response.status).toBe(202);
+  expect(response.body).toMatchObject({execution_state:'unknown',run_id:task.payload.current_run_id});
+  expect((await directed('now',id)).status).toBe(409);
+  expect(calls).toEqual(['/coding/runs/start','/coding/runs/inspect']);
 });

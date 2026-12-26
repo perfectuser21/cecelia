@@ -9,7 +9,7 @@ import { withLegacyRelayExecution } from './execution-directory/legacy-relay.js'
 import { withLegacyExecution,legacyExecutorEntries } from './execution-directory/legacy-executor.js';
 import { dispatchCodingLaunch } from './execution-directory/coding-worker.js';
 import { isQueuedToonflowCandidate } from './lib/toonflow-queued-base.js';
-import { reserveToonflowCodingRun, TOONFLOW_CLAIM_UNCONFIRMED } from './lib/toonflow-dispatch-claim.js';
+import { reserveClaimedCodingRun, TOONFLOW_CLAIM_UNCONFIRMED } from './lib/toonflow-dispatch-claim.js';
 /**
  * Cecelia Executor - Trigger headless Claude Code execution
  *
@@ -2174,15 +2174,15 @@ async function triggerManagedCodingWorker(task, toonflowClaim) {
     const receipt = await dispatchCodingLaunch({
       pool, task, runId, branch: buildCodexTaskBranch(task, true),
       beforeStart: async () => {
-        if (!toonflow) return persistManagedCodingRun(task.id, runId);
-        reserved = await reserveToonflowCodingRun(pool, task, runId, toonflowClaim);
+        if (!toonflowClaim) return persistManagedCodingRun(task.id, runId);
+        reserved = await reserveClaimedCodingRun(pool, task, runId, toonflowClaim);
         if (!reserved) throw new Error(TOONFLOW_CLAIM_UNCONFIRMED);
       },
     });
     return { success: true, taskId: task.id, runId, executor, account: receipt.account_id, codingLaunch: receipt };
   } catch (error) {
     const uncertain = error.dispatchUncertain === true;
-    if (toonflow && !uncertain) {
+    if ((toonflow || toonflowClaim) && !uncertain) {
       return { success: false, taskId: task.id, executor, reason: error.message, error: error.message,
         ...(!reserved ? { beforeWorker: true }
           : error.workerRejectedBeforeSpawn === true ? { rejectedRunId: runId } : {}) };

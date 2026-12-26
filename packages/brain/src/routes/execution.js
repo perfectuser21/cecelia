@@ -2379,6 +2379,15 @@ router.post('/dispatch-now', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), brainL
       });
     }
 
+    if (task.task_type === 'dev' || (task.task_type !== 'codex_dev' && task.payload?.work_kind === 'coding_mutation')) {
+      return res.status(409).json({error:'coding_dispatch_denied'});
+    }
+    if (task.task_type === 'codex_dev') {
+      const { dispatchManualCoding } = await import('../lib/manual-coding-dispatch.js');
+      const dispatched = await dispatchManualCoding(task, pool, 'dispatch-now', admission);
+      return res.status(dispatched.status).json(dispatched.body);
+    }
+
     // 冻结本次实际使用的 review skill；旧绑定在获取设备锁及改状态前拒绝。
     let reviewPlan;
     try { reviewPlan = await prepareReviewSkillDispatch(task); }

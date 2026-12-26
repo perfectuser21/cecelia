@@ -178,7 +178,7 @@ describe('POST /api/brain/dispatch-now', () => {
       id: 'test-task-id',
       title: 'Test Task',
       status: 'queued',
-      task_type: 'dev',
+      task_type: 'knowledge',
       created_at: '2026-07-01T00:00:00Z', // 锚点闸存量豁免（cutoff 之前）
     };
 
@@ -226,7 +226,7 @@ describe('POST /api/brain/dispatch-now', () => {
   });
 
   it('should rollback status on dispatch failure', async () => {
-    const mockTask = { id: 'fail-task', status: 'queued', task_type: 'dev', created_at: '2026-07-01T00:00:00Z' };
+    const mockTask = { id: 'fail-task', status: 'queued', task_type: 'knowledge', created_at: '2026-07-01T00:00:00Z' };
 
     mockQuery.mockResolvedValueOnce({ rows: [mockTask] });
     mockQuery.mockResolvedValueOnce({ rows: [] }); // UPDATE to in_progress
@@ -316,7 +316,7 @@ describe('真实HTTP人工入口共享排空准入', () => {
     it(`${path} 排空前已接受且读取挂起，继续接管而不误回退认领或释放锁`, async () => {
       _resetDrainState(); mockQuery.mockReset(); mockDeviceGate.mockClear(); mockReleaseDevice.mockClear(); mockTriggerCeceliaRun.mockReset();
       const entered = deferred(), release = deferred(); let stored;
-      const task = { id: 'task-id', title: '测试', task_type: 'dev', status: 'queued', created_at: '2026-07-01T00:00:00Z', claimed_by: 'original-owner', payload: {} };
+      const task = { id: 'task-id', title: '测试', task_type: 'knowledge', status: 'queued', created_at: '2026-07-01T00:00:00Z', claimed_by: 'original-owner', payload: {} };
       mockDeviceGate.mockResolvedValue({ pass: true, acquired: true });
       mockQuery.mockImplementation(async (sql, params) => {
         if (sql.includes('SELECT *') && sql.includes('WHERE id = $1')) { entered.resolve(); await release.promise; return { rows: [task] }; }

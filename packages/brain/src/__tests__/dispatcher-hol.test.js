@@ -12,7 +12,7 @@ vi.mock('child_process', async (importOriginal) => ({
 
 const mockQuery = vi.fn();
 vi.mock('../db.js', () => ({
-  default: { query: (...args) => mockQuery(...args) }
+  default: { query: (...args) => mockQuery(...args), connect: async () => ({query:mockQuery, release(){}}) }
 }));
 
 vi.mock('../quota-cooling.js', () => ({
