@@ -22,7 +22,8 @@ it('仅在途的受管编程任务占槽，执行器标签不增加占用', asyn
   try {
     await client.connect();
     await verifyPrivatePg(client);
-    await client.query('CREATE TEMP TABLE tasks (status text, task_type text, executor_kind text, payload jsonb)');
+    await client.query(`CREATE TEMP TABLE task_runs (task_id uuid, status text, run_id text, ended_at timestamptz, result jsonb, context jsonb, error_message text);
+    CREATE TEMP TABLE tasks (id uuid, result jsonb, claimed_at timestamptz, claimed_by text, status text, task_type text, executor_kind text, payload jsonb)`);
     await client.query(`INSERT INTO tasks(status,task_type,executor_kind,payload) VALUES
       ('in_progress','codex_dev','external-worker','{}'),
       ('in_progress','dev','headed-session','{"executor":"codex"}'),
