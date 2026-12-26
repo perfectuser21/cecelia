@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runTickSafe = vi.hoisted(() => vi.fn());
-vi.mock('../../tick.js', () => ({ runTickSafe }));
+const waitForTickIdle = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('../../tick.js', () => ({ runTickSafe, waitForTickIdle }));
 
 describe('dispatch wake', () => {
   beforeEach(async () => {
     runTickSafe.mockReset();
+    waitForTickIdle.mockReset().mockResolvedValue(undefined);
     vi.resetModules();
   });
 
@@ -51,6 +53,21 @@ describe('dispatch wake', () => {
     await vi.waitFor(() => expect(runTickSafe).toHaveBeenCalledTimes(2));
 
     error.mockRestore();
+  });
+
+  it('普通 tick 占锁时等待其完成，再可靠补跑一次', async () => {
+    let releaseTick;
+    waitForTickIdle.mockImplementationOnce(() => new Promise(resolve => { releaseTick = resolve; }));
+    runTickSafe.mockResolvedValueOnce({ skipped: true, reason: 'already_running' })
+      .mockResolvedValueOnce({ actions_taken: ['dispatched'] });
+    const { requestDispatchWake } = await import('../dispatch-wake.js');
+
+    requestDispatchWake('task-created');
+    await vi.waitFor(() => expect(waitForTickIdle).toHaveBeenCalledOnce());
+    expect(runTickSafe).toHaveBeenCalledTimes(1);
+
+    releaseTick();
+    await vi.waitFor(() => expect(runTickSafe).toHaveBeenCalledTimes(2));
   });
 
   it('模块重载后不保留进程内待处理状态，常规 tick 入口仍独立工作', async () => {

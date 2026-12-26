@@ -14,8 +14,53 @@ function hasDisjointScope(left, right) {
     && right.every(item => typeof item === 'string' && item.length > 0);
 }
 
-function independentSameRepoPeer(peer, task, repo) {
+function isRepositoryPath(value) {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value
+    && !/[\\\p{Cc}]/u.test(value)
+    && value.split('/').every(segment => segment && segment !== '.' && segment !== '..' && !segment.startsWith('-'));
+}
+
+async function readTrustedWriteScopes(db, repo, scopeKeys) {
+  const unique = [...new Set(scopeKeys)];
+  if (!unique.length || unique.some(key => typeof key !== 'string' || !key)) return null;
+  const slug = repo.split('/')[1];
+  const { rows } = await db.query(`SELECT node.node_key, node.attributes
+    FROM map_scope_repositories mapping
+    JOIN map_projection_runs projection ON projection.scope_key=mapping.scope_key AND projection.status='active'
+    JOIN map_projection_nodes node ON node.run_id=projection.id AND node.node_type='capability'
+    WHERE node.node_key=ANY($1::text[]) AND ((mapping.adapter_config->>'source_repo'=$2)
+      OR ($2=$3 AND mapping.repo=$4 AND mapping.adapter_config->>'source_repo' IS NULL))`,
+  [unique,repo,managed.WORKSPACE_REPO,slug]);
+  if (rows.length !== unique.length || new Set(rows.map(row => row.node_key)).size !== unique.length) return null;
+  const result = new Map();
+  for (const row of rows) {
+    const exact = row.attributes?.exact_paths;
+    const prefixes = row.attributes?.path_prefixes;
+    if (!Array.isArray(exact) || exact.length === 0 || !Array.isArray(prefixes) || prefixes.length !== 0
+      || exact.some(path => !isRepositoryPath(path)) || new Set(exact).size !== exact.length) return null;
+    result.set(row.node_key, new Set(exact));
+  }
+  return result;
+}
+
+function trustedWriteSet(scopes, trustedScopes) {
+  if (!Array.isArray(scopes) || scopes.length === 0 || !trustedScopes) return null;
+  const result = new Set();
+  for (const scope of scopes) {
+    const paths = trustedScopes.get(scope);
+    if (!paths) return null;
+    for (const path of paths) result.add(path);
+  }
+  return result;
+}
+
+function independentSameRepoPeer(peer, task, repo, trustedScopes) {
   const payload = task.payload;
+  const candidateWrites = trustedWriteSet(payload.map_scope, trustedScopes);
+  const peerWrites = trustedWriteSet(peer.map_scope, trustedScopes);
+  // Fleet Worker derives both physical clone roots from the server-owned task id.
+  const candidateWorkspace = uuid.test(task.id) ? `${repo}:${task.id}` : null;
+  const peerWorkspace = uuid.test(peer.task_id) ? `${repo}:${peer.task_id}` : null;
   if (peer.task_type !== 'codex_dev' || peer.work_kind !== 'coding_mutation'
     || peer.pipeline !== 'agent_development' || peer.orchestrator !== 'codex-bridge'
     || peer.impact_contract_required !== false || peer.payload_work_kind !== 'coding_mutation'
@@ -23,7 +68,9 @@ function independentSameRepoPeer(peer, task, repo) {
     || peer.payload_base_repo !== repo || peer.payload_base_sha !== peer.evidence?.base_sha
     || peer.payload_branch !== peer.evidence?.branch || !isCanonicalTaskBranch(peer.payload_branch)
     || peer.payload_branch === payload.branch || !isDeepStrictEqual(peer.map_scope, peer.payload_map_scope)
-    || !hasDisjointScope(peer.map_scope, payload.map_scope)) return false;
+    || !hasDisjointScope(peer.map_scope, payload.map_scope) || !candidateWorkspace || !peerWorkspace
+    || candidateWorkspace === peerWorkspace || !candidateWrites || !peerWrites
+    || [...candidateWrites].some(path => peerWrites.has(path))) return false;
 
   if (repo === managed.WORKSPACE_REPO) {
     return peer.payload_registered_coding == null
@@ -38,7 +85,7 @@ function independentSameRepoPeer(peer, task, repo) {
     && peer.source_repo === repo;
 }
 
-function independentPeer(peer, task, repo) {
+function independentPeer(peer, task, repo, trustedScopes) {
   if (peer.router_version !== 'work-router-v1' || peer.superseded
     || peer.receipt_id !== peer.pinned || peer.canonical_task_type !== peer.task_type) return false;
   if (peer.work_kind === 'coding_review') {
@@ -55,7 +102,7 @@ function independentPeer(peer, task, repo) {
   const physical = peer.source_repo ?? (managed.codingBaseBranch(canonical) ? canonical : null);
   return managed.FULL_REPO.test(physical) && [physical, physical.split('/')[1]].includes(peer.repo)
     && (!peer.evidence_repo || peer.evidence_repo === physical)
-    && (physical !== repo || independentSameRepoPeer(peer, task, repo));
+    && (physical !== repo || independentSameRepoPeer(peer, task, repo, trustedScopes));
 }
 
 function hasWorkspaceGrants(repo) {
@@ -113,7 +160,7 @@ export async function canDispatchManagedProjectTask(db, task) {
   if (!await hasScopedManagedCodingAuthority(db, task)) return false;
   const repo = task.payload.base_repo;
   // 仅正式路由可以证明在途任务与当前仓独立。缺少收据或失去当前归属时沿用项目互斥。
-  const {rows} = await db.query(`SELECT t.task_type, t.payload->>'routing_receipt_id' AS pinned,
+  const {rows} = await db.query(`SELECT t.id::text AS task_id, t.task_type, t.payload->>'routing_receipt_id' AS pinned,
       r.id::text AS receipt_id, r.canonical_task_type, r.router_version, r.work_kind, r.pipeline, r.orchestrator, r.repo,
       r.change_kind, r.impact_contract_required, r.map_scope, r.evidence,
       t.payload->>'work_kind' AS payload_work_kind, t.payload->>'change_kind' AS payload_change_kind,
@@ -128,5 +175,12 @@ export async function canDispatchManagedProjectTask(db, task) {
       ORDER BY anchor_generation DESC, created_at DESC LIMIT 1) r ON true
     LEFT JOIN map_scope_repositories m ON m.repo = r.repo
     WHERE t.project_id = $1 AND t.status = 'in_progress' AND t.id <> $2`, [task.project_id,task.id]);
-  return rows.every(peer => independentPeer(peer, task, repo));
+  const sameRepoScopes = rows.flatMap(peer => {
+    const canonical = peer.repo?.includes('/') ? peer.repo : `perfectuser21/${peer.repo}`;
+    const physical = peer.source_repo ?? (managed.codingBaseBranch(canonical) ? canonical : null);
+    return physical === repo && Array.isArray(peer.map_scope) ? peer.map_scope : [];
+  });
+  const trustedScopes = sameRepoScopes.length
+    ? await readTrustedWriteScopes(db, repo, [...task.payload.map_scope, ...sameRepoScopes]) : null;
+  return rows.every(peer => independentPeer(peer, task, repo, trustedScopes));
 }

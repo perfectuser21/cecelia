@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { dispatchOwnerFixtureSql, privateFixtureDatabase } from '../fixtures/private-fixture-db.js';
 import { directory } from '../../execution-directory/directory.js';
@@ -39,7 +43,9 @@ beforeEach(async () => {
       CREATE TABLE execution_grants(id uuid PRIMARY KEY,node_version_id uuid,surface text,provider text,account_id text,
         repo_scope text[],profile_id text,state text,expires_at timestamptz,evidence_task_id uuid);
       CREATE TABLE initiative_runs(current_task_id uuid, orchestrator_version text);
-      CREATE TABLE map_scope_repositories(repo text,adapter_config jsonb);
+      CREATE TABLE map_scope_repositories(scope_key text,repo text,adapter_config jsonb);
+      CREATE TABLE map_projection_runs(id uuid PRIMARY KEY,scope_key text,status text);
+      CREATE TABLE map_projection_nodes(run_id uuid,node_id text,node_type text,node_key text,attributes jsonb);
       ${dispatchOwnerFixtureSql}
       CREATE TABLE task_dependencies (from_task_id uuid, to_task_id uuid, edge_type text);
       CREATE TABLE harness_gap_dependencies (source_task_id uuid, status text);`);
@@ -47,7 +53,18 @@ beforeEach(async () => {
     await db.query("INSERT INTO execution_nodes VALUES ($1,'us-mac-m4',$2)",[machine,nodeVersion]);
     await db.query("INSERT INTO execution_node_versions VALUES ($1,'active',$2)",[nodeVersion,{worker:'http://localhost:5231/'}]);
     for (const physical of [repo, otherRepo]) {
-      await db.query('INSERT INTO map_scope_repositories VALUES ($1,$2)',[physical.split('/')[1],{source_repo:physical}]);
+      await db.query('INSERT INTO map_scope_repositories VALUES ($1,$1,$2)',[physical.split('/')[1],{source_repo:physical}]);
+    }
+    await db.query('INSERT INTO map_scope_repositories VALUES ($1,$1,$2)',['zenithjoy-workspace',{}]);
+    for (const [scopeKey,nodes] of [
+      ['zenithjoy-skills', [['skill_distribution',['distribution/index.js']],['skill_runtime',['runtime/index.js']]]],
+      ['zenithjoy-workspace', [['customer_first_success',['apps/first-success.js']],['customer_onboarding',['apps/onboarding.js']]]],
+    ]) {
+      const run=randomUUID();
+      await db.query("INSERT INTO map_projection_runs VALUES($1,$2,'active')",[run,scopeKey]);
+      for (const [nodeKey,exactPaths] of nodes) await db.query(
+        "INSERT INTO map_projection_nodes VALUES($1,$2,'capability',$3,$4)",
+        [run,randomUUID().replaceAll('-','').repeat(2),nodeKey,{exact_paths:exactPaths,path_prefixes:[]}]);
     }
   });
   pool.query.mockImplementation((...args) => fixture.client.query(...args));
@@ -139,6 +156,28 @@ it.each([
   expect(await select()).toBeNull();
 });
 
+it('业务范围不同但受信文件写集重叠时保持互斥', async () => {
+  await fixture.client.query(`UPDATE map_projection_nodes SET attributes=$2
+    WHERE node_key=$1`,['skill_runtime',{exact_paths:['distribution/index.js'],path_prefixes:[]}]);
+  await registered({status:'in_progress',branch:'cp-scope-a',mapScope:['skill_distribution']});
+  await registered({branch:'cp-scope-b',mapScope:['skill_runtime']});
+  expect(await select()).toBeNull();
+});
+
+it.each([
+  ['没有投影节点','unknown-scope'],
+  ['仅有目录前缀','prefix-scope'],
+])('同仓任务%s时保持互斥', async (_name,scope) => {
+  if(scope==='prefix-scope') {
+    const {rows:[run]}=await fixture.client.query("SELECT id FROM map_projection_runs WHERE scope_key='zenithjoy-skills'");
+    await fixture.client.query("INSERT INTO map_projection_nodes VALUES($1,$2,'capability',$3,$4)",
+      [run.id,randomUUID().replaceAll('-','').repeat(2),scope,{exact_paths:['safe.js'],path_prefixes:['packages/']}]);
+  }
+  await registered({status:'in_progress',branch:'cp-scope-a',mapScope:['skill_distribution']});
+  await registered({branch:'cp-scope-b',mapScope:[scope]});
+  expect(await select()).toBeNull();
+});
+
 it('同仓在途任务的收据已被替换时保持互斥', async () => {
   const peer=await registered({status:'in_progress',branch:'cp-scope-a',mapScope:['skill_distribution']});
   const {rows:[current]}=await fixture.client.query('SELECT * FROM work_routing_receipts WHERE task_id=$1',[peer]);
@@ -158,26 +197,53 @@ it('同仓独立单按状态顺序领取且不会重复返回已领取任务', a
   expect((await select())?.id).toBe(second);
 });
 
-it('隔离环境中的两张独立模拟单在五轮实测中快速启动且执行区间重叠', async () => {
+async function runIsolatedFixture(worktree) {
+  const started=performance.now();
+  const marker=join(worktree,'execution.json');
+  const script=`const fs=require('node:fs');const marker=process.argv[1];const started=Date.now();
+    setTimeout(()=>{fs.writeFileSync(marker,JSON.stringify({started,ended:Date.now()}));},100);`;
+  await new Promise((resolve,reject) => {
+    const child=spawn(process.execPath,['-e',script,marker],{cwd:worktree,stdio:'ignore'});
+    child.once('error',reject);
+    child.once('exit',(code,signal) => code===0 ? resolve() : reject(new Error(`fixture exited ${code ?? signal}`)));
+  });
+  const ended=performance.now();
+  const artifact=JSON.parse(await readFile(marker,'utf8'));
+  expect(artifact.ended-artifact.started).toBeGreaterThanOrEqual(90);
+  return {started,ended};
+}
+
+it('隔离环境中的两张独立模拟单在五轮实测中快速启动且真实执行区间重叠', async () => {
   const samples=[];
   for(let round=0;round<5;round++){
+    const sandbox=await mkdtemp(join(tmpdir(),'managed-dispatch-overlap-'));
     const project=randomUUID();
     const queuedAt=performance.now();
-    const first=await registered({project,branch:`cp-overlap-a-${round}`,mapScope:[`scope-a-${round}`]});
-    const second=await registered({project,branch:`cp-overlap-b-${round}`,mapScope:[`scope-b-${round}`]});
-    expect((await select())?.id).toBe(first);
-    const firstStart=performance.now();
-    await fixture.client.query("UPDATE tasks SET status='in_progress' WHERE id=$1",[first]);
-    expect((await select())?.id).toBe(second);
-    const secondStart=performance.now();
-    const execute=async start=>{await new Promise(resolve=>setTimeout(resolve,50));return {start,end:performance.now()};};
-    const [a,b]=await Promise.all([execute(firstStart),execute(secondStart)]);
-    samples.push({
-      first_start_ms:firstStart-queuedAt,
-      second_start_ms:secondStart-queuedAt,
-      overlap_ms:Math.min(a.end,b.end)-Math.max(a.start,b.start),
-    });
-    await fixture.client.query("UPDATE tasks SET status='completed' WHERE id=ANY($1)",[[first,second]]);
+    try {
+      const worktrees=[join(sandbox,'a'),join(sandbox,'b')];
+      await Promise.all(worktrees.map(path => mkdtemp(`${path}-`))).then(paths => worktrees.splice(0,2,...paths));
+      const {rows:[run]}=await fixture.client.query("SELECT id FROM map_projection_runs WHERE scope_key='zenithjoy-skills'");
+      for(const side of ['a','b']) await fixture.client.query(
+        "INSERT INTO map_projection_nodes VALUES($1,$2,'capability',$3,$4)",
+        [run.id,randomUUID().replaceAll('-','').repeat(2),`scope-${side}-${round}`,
+          {exact_paths:[`sandbox/${side}-${round}.txt`],path_prefixes:[]}]);
+      const first=await registered({project,branch:`cp-overlap-a-${round}`,mapScope:[`scope-a-${round}`]});
+      const second=await registered({project,branch:`cp-overlap-b-${round}`,mapScope:[`scope-b-${round}`]});
+      expect((await select())?.id).toBe(first);
+      const firstRun=runIsolatedFixture(worktrees[0]);
+      await fixture.client.query("UPDATE tasks SET status='in_progress' WHERE id=$1",[first]);
+      expect((await select())?.id).toBe(second);
+      const secondRun=runIsolatedFixture(worktrees[1]);
+      const [a,b]=await Promise.all([firstRun,secondRun]);
+      samples.push({
+        first_start_ms:a.started-queuedAt,
+        second_start_ms:b.started-queuedAt,
+        overlap_ms:Math.min(a.ended,b.ended)-Math.max(a.started,b.started),
+      });
+      await fixture.client.query("UPDATE tasks SET status='completed' WHERE id=ANY($1)",[[first,second]]);
+    } finally {
+      await rm(sandbox,{recursive:true,force:true});
+    }
   }
   expect(samples.every(sample=>sample.second_start_ms<1000&&sample.overlap_ms>20)).toBe(true);
   console.log('managed project overlap evidence',JSON.stringify(samples));

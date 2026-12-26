@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { runTickSafe, TICK_INTERVAL_MINUTES, _resetLastExecuteTime } from '../tick.js';
+import { runTickSafe, waitForTickIdle, TICK_INTERVAL_MINUTES, _resetLastExecuteTime } from '../tick.js';
 
 describe('tick throttle', () => {
   beforeEach(() => {
@@ -50,5 +50,19 @@ describe('tick throttle', () => {
     expect(typeof result.next_in_ms).toBe('number');
     expect(result.next_in_ms).toBeGreaterThan(0);
     expect(result.next_in_ms).toBeLessThanOrEqual(TICK_INTERVAL_MINUTES * 60 * 1000);
+  });
+
+  it('waitForTickIdle 只在当前 tick 释放后完成', async () => {
+    let finishTick;
+    const active = runTickSafe('manual', () => new Promise(resolve => { finishTick = resolve; }));
+    let idle = false;
+    const waiting = waitForTickIdle().then(() => { idle = true; });
+
+    await Promise.resolve();
+    expect(idle).toBe(false);
+    finishTick({ actions_taken: [] });
+    await active;
+    await waiting;
+    expect(idle).toBe(true);
   });
 });
