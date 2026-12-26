@@ -401,8 +401,9 @@ export function codingPathwayMutationError(task, patch, status) {
       || !isPotetoPlaybook(firstSelection.playbook)) {
       return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '须登记有效的 Poteto PLAY、版本和 DoD' };
     }
+    if (!hasText(task.claimed_by) || firstSelection.actor !== task.claimed_by)
+      return { code: 'CODING_PATHWAY_ACTOR_MISMATCH', error: '首次登记的 actor 必须与原单 claimed_by 完全一致' };
   }
-
   const touchesCandidate = Object.hasOwn(patch, 'ship_candidate');
   const touchesStage = Object.hasOwn(patch, stageKey);
   const touchesFull = Object.hasOwn(patch, verificationKey);

@@ -121,7 +121,9 @@ describe('Brain 自有 legacy Codex adapter', () => {
         expect(prompt).toContain('Poteto Mode');
         expect(prompt).toContain('dispatcher');
         expect(prompt).not.toMatch(/按原版 PLAY 核实|用 engine-ship 将|scripts\/watch-pr|重要规则/);
-        expect(launch.args.at(-1)).toContain('coding_pathway_selection');
+        expect(prompt).toMatch(/coding_pathway_selection\.actor.*原样.*claimed_by/);
+        expect(prompt).toMatch(/不得.*codex:<current_run_id>/);
+        expect(prompt).toMatch(/不一致.*停止写入/);
         expect(launch.args.at(-1)).toContain(join(root, '.claude/skills/dev/SKILL.md'));
       }
       expect(launches[1].args.at(-1)).toContain('恢复时沿用已登记的 PLAY 和版本');

@@ -22,12 +22,26 @@ beforeAll(async () => {
 describe.each(['dev', 'codex_dev'])('首次登记 P-Stack 剧本 %s', task_type => {
   beforeEach(() => query.mockReset());
 
-  async function register(selection, existing) {
+  async function register(selection, existing, claimed_by = old.actor) {
     const result = existing ? { coding_pathway_selection: existing } : {};
-    const task = { id, task_type, status: 'in_progress', claimed_by: old.actor, result, payload: {} };
+    const task = { id, task_type, status: 'in_progress', claimed_by, result, payload: { current_run_id: 'run-7' } };
     query.mockResolvedValueOnce({ rows: [task] }).mockResolvedValueOnce({ rows: [{ status: task.status }] });
     return request(app).patch('/api/brain/tasks/' + id).send({ result: { coding_pathway_selection: selection } });
   }
+
+  it.each([
+    ['运行编号代替领取者', 'brain-tick-7', 'codex:run-7'],
+    ['其他领取者', 'brain-tick-7', 'brain-tick-8'],
+    ['身份含额外空格', 'brain-tick-7', 'brain-tick-7 '],
+    ['未领取', null, 'brain-tick-7'],
+  ])('首次登记拒绝%s，仍可由真实领取者登记', async (_, owner, actor) => {
+    const response = await register({ ...valid, actor }, undefined, owner);
+    expect(response.status).toBe(422);
+    expect(response.body.code).toBe('CODING_PATHWAY_ACTOR_MISMATCH');
+    expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE tasks'))).toBe(false);
+    query.mockReset();
+    expect((await register({ ...valid, actor: 'brain-tick-7' }, undefined, 'brain-tick-7')).status).toBe(200);
+  });
 
   it.each([
     ['未固定的版本', old],

@@ -11,6 +11,7 @@ import { hasConfiguredInternalAuth, internalAuthOrLoopback } from '../middleware
 import { QA_STAGE_SEAL, readIndependentE2E } from '../lib/poteto-independent-e2e.js';
 import { hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { recoverDirectorActor } from '../lib/director-actor-recovery.js';
 import { reconcileVerifiedMerge } from '../lib/verified-merge-reconciliation.js';
 import { saveToonflowPostMerge } from '../lib/toonflow-post-merge.js';
 import { saveWorkspacePostMerge } from '../lib/workspace-protected-delivery.js';
@@ -271,6 +272,17 @@ export function createCodingMergeGateRouter({ pool,
     } catch (error) {
       return error instanceof TypeError ? res.status(400).json({ code: 'WORKSPACE_POST_MERGE_INPUT_INVALID' })
         : res.status(503).json({ code: 'WORKSPACE_POST_MERGE_UNAVAILABLE' });
+    }
+  });
+  router.post('/director-actor/recover', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const receipt = await recoverDirectorActor(pool, req.body);
+      return receipt ? res.json(receipt) : res.status(409).json({ code: 'DIRECTOR_ACTOR_CONFLICT' });
+    } catch (error) {
+      if (error.message === 'director_actor_input_invalid') return res.status(400).json({ code: 'DIRECTOR_ACTOR_INPUT_INVALID' });
+      if (error.code === '55P03') return res.status(409).json({ code: 'DIRECTOR_ACTOR_CONFLICT' });
+      return res.status(503).json({ code: 'DIRECTOR_ACTOR_UNAVAILABLE' });
     }
   });
   router.post('/reconcile', limiter, (req, res, next) => {

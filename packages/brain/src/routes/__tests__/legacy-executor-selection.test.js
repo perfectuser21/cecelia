@@ -51,6 +51,9 @@ describe('冻结历史 PLAY 字段', () => {
     task.result = {};
     expect(codingPathwayMutationError(task, { coding_pathway_selection: legacy })?.code)
       .toBe('CODING_PATHWAY_SELECTION_REQUIRED');
+    expect(codingPathwayMutationError(task, { coding_pathway_selection: modern })?.code)
+      .toBe('CODING_PATHWAY_ACTOR_MISMATCH');
+    modern.actor = task.claimed_by;
     expect(codingPathwayMutationError(task, { coding_pathway_selection: modern })).toBeNull();
   });
 });
