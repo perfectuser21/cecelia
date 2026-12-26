@@ -182,7 +182,8 @@ describe('容量采集走 worker HTTP（弃 ssh/isLocal）', () => {
     fleetCache.startFleetRefresh();
     await vi.advanceTimersByTimeAsync(100);
     // physicalCapacity mock=8：us-mac-m4 maxPressure=0.54→floor(8*0.46)=3；
-    // xian-mac-m4 maxPressure=0.30→floor(8*0.70)=5；m1 offline=0 → 总 8
-    expect(fleetCache.getTotalEffectiveSlots()).toBe(8);
+    expect(fleetCache.getScriptHostStatus('xian-mac-m4').effectiveSlots).toBe(5);
+    expect(fleetCache.getRemoteCapacity('xian-mac-m4').effectiveSlots).toBe(0);
+    expect(fleetCache.getTotalEffectiveSlots()).toBe(3);
   });
 });

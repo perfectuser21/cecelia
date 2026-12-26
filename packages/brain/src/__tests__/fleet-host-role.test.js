@@ -17,6 +17,7 @@ let nodes;
 
 beforeEach(async () => {
   nodes = structuredClone((await seedExecutionDirectoryFixture()).nodes);
+  nodes[2].grants = nodes[0].grants;
   nodes.push({ ...nodes[0], canonical_id: 'vps-hk', state: 'pending', endpoints: { worker: 'http://pending.test' } });
   await publish(nodes);
   vi.stubGlobal('fetch', async url => {
@@ -46,6 +47,10 @@ it('健康的西安和待验香港节点不增加编程容量，授权失效立�
   const { body } = await request(app).get('/capacity-budget').expect(200);
   expect(body.total_slots).toBe(primary);
   expect(body.fleet.find(n => n.id === 'xian-mac-m4').effective_slots).toBeGreaterThan(0);
+  for (const revoked of [{ state: 'disabled' }, { machine_status: 'inactive' }, { endpoints: {} }]) {
+    await publish([{ ...nodes[0], ...revoked }, ...nodes.slice(1)]);
+    expect(getTotalEffectiveSlots()).toBe(0);
+  }
   nodes[0].grants = [{ surface: 'managed_script', state: 'active' }, ...nodes[0].grants.map(g => ({ ...g, expires_at: new Date(0).toISOString() }))];
   await publish(nodes);
   expect(getTotalEffectiveSlots()).toBe(0);
@@ -61,6 +66,8 @@ it('没有主机额度时预算不能借用调度 VPS', async () => {
 });
 
 it('西安两台 Mac 按独立 SSH 采样，主力机缺 Worker 不借用宿主', async () => {
+  await publish([]);
+  startFleetRefresh();
   const { body } = await request(app).get('/servers').expect(200);
   const xian = body.servers.filter(n => n.id.startsWith('xian-mac-'));
   expect(xian).toHaveLength(2);

@@ -10,7 +10,6 @@
 import { Router } from 'express';
 import pool from '../db.js';
 import { getTotalEffectiveSlots, getFleetStatus } from '../fleet-resource-cache.js';
-import { getMaxStreams } from '../capacity.js';
 import { PR_LOC_THRESHOLD } from '../constants/pr-thresholds.js';
 import { getMachineVitals } from '../machine-vitals.js';
 
@@ -81,9 +80,7 @@ function getConfidence(sampleSize) {
  */
 async function computeCapacityBudget() {
   // 1. 获取当前 slot 数
-  const fleetSlots = getTotalEffectiveSlots();
-  const localSlots = getMaxStreams();
-  const totalSlots = fleetSlots > 0 ? fleetSlots : localSlots;
+  const totalSlots = getTotalEffectiveSlots();
 
   // 2. 查询历史数据
   const history = await queryHistoricalCapacity(7);

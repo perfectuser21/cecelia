@@ -5,7 +5,7 @@ vi.mock('../routes/infra-status.js', () => ({
   SERVERS: [{ id: 'us-mac-m4', role: 'worker' }],
   COMPUTE_SERVERS: ['us-mac-m4'],
 }));
-vi.mock('../machine-registry.js', () => ({ workerBridgeUrlFor: () => 'http://worker.test' }));
+vi.mock('../machine-registry.js', async original => ({ ...await original(), workerBridgeUrlFor: () => 'http://worker.test' }));
 vi.mock('../platform-utils.js', () => ({ calculatePhysicalCapacity: () => 8 }));
 
 function report() {

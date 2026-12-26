@@ -1,4 +1,4 @@
-import { directory,currentNode,endpointValid } from './execution-directory/directory.js';
+import { directory, currentNode, endpointValid, MANAGED_CODING_PROFILE } from './execution-directory/directory.js';
 /**
  * machine-registry.js — 机器清单与角色模型（单一事实来源）
  *
@@ -12,7 +12,7 @@ import { directory,currentNode,endpointValid } from './execution-directory/direc
  * 角色语义（引擎-机器绑定铁律 ca6bf8e7）：
  *   scheduler — 只调度不执行（us-vps，内存小）
  *   primary   — 主力 worker：跑 orchestrator + 全 provider；兼凭据权威
- *   secondary — 次级 worker：只跑 Codex
+ *   secondary — 非编程执行机
  */
 
 export const MACHINE_ROLES = Object.freeze({
@@ -78,7 +78,7 @@ export const MACHINES = Object.freeze([
     name: '西安 Mac mini M4',
     location: '西安',
     tailscaleIp: '100.86.57.69',
-    role: 'Codex 主力机',
+    role: '设备执行机',
     sshUser: 'jinnuoshengyuan',
     machineRole: MACHINE_ROLES.SECONDARY,
     aliases: ['xian-m4'],
@@ -133,6 +133,11 @@ export function resolveMachineId(name) {
 /** 机器 id → 角色（scheduler/primary/secondary/null）；未知机器返回 undefined。 */
 export function machineRoleOf(machineId) {
   return MACHINES.find((m) => m.id === machineId)?.machineRole;
+}
+
+export function canProvideCodingSlots(machineId) {
+  return isPrimaryWorker(machineId) && directory.targets(MANAGED_CODING_PROFILE)
+    .some(target => target.machine === machineId && target.provider === 'codex');
 }
 
 export function listComputeWorkerIds() {

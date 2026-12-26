@@ -11,6 +11,7 @@ vi.mock('../execution-directory/directory.js', () => ({
   ] }),
 }));
 vi.mock('../machine-registry.js', () => ({
+  canProvideCodingSlots: id => id === 'fixture-online',
   workerBridgeUrlFor: id => `http://${id}.invalid:5231`,
 }));
 

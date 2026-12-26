@@ -144,7 +144,10 @@ export async function collectRemoteUnixStats(server) {
 
   const hostname = (sections.HOSTNAME || '').trim();
   const uname = (sections.UNAME || '').trim();
-  const cpuCount = parseInt(sections.CPUCOUNT) || 1;
+  const cpuCount = Number(sections.CPUCOUNT);
+  if (!hostname || !uname || !Number.isSafeInteger(cpuCount) || cpuCount < 1) {
+    throw new Error('invalid_ssh_sample');
+  }
 
   // Parse load average
   let loadAvg1 = 0, loadAvg5 = 0, loadAvg15 = 0;
@@ -267,7 +270,7 @@ router.get('/servers', async (_req, res) => {
 
         try {
           // Worker 看板与准入共用同机器、有时效的采样；Brain 宿主不是主力 Mac。
-          if (['primary', 'secondary'].includes(server.machineRole) || fleetById.has(server.id)) {
+          if (server.machineRole === 'primary') {
             const node = fleetById.get(server.id);
             const available = node?.online === true;
             return { ...base, status: available ? 'online' : 'offline',

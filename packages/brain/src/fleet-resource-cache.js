@@ -3,10 +3,8 @@ import resourcePolicy from '../scripts/fleet-worker/attempt-resource-policy.cjs'
 /**
  * Fleet Resource Cache — 全局多机器资源感知
  *
- * 每 30 秒采集所有编程机器（Mac mini）的 CPU/内存，
- * 为 slot-allocator 提供远程资源数据。
- *
- * 只采集 COMPUTE_SERVERS（能跑编程任务的机器），不采集 VPS/PC/NAS。
+ * 脚本和预检使用逐机资源。
+ * 编程额度在读取时按当前授权计算。
  *
  * v2: 心跳可信度增强
  *   - HEARTBEAT_OFFLINE_GRACE_MIN env 控制 offline 判定阈值（默认 10 分钟）
@@ -16,7 +14,7 @@ import resourcePolicy from '../scripts/fleet-worker/attempt-resource-policy.cjs'
 
 import { admitLateHealth, readPeriodicHealth } from './fleet-late-health.js';
 import { current } from './execution-directory/directory.js';
-import { workerBridgeUrlFor } from './machine-registry.js';
+import { canProvideCodingSlots, workerBridgeUrlFor } from './machine-registry.js';
 import { calculatePhysicalCapacity } from './platform-utils.js';
 import { parseWorkerResources, cachedResourceReason } from './fleet-resource-health.js';
 
@@ -219,7 +217,7 @@ async function refreshFleetCache() {
 
   const online = [..._cache.values()].filter(e => e.online).length;
   const total = computeServers.length;
-  console.log(`[fleet-cache] 刷新完成: ${online}/${total} 在线, 总 effectiveSlots=${[..._cache.values()].reduce((s, e) => s + e.effectiveSlots, 0)}`);
+  console.log(`[fleet-cache] 刷新完成: ${online}/${total} 在线, 总 effectiveSlots=${getTotalEffectiveSlots()}`);
 }
 
 // 同一份高压缓存只复核一次。周期采样优先，脚本复核不改变全局容量。
@@ -347,7 +345,7 @@ export function getRemoteCapacity(serverId) {
   const online = entry.online && !admission_reason;
   return {
     online,
-    effectiveSlots: online ? entry.effectiveSlots : 0,
+    effectiveSlots: online && canProvideCodingSlots(serverId) ? entry.effectiveSlots : 0,
     physicalCapacity: entry.physicalCapacity,
     pressure: online ? entry.pressure : 1,
     last_ping_at: entry.last_ping_at ?? null,
@@ -372,7 +370,7 @@ export function isServerOnline(serverId) {
  * @returns {number}
  */
 export function getTotalEffectiveSlots() {
-  return [..._cache.values()]
-    .filter(e => e.online && !cachedResourceReason(e))
-    .reduce((sum, e) => sum + e.effectiveSlots, 0);
+  let total = 0;
+  for (const id of _cache.keys()) total += getRemoteCapacity(id).effectiveSlots;
+  return total;
 }
