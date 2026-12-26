@@ -28,9 +28,52 @@ export async function checkExpiry(pool, job) {
     expect.soft(await read(running)).toMatchObject({ status: 'queued' });
     expect(await read(fresh)).toMatchObject({ status: 'cancelled', blocked_reason: 'unclaimed_expired' });
     expect(await read(retry)).toMatchObject({ status: 'cancelled', blocked_reason: 'attempted_expired', error_message: 'script_exit_3' });
+    expect(raiseFn).toHaveBeenCalledWith('P2', 'recurring_instance_expired', expect.stringContaining('尝试'));
+    const { syncRecurringLedger } = await import('../../ops-alarm-ledger.js');
+    const { buildAlarmsPayload } = await import('../../routes/agent-ops.js');
+    const alarm = async () => {
+      await syncRecurringLedger(db, now);
+      return (await buildAlarmsPayload(db)).alarms.find(a => a.name === '过期样例');
+    };
+    const attempted = { last_state: 'attempted_expired', last_status: '尝试后过期', last_success_at: null };
+    expect(await alarm()).toMatchObject(attempted);
+    await db.query(`UPDATE tasks SET blocked_reason='unclaimed_expired', error_message='unclaimed_expired' WHERE id=$1`, [retry]);
+    expect(await alarm()).toMatchObject(attempted);
+    await db.query(`UPDATE tasks SET payload=payload || '{"script_attempts":[null,{}]}' WHERE id=$1`, [retry]);
+    expect(await alarm()).toMatchObject({ last_state: 'expired', last_status: '未认领过期' });
+    await db.query(`INSERT INTO task_runs(task_id,run_id,started_at,ended_at,status)
+      VALUES ($1,'prior',$2,$2,'failed')`, [retry, now]);
+    const original = await read(retry);
+    expect(await alarm()).toMatchObject(attempted);
+    expect(await read(retry)).toEqual(original);
     expect(await job(db, { now, raiseFn })).toMatchObject({ expired: 0, errors: 0 });
   } finally {
     await db.query('ROLLBACK');
     db.release();
+  }
+}
+
+export async function checkConcurrentClaim(pool, job) {
+  const owner = await pool.connect();
+  const scheduler = await pool.connect();
+  const { rows: [{ id }] } = await pool.query(`INSERT INTO tasks(title,status,trigger_source,payload)
+    VALUES ('并发认领','queued','recurring','{"expires_at":"2026-10-03T00:00:00Z"}') RETURNING id`);
+  try {
+    await owner.query('BEGIN');
+    await owner.query("UPDATE tasks SET claimed_by='runner',claimed_at=now() WHERE id=$1", [id]);
+    const pending = job(scheduler, { now: new Date('2026-10-04T01:00:00Z'), raiseFn: vi.fn() });
+    await vi.waitFor(async () => {
+      const { rows: [r] } = await owner.query('SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS waiting', [scheduler.processID]);
+      expect(r.waiting).toBe(true);
+    }, { timeout: 5000 });
+    await owner.query('COMMIT');
+    expect(await pending).toMatchObject({ errors: 0, expired: 0 });
+    expect((await pool.query('SELECT status,claimed_by FROM tasks WHERE id=$1', [id])).rows[0])
+      .toEqual({ status: 'queued', claimed_by: 'runner' });
+  } finally {
+    await owner.query('ROLLBACK');
+    await pool.query('DELETE FROM tasks WHERE id=$1', [id]);
+    owner.release();
+    scheduler.release();
   }
 }

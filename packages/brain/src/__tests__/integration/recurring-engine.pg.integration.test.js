@@ -1,4 +1,3 @@
-import { checkExpiry } from './recurring-expiry.js';
 /**
  * 定时引擎复活（任务 3d0db274）—— 真 PostgreSQL 验证。
  *
@@ -9,6 +8,7 @@ import { checkExpiry } from './recurring-expiry.js';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { checkConcurrentClaim, checkExpiry } from './recurring-expiry.js';
 import { checkOwnerGroups, checkLatestDispatch } from './recurring-board-assertions.js';
 import express from 'express';
 import pg from 'pg';
@@ -97,6 +97,7 @@ afterAll(async () => {
 
 describe('recurring 引擎（真库）', { concurrent: false }, () => {
   it('按派发证据区分过期并保护认领', () => checkExpiry(pool, runRecurringTasksJob));
+  it('扫描后等待行锁期间发生认领，不覆盖新主人', () => checkConcurrentClaim(pool, runRecurringTasksJob));
   it('定时实例按时间槽和派发、执行回执验收，过期、重试与缺证不能报绿', async () => {
     const { syncRecurringLedger } = await import('../../ops-alarm-ledger.js');
     const { buildAlarmsPayload } = await import('../../routes/agent-ops.js');
