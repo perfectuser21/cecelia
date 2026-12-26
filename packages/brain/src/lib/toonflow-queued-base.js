@@ -107,7 +107,7 @@ async function noPublishedBranch(github, branch, product) {
 }
 
 async function prepareQueuedCandidate(pool, candidate, product, {
-  checkAuthority = (db, task) => withManagedCodingAuthority({ pool: db, task, branch: task.payload.branch }, async () => {}),
+  allowReanchor = true, checkAuthority = (db, task) => withManagedCodingAuthority({ pool: db, task, branch: task.payload.branch }, async () => {}),
   readMap = readHealth, resolveScope = assertMutationMapScopeResolvable,
   fetchFn = globalThis.fetch, resolveToken = async () => (await import('../github-credentials.js')).resolveGitHubToken(),
 } = {}) {
@@ -129,6 +129,7 @@ async function prepareQueuedCandidate(pool, candidate, product, {
     github = githubReads(fetchFn, await resolveToken(), AbortSignal.timeout(4500), product);
     current = await github.branchHead();
     if (current === previous) return { payload: task.payload };
+    if (!allowReanchor) return wait();
     const [repo, compare, unpublished] = await Promise.all([
       github.read(''),
       github.read(`/compare/${previous}...${current}?per_page=1`),

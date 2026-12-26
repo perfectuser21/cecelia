@@ -138,12 +138,14 @@ describe('qiumi-manual-dispatch：手机单任务派发与 coding Bridge 分离'
     expect(gate.releaseDeviceLockNonFatal).not.toHaveBeenCalled();
   });
 
-  it('coding 任务仍受 Bridge 可用性检查', async () => {
-    task.task_type = 'dev';
+  it.each([{}, { decomposition: 'known' }])('普通任务 %j 仍受 Bridge 可用性检查', async (payload) => {
+    task.task_type = 'research';
+    task.payload = payload;
     const r = await request(app).post('/api/brain/tasks/phone-task/dispatch').send({});
     expect(r.status).toBe(503);
     expect(mocks.available).toHaveBeenCalledOnce();
     expect(mocks.route).not.toHaveBeenCalled();
+    expect(mocks.trigger).not.toHaveBeenCalled();
   });
   for (const endpoint of ['task', 'dispatch-now']) {
     it.each([{decomposition:true}, {decomposition:'true'}, {decomposition:'continue'}, {decomposition:'okr'}, {next_action:'decompose'}])('%s 拒绝旧拆解 %j 且不改任务', async (payload) => {
@@ -171,10 +173,17 @@ describe('qiumi-manual-dispatch：手机单任务派发与 coding Bridge 分离'
       expect(r.status).toBe(410); expect(task.status).toBe('queued'); expect(mocks.trigger).not.toHaveBeenCalled();
     });
   }
-  it('known 仍走普通开发可用性门', async () => {
-    task.task_type='dev'; task.payload={decomposition:'known'};
-    const r=await request(app).post('/api/brain/tasks/phone-task/dispatch').send({});
-    expect(r.status).toBe(503); expect(mocks.available).toHaveBeenCalledOnce();
+  it.each([{}, { decomposition: 'known' }])('旧 dev 任务 %j 在认领和 Bridge 检查前被拒绝', async (payload) => {
+    task.task_type = 'dev';
+    task.payload = payload;
+    const r = await request(app).post('/api/brain/tasks/phone-task/dispatch').send({});
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe('coding_dispatch_denied');
+    expect(task).toMatchObject({ status: 'queued', claimed_by: null });
+    expect(mocks.query.mock.calls.some(([sql]) => /UPDATE tasks/.test(sql))).toBe(false);
+    expect(mocks.available).not.toHaveBeenCalled();
+    expect(mocks.route).not.toHaveBeenCalled();
+    expect(mocks.trigger).not.toHaveBeenCalled();
   });
   it('已在途的旧拆解请求被拒绝但不覆盖任务状态', async () => {
     task.task_type='dev'; task.status='in_progress'; task.payload={decomposition:'true'};

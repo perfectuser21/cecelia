@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mock DB
 const mockQuery = vi.fn();
 vi.mock('../db.js', () => ({
-  default: { query: mockQuery }
+  default: { query: mockQuery, connect: async () => ({ query: mockQuery, release() {} }) }
 }));
 
 // llm-capacity 自 2026-09-22 起会去读 ops_model_accounts（codex/grok 的可用性
@@ -135,6 +135,7 @@ function serveQueue(queue) {
   const byId = Object.fromEntries(queue.map(t => [t.id, t]));
   mockQuery.mockImplementation(async (sql, params = []) => {
     const text = String(sql);
+    if (text.includes("SELECT COUNT(*) FROM tasks WHERE (")) return { rows: [{ count: "0" }] };
     if (/FROM tasks t\b/.test(text)) {
       const excluded = params.find(p => Array.isArray(p) && p.some(v => byId[v])) || [];
       const next = queue.find(t => !excluded.includes(t.id));

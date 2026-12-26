@@ -49,7 +49,7 @@ describe('POST /api/brain/tasks/:id/dispatch — response contract (W7.7)', () =
 
     // 1) SELECT task → 返回 queued 任务
     mockPool.query.mockResolvedValueOnce({
-      rows: [{ id: taskId, status: 'queued', title: 'sample task', task_type: 'dev', payload: { anchor: { journey_id: 'j1', gp_id: 'g1', step_id: 's1' } } }],
+      rows: [{ id: taskId, status: 'queued', title: 'sample task', task_type: 'research', payload: { anchor: { journey_id: 'j1', gp_id: 'g1', step_id: 's1' } } }],
     });
     // 2) UPDATE → in_progress
     mockPool.query.mockResolvedValueOnce({ rowCount: 1, rows: [] });
@@ -67,6 +67,17 @@ describe('POST /api/brain/tasks/:id/dispatch — response contract (W7.7)', () =
     expect(res.body.dispatched_at).toBeDefined();
     expect(typeof res.body.dispatched_at).toBe('string');
     expect(res.body.error).toBeUndefined();
+  });
+
+  it('旧 dev 任务不能从普通入口启动', async () => {
+    mockPool.query.mockResolvedValueOnce({ rows: [{
+      id: 'legacy', status: 'queued', task_type: 'dev',
+      payload: { anchor: { journey_id: 'j1', gp_id: 'g1', step_id: 's1' } },
+    }] });
+    const res = await request(app).post('/api/brain/tasks/legacy/dispatch');
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('coding_dispatch_denied');
+    expect(mockExecutor.triggerCeceliaRun).not.toHaveBeenCalled();
   });
 
   it('task 不存在 → 404', async () => {
@@ -89,7 +100,7 @@ describe('POST /api/brain/tasks/:id/dispatch — response contract (W7.7)', () =
 
   it('executor 不可用 → 503，且回滚状态到 queued', async () => {
     mockPool.query.mockResolvedValueOnce({
-      rows: [{ id: 't3', status: 'queued', title: 't3', task_type: 'dev', payload: { anchor: { journey_id: 'j1', gp_id: 'g1', step_id: 's1' } } }],
+      rows: [{ id: 't3', status: 'queued', title: 't3', task_type: 'research', payload: { anchor: { journey_id: 'j1', gp_id: 'g1', step_id: 's1' } } }],
     });
     mockPool.query.mockResolvedValueOnce({ rowCount: 1, rows: [] });
     mockPool.query.mockResolvedValueOnce({ rowCount: 1, rows: [] }); // rollback UPDATE
@@ -106,7 +117,7 @@ describe('POST /api/brain/tasks/:id/dispatch — response contract (W7.7)', () =
 
   it('triggerCeceliaRun 失败 → 5xx，且回滚状态', async () => {
     mockPool.query.mockResolvedValueOnce({
-      rows: [{ id: 't4', status: 'queued', title: 't4', task_type: 'dev', payload: { anchor: { journey_id: 'j1', gp_id: 'g1', step_id: 's1' } } }],
+      rows: [{ id: 't4', status: 'queued', title: 't4', task_type: 'research', payload: { anchor: { journey_id: 'j1', gp_id: 'g1', step_id: 's1' } } }],
     });
     mockPool.query.mockResolvedValueOnce({ rowCount: 1, rows: [] });
     mockPool.query.mockResolvedValueOnce({ rowCount: 1, rows: [] }); // rollback UPDATE

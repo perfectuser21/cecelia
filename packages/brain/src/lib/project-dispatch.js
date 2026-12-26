@@ -57,31 +57,50 @@ export async function projectAllowsDispatch(db, task, fields, lock = false) {
   return true;
 }
 
-export async function claimDispatchCandidate(pool, candidate, claimerId, { toonflow, workspace, codeOnly } = {}) {
+async function reserveCodingSeat(db, limit) {
+  // 锁与读占用分成两条语句，让等待者在前一笔认领提交后取得新快照。
+  const { MANAGED_CODING_LIVE_SQL } = await import('./slot-ownership-count.js');
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended('managed_coding_dispatch',0))");
+  const { rows: [usage] } = await db.query(`SELECT COUNT(*) FROM tasks WHERE (${MANAGED_CODING_LIVE_SQL})
+    OR (task_type='codex_dev' AND claimed_by IS NOT NULL AND
+      (status='queued' OR (status='in_progress' AND executor_kind IS NULL)))`);
+  return Number(usage?.count) < limit;
+}
+
+export async function claimDispatchCandidate(pool, candidate, claimerId, { toonflow, workspace, codeOnly, codingLimit, directed = false } = {}) {
   const project = !codeOnly && candidate.project_id != null;
   const sample = codeOnly && candidate.payload?.node_onboarding?.mode === 'sample';
-  const checkPayload = project || toonflow || workspace || sample;
+  const coding = candidate.task_type === 'codex_dev' && codingLimit !== undefined;
+  const checkPayload = project || toonflow || workspace || sample || coding;
   const params = [claimerId, candidate.id];
   if (checkPayload) params.push(candidate.payload);
   const excludedTypesIdx = params.push([...TICK_DISPATCH_EXCLUDED]);
   if (project) params.push(candidate.project_id, candidate.task_type);
+  const directedGuard = directed ? `AND xmin::text = $${params.push(candidate.dispatch_row_version)}
+       AND claimed_at IS NULL AND executor_kind IS NULL
+       AND NOT EXISTS (SELECT 1 FROM task_leases WHERE task_id=$2 AND released_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM task_runs WHERE task_id=$2)
+       AND NOT EXISTS (SELECT 1 FROM initiative_runs WHERE current_task_id=$2 OR initiative_id=$2)` : '';
   const claim = db => db.query(
     `UPDATE tasks SET claimed_by = $1, claimed_at = NOW()
      WHERE id = $2 AND status = 'queued'${checkPayload ? ' AND payload IS NOT DISTINCT FROM $3::jsonb' : ''}
        ${project ? 'AND project_id = $5 AND task_type = $6' : codeOnly ? '' : 'AND project_id IS NULL'}
        ${!project && candidate.task_type === 'codex_dev' ? `AND ${f1Bound('tasks')} IS NOT TRUE` : ''}
        ${sample ? `AND ${deterministicScriptSql('tasks')}` : ''}
+       ${coding ? "AND task_type='codex_dev'" : ''} ${directedGuard}
        AND ${tickTaskOwnershipSql('tasks', excludedTypesIdx)}
        AND xmin = (SELECT observed.xmin FROM tasks observed WHERE observed.id = $2)
        AND NOT ${nativeAgentOwnerSql('tasks.id')}
-     RETURNING id, claimed_at::text AS claim_stamp`, params);
-  if (!project) return claim(pool);
+     RETURNING id, claimed_at::text AS claim_stamp, xmin::text AS claim_version`, params);
+  if (!project && !coding) return claim(pool);
 
   const denied = { rows: [], rowCount: 0 };
   if (typeof pool.connect !== 'function' || typeof pool.release === 'function') return denied;
   const conflict = new Error('project_dispatch_conflict');
   try {
     return await transaction(pool, async db => {
+      if (coding && !await reserveCodingSeat(db, codingLimit)) return denied;
+      if (!project) return claim(db);
       const { rows: [gate] } = await db.query(
         "SELECT pg_try_advisory_xact_lock(hashtextextended('project_dispatch:' || $1::uuid::text, 0)) AS acquired",
         [candidate.project_id]);

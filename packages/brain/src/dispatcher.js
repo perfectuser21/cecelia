@@ -664,7 +664,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       tickLog(`[dispatch] task ${candidate.id} 与 sibling ${duplicateSibling.id} 判定重复，reason=${duplicateReason}，跳过: ${candidate.title}`);
       await recordDispatchResult(pool, false, duplicateReason);
       duplicateSkipIds.push(candidate.id);
-      // 与下方 HOL skip（line ~602 "HOL skip does not count against pre-flight attempt limit"）
+      // 与下方 HOL skip
       // 同类语义：候选本身没问题，只是暂不该选它，换下一个——不应消耗 pre-flight attempt
       // 预算，否则排在重复候选后面的合法候选可能被 all_candidates_failed_pre_flight 误判放弃。
       // 但和 HOL/no-executor 一样需要硬上限：异常场景下（如批量重复创建）单 tick 内
@@ -673,6 +673,26 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
         tickLog(`[dispatch] duplicate skip cap reached (${MAX_SKIP_HEAD_FOR_BLOCKED}), giving up this tick`);
         await recordDispatchResult(pool, false, 'duplicate_skip_cap_exceeded');
         return { dispatched: false, reason: 'duplicate_skip_cap_exceeded', duplicate_skipped: duplicateSkipIds.length, actions };
+      }
+      attempt--;
+      continue;
+    }
+
+    if (candidate.task_type === 'codex_dev' && !hasManagedCodingCapacity(slotBudget)) {
+      const codexSlots = slotBudget?.managedCoding ?? { running: null, max: 0 };
+      if (candidate.priority === 'P0') {
+        tickLog(`[dispatch] Codex pool full (${codexSlots.running}/${codexSlots.max}), P0 codex task ${candidate.id} stops dispatch`);
+        await recordDispatchResult(pool, false, 'codex_pool_full', undefined, candidate.id);
+        return { dispatched: false, reason: 'codex_pool_full', codex_running: codexSlots.running, codex_max: codexSlots.max, task_id: candidate.id, actions };
+      }
+
+      tickLog(`[dispatch] HOL skip: codex pool full (${codexSlots.running}/${codexSlots.max}), skipping ${candidate.priority} codex task ${candidate.id} (skip ${holSkipIds.length + 1}/${MAX_SKIP_HEAD_FOR_BLOCKED})`);
+      holSkipIds.push(candidate.id);
+
+      if (holSkipIds.length >= MAX_SKIP_HEAD_FOR_BLOCKED) {
+        tickLog(`[dispatch] HOL skip cap reached (${MAX_SKIP_HEAD_FOR_BLOCKED}), giving up`);
+        await recordDispatchResult(pool, false, 'hol_skip_cap_exceeded');
+        return { dispatched: false, reason: 'hol_skip_cap_exceeded', hol_skipped: holSkipIds.length, actions };
       }
       attempt--;
       continue;
@@ -697,7 +717,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     // 3c'. C1 Atomic claim: 确保没被其他 runner（如外部 autonomous agent）抢先 claim
     //      放在 pre-flight / initiative lock 之后、mark in_progress 之前，
     //      原生预约在同一事务中写 TaskRun 和任务行；等行锁时变更的 xmin 也让本次认领失效。
-    const claimResult = await claimDispatchCandidate(pool, candidate, claimerId, { toonflow, workspace, codeOnly });
+    const claimResult = await claimDispatchCandidate(pool, candidate, claimerId, { toonflow, workspace, codeOnly, codingLimit: slotBudget?.managedCoding?.max });
     if (claimResult.rows.length === 0) {
       tickLog(`[dispatch] task ${candidate.id} already claimed by another runner, skipping`);
       await recordDispatchResult(pool, false, 'already_claimed');
@@ -797,33 +817,6 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       }
     }
     const guidedCandidate = applyDispatchAllocationGuide(candidate, { budgetState, llmCapacity: llmCapacitySnapshot }).task;
-    if (candidate.task_type === 'codex_dev' && !hasManagedCodingCapacity(slotBudget)) {
-      const codexSlots = slotBudget?.managedCoding ?? { running: null, max: 0 };
-      await pool.query(
-        `UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = $1`,
-        [candidate.id]
-      );
-      if (candidate.priority === 'P0') {
-        // P0 blocked: stop immediately — do not bypass P0 HOL signal
-        tickLog(`[dispatch] Codex pool full (${codexSlots.running}/${codexSlots.max}), P0 codex task ${candidate.id} stops dispatch`);
-        await recordDispatchResult(pool, false, 'codex_pool_full', undefined, candidate.id);
-        return { dispatched: false, reason: 'codex_pool_full', codex_running: codexSlots.running, codex_max: codexSlots.max, task_id: candidate.id, actions };
-      }
-
-      // Non-P0: HOL skip — release claim, add to holSkipIds, retry with next candidate
-      tickLog(`[dispatch] HOL skip: codex pool full (${codexSlots.running}/${codexSlots.max}), skipping ${candidate.priority} codex task ${candidate.id} (skip ${holSkipIds.length + 1}/${MAX_SKIP_HEAD_FOR_BLOCKED})`);
-      holSkipIds.push(candidate.id);
-
-      if (holSkipIds.length >= MAX_SKIP_HEAD_FOR_BLOCKED) {
-        tickLog(`[dispatch] HOL skip cap reached (${MAX_SKIP_HEAD_FOR_BLOCKED}), giving up`);
-        await recordDispatchResult(pool, false, 'hol_skip_cap_exceeded');
-        return { dispatched: false, reason: 'hol_skip_cap_exceeded', hol_skipped: holSkipIds.length, actions };
-      }
-      // HOL skip does not count against pre-flight attempt limit
-      attempt--;
-      continue;
-    }
-
     // 3e. 设备锁（G5 横切件，task 104ab89f）：payload.device_serial 存在时派前必抢。
     //     必须在原子 claim 之后（claim 前抢会踩 pre-flight/HOL 等 8+ 条拒绝路径泄漏锁）。
     const deviceSerial = guidedCandidate?.payload?.device_serial;

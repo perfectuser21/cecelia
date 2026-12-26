@@ -21,6 +21,7 @@ vi.mock('../db.js', () => ({
     async connect() {
       return {release() {}, query: (sql, ...args) => {
         if (sql.includes('pg_try_advisory_xact_lock')) return Promise.resolve({rows:[{acquired:true}]});
+        if (sql.includes('SELECT COUNT(*) FROM tasks')) return Promise.resolve({rows:[{count:'0'}]});
         if (sql.includes('AS project_peers')) return Promise.resolve({rows:[{project_peers:[]}]});
         return mockQuery(sql, ...args);
       }};
