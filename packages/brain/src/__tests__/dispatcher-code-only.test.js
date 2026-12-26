@@ -333,7 +333,10 @@ describe('代码调度复核目标机压力', () => {
     expect(probe.mock.calls.map(([url]) => url)).toEqual([workerBridgeUrlFor(host) + '/health']);
   });
 
-  it('周期采样已在途时复用其结果，不另起探针', async () => {
+  it.each([
+    [25_000, true], [0, false], [-1_000, false],
+  ])('复用在途周期采样，低压报告相差 %i 毫秒，本轮和下次派发均为 %s', async (offset, allowed) => {
+    const previous = Date.parse(fleet.getFleetStatus()[0].observed_at);
     await vi.advanceTimersByTimeAsync(25_000);
     let finish;
     probe.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
@@ -341,8 +344,12 @@ describe('代码调度复核目标机压力', () => {
     fleet.startFleetRefresh();
     const run = dispatch();
     await vi.advanceTimersByTimeAsync(1);
-    finish(report(20));
-    expect((await run).dispatched).toBe(true);
+    finish(report(20, 40, new Date(previous + offset).toISOString()));
+    const first = await run;
+    _candidatePool = [{ ...codeTask, id: 'next' }];
+    const next = await dispatch();
+    expect([first.dispatched, next.dispatched]).toEqual([allowed, allowed]);
+    expect(mockScriptDispatch).toHaveBeenCalledTimes(allowed ? 2 : 0);
     expect(probe).toHaveBeenCalledTimes(2);
   });
 
