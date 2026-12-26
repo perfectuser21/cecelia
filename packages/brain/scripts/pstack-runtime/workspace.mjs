@@ -66,7 +66,10 @@ function checkTransition(anchor, log, orig, onto, head) {
     const [before, after] = row.split(' ', 2);
     const action = row.split('\t')[1] ?? '';
     requireValid(before === tip);
-    if (started) requireValid(/^rebase \((pick|continue|reword|squash|fixup)\): /.test(action));
+    if (started && action.startsWith('commit: ')) {
+      requireValid(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(after));
+      requireValid(git('rev-parse', after + '^@') === before);
+    } else if (started) requireValid(/^rebase \((pick|continue|reword|squash|fixup)\): /.test(action));
     else if (action.startsWith('rebase (start): checkout ')) {
       requireValid(before === orig && after === onto);
       started = true;
