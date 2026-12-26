@@ -34,6 +34,7 @@ const snapshot = `
         runs.*, COALESCE(children.child_count, 0) AS child_count,
         COALESCE(children.running_children, 0) AS running_children,
         jsonb_build_object(
+          'heartbeat_count', l.heartbeat_count, 'extend_count', l.extend_count,
           'queued_children', COALESCE(children.queued_children, 0),
           'tick_ownership', (${tickTaskOwnershipSql('t', 4)}),
           'headed', t.executor_kind='headed-session' OR t.payload->>'headed_manual'='true'
@@ -62,6 +63,27 @@ const snapshot = `
             WHERE e.task_id=t.id AND e.event_type='script_host_resource_wait'
             ORDER BY e.created_at DESC, e.id DESC LIMIT 1
           ))
+        WHEN t.status='blocked' AND t.blocked_reason='owner_decision'
+          AND l.source='brain' AND l.released_at IS NULL AND t.result ? 'native_agent' THEN
+          jsonb_build_object(
+            'native_needs_review', t.result #> '{native_agent,needs_review}',
+            'native_execution_stopped', t.result #> '{native_agent,receipt,execution_stopped}',
+            'native_external_effects', t.result #> '{native_agent,receipt,evidence,external_effects}',
+            'native_lease_retained', EXISTS (
+              SELECT 1 FROM task_events e WHERE e.task_id=t.id
+                AND e.event_type='native_agent_lease_retained_unsettled'
+                AND e.created_at>=l.claimed_at AND e.payload->>'source'=l.source
+            )
+          )
+        WHEN t.status='in_progress' AND t.task_type='workflow_dispatch'
+          AND t.payload->>'commander_protocol'='commander-v2'
+          AND t.result #>> '{workflow_control,phase}'='blocked' THEN
+          jsonb_build_object(
+            'commander_failure_reason', t.result #> '{workflow_control,failure,reason}',
+            'commander_execution_stopped', t.result #> '{workflow_control,execution_stopped}',
+            'commander_cleanup_completed', t.result #> '{workflow_control,delivery,cleanup,completed}',
+            'commander_verdict', t.result #> '{workflow_control,verification,verdict}'
+          )
         ELSE '{}'::jsonb END AS diagnostics
  FROM tasks t
  LEFT JOIN task_leases l ON l.task_id=t.id
@@ -149,7 +171,19 @@ function diagnose({ diagnostics, ...row }) {
   const report = (wait_reason, disposition = 'hold', dispatch = queued ? 'excluded' : 'not_queued') =>
     ({ ...item, wait_reason, disposition, dispatch });
   if (item.group === 'terminal') return report(item.reason, 'none');
+  if (diagnostics.native_lease_retained && diagnostics.native_needs_review === true
+      && diagnostics.native_execution_stopped === true && row.owner_matches && !row.inconsistent_run
+      && diagnostics.heartbeat_count === 0 && diagnostics.extend_count > 0 && !row.driver_heartbeat_at) {
+    return { ...report('native_lease_retained'), group: 'pending_verification', reason: 'native_lease_retained' };
+  }
+  if (row.lease === 'expired' && !row.inconsistent_run && diagnostics.commander_execution_stopped === false
+      && diagnostics.commander_failure_reason === 'liveness_unknown') {
+    return report('commander_stop_unknown');
+  }
   if (item.group === 'executing' || item.reason === 'conflicting_execution') return report(item.reason);
+  if (diagnostics.commander_execution_stopped === true && diagnostics.commander_cleanup_completed === false) {
+    return report('commander_cleanup_pending');
+  }
   if (diagnostics.registered_qa_author) {
     if (!row.parent_status || diagnostics.qa_parent_id !== row.parent_task_id) return report('qa_parent_unverified');
     return ['completed', 'failed'].includes(row.parent_status)
