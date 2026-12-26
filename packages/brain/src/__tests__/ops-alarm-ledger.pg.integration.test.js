@@ -96,8 +96,8 @@ describe('闹钟总账 — pg 集成（真实 SQL，不 mock pg）', () => {
     await syncRecurringLedger(client, new Date());
     const row = (await client.query(
       `SELECT * FROM ops_schedule_entries WHERE source='brain' AND host_alias='local' AND label='ledger-it 日报'`)).rows[0];
-    expect(row).toMatchObject({ kind: 'brain_recurring', schedule_desc: '0 9 * * *', interval_sec: 86400, last_status: '正常', registered_via: 'recurring', active: true });
-    expect(row.last_success_at).not.toBeNull();
+    expect(row).toMatchObject({ kind: 'brain_recurring', schedule_desc: '0 9 * * *', interval_sec: 86400, last_state: 'created', last_status: '无记录', registered_via: 'recurring', active: true });
+    expect(row.last_success_at).toBeNull();
     await client.query(`UPDATE recurring_tasks SET is_active=FALSE WHERE id=$1`, [t.id]);
     await syncRecurringLedger(client, new Date());
     const off = (await client.query(

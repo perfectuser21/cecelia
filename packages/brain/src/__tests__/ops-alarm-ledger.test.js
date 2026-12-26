@@ -63,6 +63,7 @@ describe('最近状态口径', () => {
     expect(deriveLastStatus({ hasRecord: true, ok: true, liveness: 'ok' })).toBe('正常');
   });
   it('采集腿 last_state/exit_code 映射到同一口径', () => {
+    expect(statusFromCollectorState('created', null)).toBe('无记录');
     expect(statusFromCollectorState('ok', 0)).toBe('正常');
     expect(statusFromCollectorState('running', null)).toBe('正常');
     expect(statusFromCollectorState('error', null)).toBe('失败');
@@ -142,7 +143,7 @@ describe('recurring_tasks 落总账（syncRecurringLedger）', () => {
     expect(ups[1].params[0]).toBe('日报 #bbbbbbbb');
     expect(ups[0].sql).toContain("'brain', 'local'");
     expect(ups[0].sql).toContain("'recurring', 'registered'");
-    expect(ups[0].params[7]).toBe('正常');   // last_status
+    expect(ups[0].params.slice(5, 8)).toEqual([null, null, '无记录']);
     expect(ups[1].params[7]).toBe('无记录');
     const off = pool.queries.find((q) => q.sql.startsWith('UPDATE ops_schedule_entries SET active=FALSE'));
     expect(off.params[0]).toEqual(['日报', '日报 #bbbbbbbb']);
@@ -211,6 +212,15 @@ describe('GET /agent-ops/alarms（buildAlarmsPayload）', () => {
       enabled: false, last_state: 'disabled', last_status: '无记录', ledger_status: 'registered', registered_via: 'external-legacy',
       journey_id: null, tree_bucket_manual: '无（淘汰方案）' },
   ];
+
+  it('旧建单记录尚未重新同步时也不展示虚假运行与成功', async () => {
+    const row = { id: 4, kind: 'brain_recurring', last_state: 'created', last_status: '正常',
+      last_run_at: '2026-10-04T01:00:00Z', last_success_at: '2026-10-04T01:00:00Z' };
+    const pool = recordingPool(sql => ({ rows: sql.includes('FROM ops_schedule_entries') ? [row] : [] }));
+    expect((await buildAlarmsPayload(pool)).alarms[0]).toMatchObject({
+      last_state: 'created', last_status: '无记录', last_run_at: null, last_success_at: null,
+    });
+  });
 
   it('统一列 + 挂树路径 + 机制归一 + 未登记数 + 来源心跳', async () => {
     const pool = recordingPool((s) => (s.includes('FROM ops_schedule_entries')
