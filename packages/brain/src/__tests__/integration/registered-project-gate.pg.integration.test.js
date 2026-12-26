@@ -1,4 +1,4 @@
-import { recordExit, beforeClaim } from '../fixtures/project-exit.js';
+import { recordExit, interleaveWrite, exitFixtureSql } from '../fixtures/project-exit.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -32,13 +32,7 @@ beforeEach(async () => {
       started_at timestamptz, updated_at timestamptz DEFAULT now(), queued_at timestamptz DEFAULT now(),
       created_at timestamptz DEFAULT now(), payload jsonb, task_type text, metadata jsonb DEFAULT '{}',
       project_id uuid, goal_id uuid, claimed_by text, claimed_at timestamptz, executor_kind text, result jsonb);
-      CREATE TABLE callback_queue(task_id uuid,run_id text,processed_at timestamptz);
-      CREATE TABLE task_leases(task_id uuid,released_at timestamptz,lease_until timestamptz);
-      CREATE TABLE capacity_reservations(task_id uuid,status text);
-      CREATE TABLE headed_task_takeovers(task_id uuid,previous_run_id text);
-      CREATE TABLE kernel_controller_sessions(task_id uuid,status text);
-      CREATE FUNCTION headed_lock_task(uuid) RETURNS void LANGUAGE sql AS 'SELECT public.headed_lock_task($1)';
-      CREATE TRIGGER aa_headed_execution_guard BEFORE INSERT OR UPDATE ON callback_queue FOR EACH ROW EXECUTE FUNCTION public.headed_execution_insert_guard();
+      ${exitFixtureSql}
       CREATE TABLE work_routing_receipts (id uuid PRIMARY KEY, task_id uuid, anchor_generation integer DEFAULT 1,
         created_at timestamptz DEFAULT now(), repo text, pipeline text DEFAULT 'agent_development', map_scope jsonb,
         router_version text DEFAULT 'work-router-v1', work_kind text DEFAULT 'coding_mutation',
@@ -485,15 +479,20 @@ it.each(['运行锁','未提交回调'])('登记仓遇到%s时拒绝选择与领
   expect((await claimDispatchCandidate(db,await select([]),'runner')).rows[0].id).toBe(next);
 });
 
-it('领取写入前另一连接提交未处理回调时，拒绝领取并保留原队列', async () => {
+it.each([
+  ['领取前已提交', 'UPDATE tasks SET claimed_by', false],
+  ['退出查证时未提交', 'SELECT tasks.id, r.run_id', true],
+  ['退出查证时已提交', 'SELECT tasks.id, r.run_id', false],
+])('另一连接回调%s时拒绝领取并保留原队列', async (_kind,statement,pending) => {
   const {claimDispatchCandidate} = await import('../../lib/project-dispatch.js');
   const {id,db} = await pendingExit();
   const next = await task();
   const selected = await select();
   expect(selected?.id).toBe(next);
-  const pool = beforeClaim(db, () => fixture.client.query('INSERT INTO callback_queue(task_id) VALUES($1)',[id]));
+  if (pending) await fixture.client.query('BEGIN');
+  const pool = interleaveWrite(db,statement,() => fixture.client.query('INSERT INTO callback_queue(task_id) VALUES($1)',[id]));
   const result = await claimDispatchCandidate(pool,selected,'runner');
-  expect((await db.query('SELECT * FROM callback_queue WHERE task_id=$1 AND processed_at IS NULL',[id])).rowCount).toBe(1);
+  expect((await fixture.client.query('SELECT * FROM callback_queue WHERE task_id=$1 AND processed_at IS NULL',[id])).rowCount).toBe(1);
   expect(result.rows).toHaveLength(0);
   expect((await db.query('SELECT status,claimed_by,claimed_at FROM tasks WHERE id=$1',[next])).rows)
     .toEqual([{status:'queued',claimed_by:null,claimed_at:null}]);

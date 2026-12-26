@@ -2,6 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { expect, vi } from 'vitest';
 import { reconcileManagedCodingExit } from '../../lib/managed-coding-exit-reconcile.js';
 
+export const exitFixtureSql = `
+  CREATE TABLE callback_queue(task_id uuid,run_id text,processed_at timestamptz);
+  CREATE TABLE task_leases(task_id uuid,released_at timestamptz,lease_until timestamptz);
+  CREATE TABLE capacity_reservations(task_id uuid,status text);
+  CREATE TABLE headed_task_takeovers(task_id uuid,previous_run_id text);
+  CREATE TABLE kernel_controller_sessions(task_id uuid,status text);
+  CREATE FUNCTION headed_lock_task(uuid) RETURNS void LANGUAGE sql AS 'SELECT public.headed_lock_task($1)';
+  CREATE TRIGGER aa_headed_execution_guard BEFORE INSERT OR UPDATE ON callback_queue
+    FOR EACH ROW EXECUTE FUNCTION public.headed_execution_insert_guard();
+`;
+
 export async function recordExit(db, id, repo) {
   const run = randomUUID();
   const actor = 'brain-tick-101';
@@ -22,14 +33,17 @@ export async function recordExit(db, id, repo) {
   return {id,run,db};
 }
 
-export function beforeClaim(pool, write) {
+export function interleaveWrite(pool, statement, write) {
   return {
     async connect() {
       const client = await pool.connect();
       return {
         release: () => client.release(),
         async query(sql, ...args) {
-          if (sql.includes('UPDATE tasks SET claimed_by')) await write();
+          if (statement && sql.includes(statement)) {
+            statement = null;
+            await write();
+          }
           return client.query(sql, ...args);
         },
       };
