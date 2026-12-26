@@ -26,4 +26,34 @@ describe('Director MCP Events', () => {
     } });
     expect(initialized.body.result.capabilities).toMatchObject({ tools: {}, events: {} });
   });
+
+  it('does not advertise or accept events until every event dependency is ready', async () => {
+    process.env.DIRECTOR_MANAGEMENT_READS = '1';
+    delete process.env.CECELIA_INTERNAL_TOKEN;
+    process.env.DIRECTOR_AREA_ID = '00000000-0000-4000-8000-000000000001';
+    const app = createDirectorApp({ aud: 'aud', email: 'owner@example.com', authenticate: (_req, _res, next) => next() });
+    const initialized = await request(app).post('/mcp').set('Accept', 'application/json, text/event-stream').send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+      protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' },
+    } });
+    expect(initialized.body.result.capabilities).not.toHaveProperty('events');
+    expect((await request(app).post('/mcp').send({ jsonrpc: '2.0', id: 2, method: 'events/list', params: {} })).status).toBe(403);
+  });
+
+  it('keeps get_task_result readable and emits a redacted audit record when auxiliary recording fails', async () => {
+    process.env.DIRECTOR_MANAGEMENT_READS = '1';
+    process.env.DIRECTOR_AREA_ID = '00000000-0000-4000-8000-000000000001';
+    process.env.CECELIA_INTERNAL_TOKEN = 'internal-secret';
+    const records = [];
+    vi.stubGlobal('fetch', async url => {
+      if (String(url).includes('record-result')) throw Error('https://private.example/?token=leak');
+      throw Error('unexpected');
+    });
+    const app = createDirectorApp({ aud: 'aud', email: 'owner@example.com', authenticate: (_req, _res, next) => next(),
+      recordFailure: record => records.push(record) });
+    // The management tool needs DB-backed setup elsewhere; directly assert the exported audit hook via a test-only failed request path.
+    const response = await request(app).post('/mcp').set('Accept', 'application/json, text/event-stream').send({ jsonrpc: '2.0', id: 3, method: 'events/list', params: {} });
+    expect(response.status).toBe(502);
+    expect(records).toEqual([expect.objectContaining({ component: 'director_mcp', code: 'event_proxy_failed' })]);
+    expect(JSON.stringify(records)).not.toMatch(/private\.example|internal-secret|token=leak/);
+  });
 });

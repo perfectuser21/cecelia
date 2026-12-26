@@ -115,4 +115,36 @@ describe('MCP Events persistence semantics', () => {
     await stop();
     vi.useRealTimers();
   });
+
+  it('records a redacted dispatcher failure and retains a recovery timer', async () => {
+    vi.useFakeTimers();
+    const records = [];
+    let deliveries = 0;
+    const client = { on: vi.fn(), query: vi.fn(), release: vi.fn() };
+    const db = { connect: async () => client, query: async sql => {
+      if (sql.startsWith('SELECT DISTINCT event_id')) return { rows: [{ event_id: 'evt_retryable' }] };
+      if (sql.startsWith('SELECT subscription_id')) {
+        deliveries++;
+        if (deliveries === 1) throw Error('https://secret.example/cb?token=leak');
+        return { rows: [] };
+      }
+      if (sql.startsWith('SELECT MIN')) return { rows: [] };
+      return { rows: [] };
+    } };
+    const stop = await startMcpEventDispatcher(db, { decryptSecret: value => value,
+      recordFailure: record => records.push(record), recoveryDelayMs: 100 });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(deliveries).toBe(2);
+    expect(records).toEqual([expect.objectContaining({ component: 'mcp_event_dispatcher', event_id: 'evt_retryable', code: 'dispatch_failed' })]);
+    expect(JSON.stringify(records)).not.toContain('secret.example');
+    await stop(); vi.useRealTimers();
+  });
+
+  it('selects expired delivering leases through the real claim path', async () => {
+    const calls = [];
+    const db = { query: async sql => { calls.push(sql); return { rows: [] }; } };
+    const service = createMcpEventService({ pool: db, decryptSecret: () => secret });
+    await service.deliverEvent('evt_expired');
+    expect(calls[0]).toMatch(/status='delivering'[\s\S]+lease_until<=NOW\(\)/);
+  });
 });

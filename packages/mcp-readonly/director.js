@@ -90,9 +90,14 @@ function perMinute(limit) {
   });
 }
 
-async function handleMcp(req, res, management, run = fn => fn()) {
+function eventsReady(env = process.env) {
+  return env.DIRECTOR_MANAGEMENT_READS === '1' && Boolean(env.CECELIA_INTERNAL_TOKEN?.trim())
+    && Boolean(env.DIRECTOR_AREA_ID?.trim());
+}
+
+async function handleMcp(req, res, management, run = fn => fn(), enableEvents = eventsReady()) {
   const server = new McpServer({ name: 'cecelia-director', version: '1.0.0' });
-  server.server.registerCapabilities({ events: {} });
+  if (enableEvents) server.server.registerCapabilities({ events: {} });
   for (const [name, tool] of Object.entries(tools)) {
     server.registerTool(name, {
       description: tool.description,
@@ -115,6 +120,7 @@ export function createDirectorApp({
   email = process.env.DIRECTOR_ACCESS_EMAIL,
   jwks = createRemoteJWKSet(new URL('/cdn-cgi/access/certs', issuer)),
   authenticate: authenticateOverride,
+  recordFailure = record => console.warn(JSON.stringify(record)),
 } = {}) {
   if (!aud?.trim() || !email?.trim()) {
     throw new Error('必须配置 DIRECTOR_ACCESS_AUD 和 DIRECTOR_ACCESS_EMAIL');
@@ -186,16 +192,24 @@ export function createDirectorApp({
     res.once('close', cancel);
   }
   async function handleEvent(req, res) {
-    if (!process.env.CECELIA_INTERNAL_TOKEN || process.env.DIRECTOR_MANAGEMENT_READS !== '1') return res.sendStatus(403);
+    if (!eventsReady()) return res.sendStatus(403);
     const parsed = eventRequest.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ jsonrpc: '2.0', id: req.body?.id ?? null,
       error: { code: -32602, message: 'Invalid event parameters.' } });
-    const response = await fetch('http://127.0.0.1:5221/api/brain/internal/mcp-events', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12_000),
-      headers: { 'Content-Type': 'application/json', 'X-Internal-Token': process.env.CECELIA_INTERNAL_TOKEN },
-      body: JSON.stringify({ method: parsed.data.method, params: parsed.data.params ?? {}, principal: email,
-        area_id: process.env.DIRECTOR_AREA_ID }),
-    });
+    let response;
+    try {
+      response = await fetch('http://127.0.0.1:5221/api/brain/internal/mcp-events', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12_000),
+        headers: { 'Content-Type': 'application/json', 'X-Internal-Token': process.env.CECELIA_INTERNAL_TOKEN },
+        body: JSON.stringify({ method: parsed.data.method, params: parsed.data.params ?? {}, principal: email,
+          area_id: process.env.DIRECTOR_AREA_ID }),
+      });
+    } catch {
+      recordFailure({ component: 'director_mcp', code: 'event_proxy_failed', method: parsed.data.method,
+        recorded_at: new Date().toISOString() });
+      return res.status(502).json({ jsonrpc: '2.0', id: req.body.id,
+        error: { code: -32603, message: 'Event request failed.' } });
+    }
     const value = await response.json().catch(() => ({}));
     if (!response.ok) return res.status(response.status >= 500 ? 502 : 400).json({ jsonrpc: '2.0', id: req.body.id,
       error: { code: value.code ?? -32602, message: value.error ?? 'Event request failed.' } });
@@ -231,7 +245,8 @@ export function createDirectorApp({
           headers: { 'Content-Type': 'application/json', 'X-Internal-Token': process.env.CECELIA_INTERNAL_TOKEN },
           body: JSON.stringify({ area_id: process.env.DIRECTOR_AREA_ID, project_id: args.project_id,
             task_id: args.task_id, source_revision: directorSha ?? 'director-unversioned' }),
-        }).catch(() => null);
+        }).catch(() => recordFailure({ component: 'director_mcp', code: 'result_event_record_failed',
+          task_id: args.task_id, recorded_at: new Date().toISOString() }));
       }
       if (name !== 'get_task_result' || candidate?.repo !== 'perfectuser21/cecelia') return answer;
       if (!answer.result.merge || !directorSha) return answer;
@@ -249,7 +264,7 @@ export function createDirectorApp({
     const registry = tool
       ? { ...management, [name]: { ...tool, run: args => run(() => execute(args)) } }
       : management;
-    handleMcp(req, res, registry, run).catch(next);
+    handleMcp(req, res, registry, run, eventsReady()).catch(next);
   }
   const parse = express.json();
   app.post('/mcp', authLimit, authenticate, (req, res, next) => {

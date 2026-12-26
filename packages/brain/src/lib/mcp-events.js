@@ -197,7 +197,9 @@ export function createMcpEventService({ pool, secretBox, decryptSecret, deliver 
     }
   }
   async function deliverEvent(eventId) {
-    const { rows } = await pool.query(`SELECT subscription_id,event_id FROM mcp_event_delivery_attempts WHERE event_id=$1 AND status IN ('pending','retry') AND next_attempt_at<=NOW() AND attempt_count<5`, [eventId]);
+    const { rows } = await pool.query(`SELECT subscription_id,event_id FROM mcp_event_delivery_attempts WHERE event_id=$1
+      AND (status IN ('pending','retry') OR (status='delivering' AND lease_until<=NOW()))
+      AND next_attempt_at<=NOW() AND attempt_count<5`, [eventId]);
     return Promise.all(rows.map(row => deliverPending(row.subscription_id, row.event_id)));
   }
   async function nextRetry(eventId) {
@@ -212,19 +214,29 @@ export async function startMcpEventDispatcher(pool, options = {}) {
   const service = createMcpEventService({ pool, ...options });
   const client = await pool.connect();
   const timers = new Set();
+  const recordFailure = options.recordFailure ?? (record => console.warn(JSON.stringify(record)));
+  const recoveryDelayMs = options.recoveryDelayMs ?? 5_000;
+  let stopped = false;
+  const schedule = (eventId, delay) => {
+    if (stopped) return;
+    const timer = setTimeout(() => { timers.delete(timer); void dispatch(eventId); }, Math.max(100, delay));
+    timer.unref?.(); timers.add(timer);
+  };
   const dispatch = async eventId => {
-    await service.deliverEvent(eventId);
-    const retryAt = await service.nextRetry(eventId);
-    if (retryAt) {
-      const delay = Math.max(100, retryAt.getTime() - Date.now());
-      const timer = setTimeout(() => { timers.delete(timer); dispatch(eventId).catch(() => null); }, delay);
-      timer.unref?.(); timers.add(timer);
+    try {
+      await service.deliverEvent(eventId);
+      const retryAt = await service.nextRetry(eventId);
+      if (retryAt) schedule(eventId, retryAt.getTime() - Date.now());
+    } catch {
+      recordFailure({ component: 'mcp_event_dispatcher', code: 'dispatch_failed', event_id: eventId,
+        recoverable: true, recorded_at: new Date().toISOString() });
+      schedule(eventId, recoveryDelayMs);
     }
   };
-  client.on('notification', message => { if (message.channel === 'mcp_event_ready') dispatch(message.payload).catch(() => null); });
+  client.on('notification', message => { if (message.channel === 'mcp_event_ready') void dispatch(message.payload); });
   await client.query('LISTEN mcp_event_ready');
   const { rows } = await pool.query(`SELECT DISTINCT event_id FROM mcp_event_delivery_attempts
     WHERE (status IN ('pending','retry') OR (status='delivering' AND lease_until<=NOW())) AND attempt_count<5`);
-  for (const row of rows) dispatch(row.event_id).catch(() => null);
-  return async () => { for (const timer of timers) clearTimeout(timer); await client.query('UNLISTEN mcp_event_ready'); client.release(); };
+  for (const row of rows) void dispatch(row.event_id);
+  return async () => { stopped = true; for (const timer of timers) clearTimeout(timer); await client.query('UNLISTEN mcp_event_ready'); client.release(); };
 }

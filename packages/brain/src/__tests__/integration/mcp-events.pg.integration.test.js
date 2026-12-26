@@ -40,4 +40,20 @@ describe.runIf(enabled)('MCP Events real PostgreSQL lifecycle', { concurrent: fa
     for (let i = 1; i < 5; i++) { await fixture.pool.query('UPDATE mcp_event_delivery_attempts SET next_attempt_at=NOW() WHERE subscription_id=$1 AND event_id=$2', pair); await service.deliverPending(...pair); }
     expect((await fixture.pool.query('SELECT status,attempt_count FROM mcp_event_delivery_attempts WHERE subscription_id=$1 AND event_id=$2', pair)).rows[0]).toEqual({ status: 'failed', attempt_count: 5 });
   });
+
+  it('reclaims an expired delivering lease through deliverEvent', async () => {
+    const eventId = 'evt_' + 'b'.repeat(40);
+    await fixture.pool.query(`INSERT INTO mcp_events(id,event_name,project_id,task_id,data,source_revision)
+      VALUES($1,'task.blocked',$2,$3,$4,'expired-lease-test')`, [eventId, ids.project, ids.task,
+      { project_id: ids.project, task_id: ids.task, reason_code: 'test' }]);
+    await fixture.pool.query(`INSERT INTO mcp_event_delivery_attempts(subscription_id,event_id,status,lease_until,next_attempt_at)
+      VALUES('sub_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',$1,'delivering',NOW()-INTERVAL '1 second',NOW()-INTERVAL '1 second')`, [eventId]);
+    const secret = 'whsec_' + Buffer.alloc(32, 7).toString('base64');
+    const service = createMcpEventService({ pool: fixture.pool, decryptSecret: () => secret,
+      deliver: async () => ({ accepted: true, status: 204 }) });
+    await service.deliverEvent(eventId);
+    expect((await fixture.pool.query(`SELECT status,attempt_count FROM mcp_event_delivery_attempts
+      WHERE subscription_id='sub_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' AND event_id=$1`, [eventId])).rows[0])
+      .toEqual({ status: 'accepted', attempt_count: 1 });
+  });
 });

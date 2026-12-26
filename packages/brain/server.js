@@ -216,6 +216,7 @@ process.on('unhandledRejection', (reason, promise) => {
 // Graceful shutdown — release port + close pg pool + close WS so launchd restart doesn't
 // collide with a still-bound socket on 5221.
 let __shuttingDown = false;
+let mcpEventDispatcherStop = Promise.resolve(async () => {});
 const __startedAtMs = Date.now();
 async function gracefulShutdown(signal) {
   if (__shuttingDown) return;
@@ -278,6 +279,12 @@ async function gracefulShutdown(signal) {
 
   // 3) Drain pg pool
   try {
+    const stopDispatcher = await mcpEventDispatcherStop;
+    await stopDispatcher();
+  } catch (e) {
+    console.warn('[shutdown] mcp event dispatcher close error:', e && e.message);
+  }
+  try {
     await Promise.race([
       pool.end(),
       new Promise((resolve) => setTimeout(resolve, Math.max(1000, deadline - Date.now() - 2000))),
@@ -329,7 +336,13 @@ app.use('/api/brain/internal/app-server', createAppServerRouter({pool}));
 app.use('/api/brain/internal/crm', createCrmRouter({ pool }));
 app.use('/api/brain/internal/coding-merge', createCodingMergeGateRouter({pool}));
 app.use('/api/brain/internal/mcp-events', createMcpEventsRouter({pool}));
-if (process.env.MCP_EVENTS_ENCRYPTION_KEY) startMcpEventDispatcher(pool).catch(error => console.warn('[mcp-events] dispatcher unavailable:', error.message));
+if (process.env.MCP_EVENTS_ENCRYPTION_KEY) {
+  mcpEventDispatcherStop = startMcpEventDispatcher(pool).catch(() => {
+    console.warn(JSON.stringify({ component: 'mcp_event_dispatcher', code: 'startup_failed', recoverable: false,
+      recorded_at: new Date().toISOString() }));
+    return async () => {};
+  });
+}
 app.use('/api/brain/internal/execution-directory',createExecutionBaselineRouter({pool}));
 app.use('/api/brain/internal/attempt-cleanup', createAttemptCleanupReconciliationRouter({
   pool,
