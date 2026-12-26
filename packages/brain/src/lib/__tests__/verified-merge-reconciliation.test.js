@@ -10,6 +10,7 @@ describe('verified merge reconciliation', () => {
     ['VERIFIED_MERGE_MANAGED_CONFLICT', 'managed_delivery_rejected'],
     ['VERIFIED_MERGE_EVIDENCE_INVALID', 'managed_delivery_rejected'],
     ['DIRECTOR_HANDOFF_EVIDENCE_MISSING', 'managed_delivery_rejected'],
+    ['VERIFIED_MERGE_MANAGED_EXIT_PENDING', 'managed_delivery_deferred'],
     ['VERIFIED_MERGE_MANAGED_CALLBACK_PENDING', 'managed_delivery_deferred'],
     ['DIRECTOR_READBACK_UNAVAILABLE', 'managed_delivery_deferred'],
   ])('事务回滚后的 %s 保留永久/暂态分类', (code, eventType) => {
@@ -55,6 +56,25 @@ describe('verified merge reconciliation', () => {
       .rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_CALLBACK_PENDING' });
     expect(pool.query.mock.calls[2][1][1]).toBe('managed_delivery_deferred');
     expect(JSON.parse(pool.query.mock.calls[2][1][2])).toEqual({ code: 'VERIFIED_MERGE_MANAGED_CALLBACK_PENDING' });
+    expect(pool.connect).not.toHaveBeenCalled();
+  });
+
+  it('退出回执尚未落账时保持可重试，且初始快照保留微秒领取纪元', async () => {
+    const task = managedTask();
+    task.claimed_at = '2026-12-26 01:00:00.123456+00';
+    const launch = { schema_version: 'fleet-coding-start/v1', status: 'accepted', task_id: TASK_ID,
+      run_id: task.payload.current_run_id, repo: 'perfectuser21/cecelia', branch: task.payload.branch,
+      machine_id: 'us-mac-m4', account_id: 'team6' };
+    const pool = { query: vi.fn()
+      .mockResolvedValueOnce({ rows: [task] })
+      .mockResolvedValueOnce({ rows: [{ claim_epoch: task.claimed_at, launch, receipt: null, other_run: false,
+        callback_pending: false, stopped: false, lease_conflict: false }] })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 }), connect: vi.fn() };
+
+    await expect(reconcileVerifiedMerge({ pool, taskId: TASK_ID, managedDelivery: true }))
+      .rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_EXIT_PENDING' });
+    expect(pool.query.mock.calls[0][0]).toContain('claimed_at::text AS claimed_at');
+    expect(pool.query.mock.calls[2][1][1]).toBe('managed_delivery_deferred');
     expect(pool.connect).not.toHaveBeenCalled();
   });
 
