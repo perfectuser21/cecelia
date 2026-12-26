@@ -80,9 +80,12 @@ function independentSameRepoPeer(peer, task, repo, trustedScopes) {
       && (peer.evidence?.base_repo == null || peer.evidence.base_repo === repo);
   }
   if (repo === 'perfectuser21/cecelia') {
+    const frozenWrites = peer.evidence?.director_coding_scope?.exact_paths;
     return peer.payload_registered_coding == null && peer.payload_base_ref === 'refs/heads/main'
       && peer.evidence?.base_repo === repo && peer.evidence?.base_ref === peer.payload_base_ref
-      && peer.evidence?.director_coding_scope?.status === 'frozen';
+      && peer.evidence?.director_coding_scope?.status === 'frozen'
+      && Array.isArray(frozenWrites)
+      && isDeepStrictEqual([...peerWrites].sort(), [...frozenWrites].sort());
   }
   return peer.payload_registered_coding === true && peer.evidence?.registered_coding === true
     && peer.evidence.base_repo === repo && peer.evidence.base_ref === peer.payload_base_ref

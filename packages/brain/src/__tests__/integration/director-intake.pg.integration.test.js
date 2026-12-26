@@ -115,7 +115,7 @@ async function enableManagedCodingDispatch(pool) {
     CREATE TABLE IF NOT EXISTS execution_grants
     (id uuid PRIMARY KEY,node_version_id uuid,surface text,provider text,account_id text,repo_scope text[],
       profile_id text,state text,expires_at timestamptz,evidence_task_id uuid)`);
-  await pool.query("INSERT INTO system_registry(id,name,metadata,status) VALUES($1,'M4','{}','active')", [machine]);
+  await pool.query("INSERT INTO system_registry(id,type,name,metadata,status) VALUES($1,'machine','M4','{}','active')", [machine]);
   await pool.query("INSERT INTO execution_nodes VALUES($1,'us-mac-m4',$2)", [machine, version]);
   await pool.query("INSERT INTO execution_node_versions VALUES($1,'active',$2)", [version, { worker: 'http://localhost:5231/' }]);
   await pool.query(`INSERT INTO execution_grants(id,node_version_id,surface,provider,account_id,repo_scope,profile_id,state)
@@ -383,6 +383,28 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
   expect(overlap_ms).toBeGreaterThan(40);
   await pool.query("UPDATE tasks SET status='completed' WHERE id=ANY($1::uuid[])", [[first.task_id, second.task_id]]);
   console.log('director dispatch overlap evidence', JSON.stringify({ tasks: executed, overlap_ms }));
+
+  const peerDrift = randomUUID(), currentShared = randomUUID();
+  await addScope('director_peer_drift', ['packages/brain/src/shared.js']);
+  configure({ coding: { ...coding, request_map_nodes: {
+    ...coding.request_map_nodes, [peerDrift]: 'director_peer_drift',
+  } } });
+  const driftPeer = await send(peerDrift, '在途冻结写集漂移');
+  const peerTask = await selectNextDispatchableTask(null);
+  expect(peerTask?.id).toBe(driftPeer.task_id);
+  expect((await claimDispatchCandidate(pool, peerTask, 'director-peer-drift-test')).rows)
+    .toEqual([expect.objectContaining({ id: driftPeer.task_id })]);
+  await pool.query("UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_key=$2",
+    [run, 'director_peer_drift', { exact_paths: ['packages/brain/src/moved.js'], path_prefixes: [] }]);
+  await addScope('director_current_shared', ['packages/brain/src/shared.js']);
+  configure({ coding: { ...coding, request_map_nodes: {
+    ...coding.request_map_nodes, [peerDrift]: 'director_peer_drift', [currentShared]: 'director_current_shared',
+  } } });
+  const sharedCandidate = await send(currentShared, '当前写集命中在途冻结范围');
+  expect(sharedCandidate).toMatchObject({ outcome: 'queued' });
+  expect(await selectNextDispatchableTask(null)).toBeNull();
+  await pool.query("UPDATE tasks SET status='completed' WHERE id=ANY($1::uuid[])",
+    [[driftPeer.task_id, sharedCandidate.task_id]]);
 
   for (const removed of [false, true]) {
     const driftRequest = randomUUID();
