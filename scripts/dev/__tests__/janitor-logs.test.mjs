@@ -79,3 +79,18 @@ test('daily 无法核实占用时保留文件，预览与执行均报告步骤�
     assert.match(readFileSync(join(f.home, 'janitor-ledger.csv'), 'utf8').trim().split('\n').at(-1), /步骤2/);
   }
 });
+
+test('daily 删除失败时只计实际删除数，文件仍在', t => {
+  const {root, file, run} = dailyFixture(t);
+  const target = file('cecelia-unlink.log');
+  chmodSync(root, 0o555);
+  try {
+    const result = run();
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /\[FAIL\] 步骤2/);
+    assert.match(result.stdout, /检测 1 个日志 \/ 清理 0 .*错误 1/);
+    assert.ok(existsSync(target));
+  } finally {
+    chmodSync(root, 0o755);
+  }
+});
