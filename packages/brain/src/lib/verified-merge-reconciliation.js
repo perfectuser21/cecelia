@@ -327,7 +327,7 @@ export async function reconcileVerifiedMerge(options = {}) {
   try {
     return await reconcileVerifiedMergeInner({ ...options, audit });
   } catch (error) {
-    if ((audit.enabled || audit.attempt) && !error.managedAudited && options.pool?.query && UUID.test(options.taskId ?? '')) {
+    if ((audit.attempt || (audit.enabled && !error.managedAudited)) && options.pool?.query && UUID.test(options.taskId ?? '')) {
       const { attempt } = audit;
       const params = [options.taskId, managedDeliveryEventType(error),
         JSON.stringify({ code: error.code ?? 'VERIFIED_MERGE_MANAGED_UNAVAILABLE', attempt_id: attempt?.attempt_id })];
