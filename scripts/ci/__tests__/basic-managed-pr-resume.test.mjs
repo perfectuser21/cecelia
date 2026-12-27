@@ -64,6 +64,9 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
   const skillHashes = Object.fromEntries(Object.entries({'.claude/skills/dev/SKILL.md':'fixture', '.claude/skills/dev/pstack.lock.json':skillLock})
     .map(([path, content]) => [path, createHash('sha256').update(content).digest('hex')]));
   const state = JSON.stringify({revision:(native?.release ?? lock).revision, files:skillHashes});
+  const catalogue = join(release,'.skills-source','distribution','catalog.json');
+  mkdirSync(dirname(catalogue), {recursive:true});
+  writeFileSync(catalogue, JSON.stringify({profiles:{cecelia:{files:Object.entries(skillHashes).map(([path,sha256]) => ({path,sha256,mode:'100644'}))}}}));
   writeFileSync(join(scripts, 'ensure-skills-source.sh'),
     `mkdir -p "$1/.claude/skills/dev"; printf fixture > "$1/.claude/skills/dev/SKILL.md"; printf '%s' '${skillLock}' > "$1/.claude/skills/dev/pstack.lock.json"; printf '%s' '${state}' > "$1/.skills-source-state.json"\n`);
   const managedArgs = join(root, 'managed.json');
@@ -97,7 +100,7 @@ console.log(process.env.GITHUB_PR);
 `, { mode: 0o700 });
   const admin = join(common, 'worktrees/repository');
   mkdirSync(admin, {recursive:true});
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *pstack-source*|*.pstack-home*) exec /usr/bin/git "$@";; *'rev-parse --absolute-git-dir'*) printf '%s\\n' '${admin}';; *'rev-parse --git-common-dir'*) printf '%s\\n' '${common}';; *) ${native ? 'exec /usr/bin/git "$@"' : "printf '%s\\n' 'https://github.com/perfectuser21/cecelia.git'"};; esac\n`, { mode: 0o700 });
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *'.skills-source'*'distribution/catalog.json'*) cat '${catalogue}';; *pstack-source*|*.pstack-home*) exec /usr/bin/git "$@";; *'rev-parse --absolute-git-dir'*) printf '%s\\n' '${admin}';; *'rev-parse --git-common-dir'*) printf '%s\\n' '${common}';; *) ${native ? 'exec /usr/bin/git "$@"' : "printf '%s\\n' 'https://github.com/perfectuser21/cecelia.git'"};; esac\n`, { mode: 0o700 });
   writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
 
   let reads = 0, lastTask;

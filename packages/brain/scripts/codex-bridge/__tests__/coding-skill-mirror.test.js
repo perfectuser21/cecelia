@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,12 +24,18 @@ it('将固定发行的完整技能资源校验复制到隔离副本，并拒绝�
     const path = join(adapter, name); mkdirSync(dirname(path), {recursive:true}); writeFileSync(path, content);
     hashes[name] = createHash('sha256').update(content).digest('hex');
   }
-  const revision = 'a'.repeat(40);
-  writeFileSync(join(adapter, '.skills-source.json'), JSON.stringify({revision}));
+  const checkout = join(fixture, 'release'); mkdirSync(join(checkout,'distribution'), {recursive:true});
+  const entries = Object.entries(hashes).map(([path, sha256]) => ({path,sha256,mode:path.endsWith('watch-pr') ? '100755' : '100644'}));
+  writeFileSync(join(checkout,'distribution/catalog.json'),JSON.stringify({profiles:{cecelia:{files:entries}}}));
+  execFileSync('git',['init','-q','-b','cp-fixture',checkout]);
+  execFileSync('git',['-C',checkout,'add','.']);
+  execFileSync('git',['-C',checkout,'-c','core.hooksPath=/dev/null','-c','user.name=fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture']);
+  const revision = execFileSync('git',['-C',checkout,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+  writeFileSync(join(adapter, '.skills-source.json'), JSON.stringify({revision,profile:'cecelia'}));
   writeFileSync(join(adapter, '.skills-source-state.json'), JSON.stringify({revision, files:hashes}));
   const helper = fileURLToPath(new URL('../coding-skill.sh', import.meta.url));
   const run = () => execFileSync('bash', ['-c', 'source "$1"; prepare_managed_skill_mirror', 'fixture', helper], {
-    env:{...process.env, REPO_ROOT:adapter, WORKTREE_BASE:root}, encoding:'utf8', stdio:'pipe',
+    env:{...process.env, REPO_ROOT:adapter, WORKTREE_BASE:root, SKILLS_SOURCE_DIR:checkout}, encoding:'utf8', stdio:'pipe',
   });
   run();
   for (const [name, content] of Object.entries(files)) expect(readFileSync(join(root,'.managed-skills',name),'utf8')).toBe(content);
@@ -40,6 +46,12 @@ it('将固定发行的完整技能资源校验复制到隔离副本，并拒绝�
     expect(() => sandbox(join(adapter,'.claude/skills/dev/scripts/watch-pr'))).toThrow();
     expect(() => sandbox(join(root,'.managed-skills/.claude/skills/dev/scripts/watch-pr'))).not.toThrow();
   }
+  const watcher = join(root,'.managed-skills/.claude/skills/dev/scripts/watch-pr');
+  chmodSync(watcher, 0o644); expect(run).toThrow(); chmodSync(watcher, 0o755);
+  const incomplete = {...hashes}; delete incomplete['.claude/skills/dev/scripts/watch-pr'];
+  writeFileSync(join(adapter, '.skills-source-state.json'), JSON.stringify({revision, files:incomplete}));
+  expect(run).toThrow();
+  writeFileSync(join(adapter, '.skills-source-state.json'), JSON.stringify({revision, files:hashes}));
   writeFileSync(join(adapter, '.claude/skills/dev/SKILL.md'), 'tampered');
   expect(run).toThrow();
 });

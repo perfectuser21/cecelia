@@ -67,22 +67,30 @@ prepare_coding_skill() (
 
 prepare_managed_skill_mirror() {
     python3 - "$REPO_ROOT" "$WORKTREE_BASE" <<'PY'
-import hashlib, json, pathlib, re, sys
+import hashlib, json, os, pathlib, re, subprocess, sys
 source, root = map(pathlib.Path, sys.argv[1:])
 lock = json.loads((source / '.skills-source.json').read_bytes())
 state = json.loads((source / '.skills-source-state.json').read_bytes())
-if state.get('revision') != lock.get('revision'):
+revision = lock.get('revision', '')
+if not re.fullmatch(r'[0-9a-f]{40}', revision) or state.get('revision') != revision:
     raise ValueError('skill revision mismatch')
-files = {k: v for k, v in state['files'].items() if k.startswith('.claude/skills/')}
+checkout = os.environ.get('SKILLS_SOURCE_DIR') or str(source / '.skills-source')
+catalog = json.loads(subprocess.check_output(['git', '-C', checkout, 'show', revision + ':distribution/catalog.json']))
+entries = catalog['profiles'][lock['profile']]['files']
+expected = {entry['path']: entry['sha256'] for entry in entries}
+if len(expected) != len(entries) or expected != state.get('files'):
+    raise ValueError('skill manifest mismatch')
+files = {entry['path']: entry for entry in entries if entry['path'].startswith('.claude/skills/')}
 if not files or '.claude/skills/dev/SKILL.md' not in files:
     raise ValueError('skill manifest incomplete')
 destination = root / '.managed-skills'
 if destination.is_symlink():
     raise ValueError('skill mirror is a symlink')
 destination.mkdir(mode=0o700, exist_ok=True)
-for name, digest in files.items():
+for name, entry in files.items():
+    digest, mode = entry['sha256'], entry['mode']
     parts = pathlib.PurePosixPath(name).parts
-    if '..' in parts or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+    if '..' in parts or mode not in ('100644', '100755') or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
         raise ValueError('invalid skill manifest')
     origin, target = source / name, destination / name
     for parent in (origin, *origin.parents):
@@ -98,10 +106,11 @@ for name, digest in files.items():
         parent.mkdir(exist_ok=True)
     if target.is_symlink(): raise ValueError('mirror symlink')
     if target.exists():
-        if target.read_bytes() != data: raise ValueError('skill mirror digest mismatch')
+        if target.read_bytes() != data or target.stat().st_mode & 0o777 != int(mode, 8) & 0o777:
+            raise ValueError('skill mirror digest or mode mismatch')
     else:
         with target.open('xb') as out: out.write(data)
-        target.chmod(origin.stat().st_mode & 0o777)
+        target.chmod(int(mode, 8) & 0o777)
 PY
 }
 
