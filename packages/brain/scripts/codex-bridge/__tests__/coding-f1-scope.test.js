@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
 import { automaticF1Domain } from '../../../src/workflow-foundation/director-f1-domains.js';
 
@@ -50,11 +51,11 @@ it.each([
     request_id:'test', exact_paths:rule.exact_paths, path_prefixes:rule.path_prefixes };
   const task = { area_id:'bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358', project_id:'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1',
     payload:{ director_coding_scope:scope, director_request_id:'test', base_repo:'perfectuser21/cecelia', depends_on:[], branch:'cp-test' } };
-  const helper = resolve('scripts/codex-bridge/coding-skill.sh');
-  const run = snapshot => execFileSync('bash', ['-c', 'source "$1"; f1_scope_permission_override', 'scope-test', helper], {
-    encoding:'utf8', stdio:['ignore','pipe','pipe'], env:{ ...process.env, TASK_SNAPSHOT:JSON.stringify(snapshot), PROJECT_ROOT:repo, WORKTREE_BASE:root, CODEX_MANAGED_ARGS_FILE:args },
+  const helper = fileURLToPath(new URL('../coding-skill.sh', import.meta.url));
+  const run = snapshot => execFileSync('bash', ['-c', 'source ./coding-skill.sh; f1_scope_permission_override'], {
+    cwd:dirname(helper), encoding:'utf8', stdio:['ignore','pipe','pipe'], env:{ ...process.env, TASK_SNAPSHOT:JSON.stringify(snapshot), PROJECT_ROOT:repo, WORKTREE_BASE:root, CODEX_MANAGED_ARGS_FILE:args },
   });
-  execFileSync('bash',['-c','source "$1"; prepare_managed_pstack_source', 'scope-test', helper],{encoding:'utf8',stdio:'pipe',env:{...process.env, WORKTREE_BASE:root, REPO_ROOT:adapter, DEV_SKILL_PATH:join(dev,'SKILL.md'), PSTACK_UPSTREAM_LOCAL:upstream}});
+  execFileSync('bash',['-c','source ./coding-skill.sh; prepare_managed_pstack_source'],{cwd:dirname(helper),encoding:'utf8',stdio:'pipe',env:{...process.env, WORKTREE_BASE:root, REPO_ROOT:adapter, DEV_SKILL_PATH:join(dev,'SKILL.md'), PSTACK_UPSTREAM_LOCAL:upstream}});
   const mirror = join(adapter,'.pstack-home/.local/share/pstack-upstream-20261108');
   for (const file of ['pstack/skills/poteto-mode/SKILL.md','pstack/skills/poteto-mode/worker.md','pstack/skills/poteto-mode/playbooks/bug-fix.md','cursor-team-kit/skills/deslop/SKILL.md']) {
     expect(execFileSync('git',['-C',mirror,'show',`${revision}:${file}`],{encoding:'utf8'})).toBe(`fixed original ${file}\n`);
