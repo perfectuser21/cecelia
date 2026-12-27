@@ -19,7 +19,8 @@ function setup(t) {
   const marker = join(wt, '.dev-mode.' + branch);
   git('remote', 'add', 'origin', 'https://github.com/' + repo + '.git');
   git('worktree', 'add', '-qb', branch, wt);
-  const head = git('rev-parse', 'HEAD');
+  git('-C', wt, 'commit', '--allow-empty', '-qm', 'accepted');
+  const head = git('-C', wt, 'rev-parse', 'HEAD');
   const url = 'https://github.com/' + repo + '/pull/42';
   const receipt = {task_id: id, repo, pr_number: 42, pr_url: url, head_sha: head};
   const task = {id, status: 'completed', payload: {repo: 'cecelia', branch}, result: {
@@ -66,7 +67,14 @@ for (const entry of ['dev', 'brain']) {
   });
 
   test(entry + ' 验收通过后只回收一次，记录归属和可用空间变化', t => {
-    const {git, wt, run, head} = setup(t);
+    const {git, wt, run, head, repo} = setup(t);
+    const admin = git('-C', wt, 'rev-parse', '--absolute-git-dir');
+    git('merge', '--ff-only', branch);
+    git('-C', wt, 'fetch', '-q', repo, 'main');
+    writeFileSync(join(admin, 'quickcheck-worktree.lock'), '');
+    for (const key of ['core.sparseCheckout', 'core.sparseCheckoutCone', 'index.sparse']) {
+      git('config', '--file', join(admin, 'config.worktree'), key, 'false');
+    }
     assert.match(run(entry, {DRY_RUN: '1'}), /would-remove/);
     assert.ok(existsSync(wt));
     const output = run(entry);
@@ -126,6 +134,50 @@ test('进程占用工作树时保留', async t => {
   const child = spawn('sleep', ['60'], {cwd: f.wt});
   try {
     await once(child, 'spawn');
+    const output = f.run();
+    assert.ok(existsSync(f.wt), output);
+    assert.equal(child.exitCode, null);
+  } finally {
+    child.kill();
+  }
+});
+
+test('保留指向工作树的大小写别名引用', t => {
+  const f = setup(t);
+  const alias = join(f.wt, '..', branch.toUpperCase());
+  const link = join(f.repo, 'linked');
+  symlinkSync(existsSync(alias) ? alias : f.wt, link);
+  assert.ok(existsSync(link));
+  const output = f.run();
+  assert.ok(existsSync(link), output);
+});
+
+test('即使状态干净也保留未完成的 Git 合并和消息', t => {
+  const f = setup(t);
+  const admin = f.git('-C', f.wt, 'rev-parse', '--absolute-git-dir');
+  f.git('commit', '--allow-empty', '-qm', 'pending');
+  f.git('-C', f.wt, 'merge', '--no-ff', '--no-commit', 'main');
+  assert.equal(f.git('-C', f.wt, 'status', '--porcelain'), '');
+  const message = join(admin, 'MERGE_MSG');
+  writeFileSync(message, '合并草稿');
+  const output = f.run();
+  assert.ok(existsSync(join(admin, 'MERGE_HEAD')), output);
+  assert.equal(readFileSync(message, 'utf8'), '合并草稿');
+});
+
+test('QuickCheck 正在持锁时不回收', async t => {
+  const f = setup(t);
+  const admin = f.git('-C', f.wt, 'rev-parse', '--absolute-git-dir');
+  const child = spawn('python3', ['-c', `
+import fcntl, os, sys
+with open(os.environ["LOCK"], "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    print("ready", flush=True)
+    sys.stdin.read()
+`], {cwd: f.repo, env: {...f.env, LOCK: join(admin, 'quickcheck-worktree.lock')}});
+  try {
+    const [data] = await once(child.stdout, 'data');
+    assert.equal(data.toString().trim(), 'ready');
     const output = f.run();
     assert.ok(existsSync(f.wt), output);
     assert.equal(child.exitCode, null);
