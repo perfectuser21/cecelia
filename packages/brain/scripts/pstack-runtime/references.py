@@ -10,11 +10,18 @@ from accepted_cleanup import destinations, missing, require, stamp
 
 def roots_for(trees, path):
     home = Path.home()
-    defaults = [home / "worktrees", home / "perfect21", home / ".local/share",
-                home / ".openmausbot/task-workspaces"]
+    defaults = [home / item for item in (
+        "worktrees", "perfect21", "codex-worktrees", ".claude/worktrees", "research",
+        ".local/share", ".local/bin", "bin", "Library/LaunchAgents",
+        ".openmausbot/task-workspaces", ".openmausbot/workspaces",
+        ".openclaw/workspace", ".openclaw/workspaces", ".openclaw/workspace-sync",
+        ".openclaw/workspace-skill-factory",
+    )]
+    defaults.extend([Path("/Library/LaunchDaemons"), Path("/Library/LaunchAgents")])
     with os.scandir(home) as entries:
-        defaults.extend(home / item.name / "artifacts" for item in entries
-                        if item.name == ".codex" or item.name.startswith(".codex-team"))
+        defaults.extend(home / item.name / sub for item in entries
+                        if item.name == ".codex" or item.name.startswith(".codex-team")
+                        for sub in ("artifacts", "worktrees"))
     extra = os.environ.get("CECELIA_REFERENCE_ROOTS")
     roots = [root for root in defaults if not missing(root)]
     if extra is not None:
