@@ -1,5 +1,6 @@
 """仅移除已验收的受管工作树。任何证据不全都保留现场。"""
 
+import fcntl
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID
 
@@ -113,27 +115,96 @@ def clean(path, branch):
 
 def no_users(path, admin):
     commands = run("ps", "-axww", "-o", "command=")
-    require(commands and str(path) not in commands and str(admin) not in commands, "活动命令引用工作树")
+    commands = commands.casefold()
+    roots = (str(path).casefold(), str(admin).casefold())
+    require(commands and all(root not in commands for root in roots), "活动命令引用工作树")
     # 全量快照必须能看到本进程，避免将 lsof 无匹配与检查失败混淆。
     snapshot = run("lsof", "-nP", "-F0pfn")
     own = snapshot.partition(f"p{os.getpid()}\0")[2].split("\np", 1)[0]
     require(f"fcwd\0n{os.getcwd()}\0" in own, "进程快照不完整")
     for field in snapshot.split("\0"):
         if field.startswith("n/"):
-            for root in (str(path), str(admin)):
-                require(field[1:] != root and not field.startswith(f"n{root}/"), "存在活动进程")
+            name = field[1:].casefold()
+            for root in roots:
+                require(name != root and not name.startswith(f"{root}/"), "存在活动进程")
 
 
-def no_links(directory, target):
+def check_ancestors(link, target):
+    for ancestor in (link, *link.parents):
+        try:
+            same = os.path.samestat(ancestor.stat(), target)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        require(not same, "存在其他工作区引用")
+
+
+def no_links(directory, target, identity):
     with os.scandir(directory) as entries:
         for entry in entries:
             if entry.path == str(target):
                 continue
             if entry.is_symlink():
-                link = Path(entry.path).resolve()
-                require(link != target and target not in link.parents, "存在其他工作区引用")
+                check_ancestors(Path(entry.path).resolve(), identity)
             elif entry.name != ".git" and entry.is_dir(follow_symlinks=False):
-                no_links(entry.path, target)
+                no_links(entry.path, target, identity)
+
+
+def check_saved_heads(path, item):
+    commits = set()
+    for line in item.read_text().splitlines():
+        fields = line.split("\t", 2)
+        if item.name == "FETCH_HEAD":
+            require(len(fields) == 3 and fields[1] in {"", "not-for-merge"} and fields[2],
+                    "抓取记录格式未知")
+        else:
+            require(len(fields) == 1 and not commits, "ORIG_HEAD 格式未知")
+        require(re.fullmatch("[a-f0-9]{40}", fields[0]), "提交格式未知")
+        commits.add(fields[0])
+    if commits:
+        require(not git(path, "rev-list", "--max-count=1", *commits, "--not", "--all"),
+                f"{item.name} 存在独有提交")
+
+
+@contextmanager
+def quickcheck_guard(admin):
+    lock = admin / "quickcheck-worktree.lock"
+    if not os.path.lexists(lock):
+        yield
+        return
+    with os.fdopen(os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Protect("QuickCheck 正在运行")
+        require(os.path.samestat(os.fstat(stream.fileno()), lock.stat()), "QuickCheck 锁已变化")
+        yield
+
+
+def check_admin(path, admin):
+    # Git 状态干净时仍可能有合并、变基、拣选现场或尚未提交的消息。
+    ordinary = {"HEAD", "index", "commondir", "gitdir", "ORIG_HEAD", "COMMIT_EDITMSG", "FETCH_HEAD",
+                "config.worktree", "quickcheck-worktree.lock"}
+    for item in admin.iterdir():
+        require(not item.is_symlink(), "管理目录存在符号链接")
+        if item.name == "refs":
+            require(not any(item.iterdir()), "存在工作树专属引用")
+            continue
+        if item.name == "logs":
+            require(all(p.name == "HEAD" and not p.is_symlink() and p.is_file()
+                        for p in item.iterdir()), "存在工作树专属引用日志")
+            continue
+        require(item.is_file() and item.name in ordinary, "Git 操作未完成或管理目录有独有文件")
+        if item.name == "COMMIT_EDITMSG":
+            require(item.read_bytes() == os.fsencode(git(path, "log", "-1", "--format=format:%B")),
+                    "提交消息有独有修改")
+        elif item.name in {"ORIG_HEAD", "FETCH_HEAD"}:
+            check_saved_heads(path, item)
+        elif item.name == "quickcheck-worktree.lock":
+            require(item.stat().st_size == 0, "QuickCheck 锁含独有数据")
+        elif item.name == "config.worktree":
+            values = git(path, "config", "--file", str(item), "--null", "--list")
+            require(sorted(values.split("\0")) == ["", "core.sparsecheckout\nfalse",
+                    "core.sparsecheckoutcone\nfalse", "index.sparse\nfalse"], "工作树存在独有配置")
 
 
 def validate(main, trees, path, record):
@@ -157,20 +228,22 @@ def validate(main, trees, path, record):
             and git(path, "symbolic-ref", "HEAD").strip() == info["branch"]
             and git(path, "rev-parse", "HEAD").strip() == info["HEAD"], "工作树注册信息不符")
     require(not any(p.name.startswith(".dev-lock") for p in path.iterdir())
-            and not any(p.name.endswith(".lock") for p in admin.iterdir())
             and not os.path.lexists(main / ".git/refs/heads" / f"{branch}.lock")
             and not any((main / ".cecelia/lights").glob(f"*-{branch}.live")), "存在开发锁或心跳")
+    check_admin(path, admin)
     clean(path, branch)
     return admin
 
 
 def check_workspace_references(trees, path):
-    no_links(path.parent, path)
+    identity = path.stat()
+    no_links(path.parent, path, identity)
     for other in trees:
         if other != path and os.path.lexists(other):
-            require(path not in other.parents and other not in path.parents, "工作树嵌套")
+            check_ancestors(other.resolve(strict=True), identity)
+            check_ancestors(path, other.stat())
             if path.parent not in other.parents:
-                no_links(other, path)
+                no_links(other, path, identity)
 
 
 def process(main, initial, path, record):
@@ -190,16 +263,17 @@ def process(main, initial, path, record):
     held = lock.stat()
     try:
         no_users(path, admin)
-        require(registered(main) == trees and validate(main, trees, path, record) == admin
-                and os.path.samestat(held, lock.stat()), "移除前复核不符")
-        if dry == "1":
-            record.update(action="would-remove", reason="验收通过，预览")
-            return
-        before = shutil.disk_usage(path.parent).free
-        git(main, "worktree", "remove", str(path))
-        require(not os.path.lexists(path) and path not in registered(main), "移除结果未确认")
-        record.update(action="removed", reason="已合并且验收通过",
-                      free_bytes_delta=shutil.disk_usage(path.parent).free - before)
+        with quickcheck_guard(admin):
+            require(registered(main) == trees and validate(main, trees, path, record) == admin
+                    and os.path.samestat(held, lock.stat()), "移除前复核不符")
+            if dry == "1":
+                record.update(action="would-remove", reason="验收通过，预览")
+                return
+            before = shutil.disk_usage(path.parent).free
+            git(main, "worktree", "remove", str(path))
+            require(not os.path.lexists(path) and path not in registered(main), "移除结果未确认")
+            record.update(action="removed", reason="已合并且验收通过",
+                          free_bytes_delta=shutil.disk_usage(path.parent).free - before)
     finally:
         if os.path.samestat(held, lock.stat()):
             lock.rmdir()
