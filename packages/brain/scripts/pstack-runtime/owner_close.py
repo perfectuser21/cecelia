@@ -5,6 +5,7 @@ import re
 import stat
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -147,17 +148,50 @@ def accepted(task, snapshot):
             and task.get("claimed_at") in (None, snapshot["claimed_at"])
             and candidate["actor"] == terminal["actor"] == actor
             and not candidate.get("run_id") and not terminal.get("run_id"), "原单交付身份变化")
-    os.environ["GRACE_SECONDS"] = "0"
-    url = cleanup.accepted(task["id"], branch, head)
+    number = candidate["pr_number"]
+    require(type(number) is int and number > 0, "PR 编号异常")
+    url = f"https://github.com/{cleanup.REPO}/pull/{number}"
+    handoff = result["handoff"]
+    require(handoff["task_id"] == task["id"] and handoff["verdict"] == "PASS"
+            and handoff["not_done"] == terminal["pending_criteria"] == []
+            and result["merged"] is True and result["pr_url"] == url
+            and result["pr_state"] == terminal["pr_state"] == "MERGED"
+            and candidate["branch"] == branch and re.fullmatch("[a-f0-9]{40}", terminal["merge_sha"]),
+            "交付未完成或未通过验收")
+    for record in (candidate, terminal):
+        require(record["repo"] == cleanup.REPO and record["task_id"] == task["id"]
+                and record["head_sha"] == head and record["pr_url"] == url and record["pr_number"] == number,
+                "交付记录不一致")
+    pr = json.loads(cleanup.run("gh", "api", f"repos/{cleanup.REPO}/pulls/{number}"))
+    require(pr["number"] == number and pr["html_url"] == url and pr["merged"] is True
+            and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"] == cleanup.REPO
+            and pr["base"]["ref"] == "main" and pr["head"]["ref"] == branch and pr["head"]["sha"] == head
+            and pr["merge_commit_sha"] == terminal["merge_sha"]
+            and datetime.fromisoformat(pr["merged_at"].replace("Z", "+00:00")) <= datetime.now(timezone.utc),
+            "GitHub 合并信息不符")
     current = json.loads(cleanup.run("curl", "-q", "-fsS", "--noproxy", "*",
                                      f"http://localhost:5221/api/brain/tasks/{task['id']}"))
     fields = ("id", "task_type", "executor_kind", "status", "claimed_by", "claimed_at", "payload", "result")
-    require(all(current.get(key) == task.get(key) for key in fields)
-            and url == candidate["pr_url"] == terminal["pr_url"] == result["pr_url"]
-            and candidate["pr_number"] == terminal["pr_number"]
-            and candidate["repo"] == terminal["repo"] == cleanup.REPO, "交付回执变化")
+    require(all(current.get(key) == task.get(key) for key in fields), "交付回执变化")
     return dict(head_sha=head, merge_sha=terminal["merge_sha"], pr_number=candidate["pr_number"],
                 repo=cleanup.REPO, pr_url=url, pr_state=terminal["pr_state"], verdict=result["handoff"]["verdict"])
+
+
+def check_reference_paths(refs, path):
+    tree = path.stat()
+    checked = set()
+    for link in refs.links:
+        if path in link.parents:
+            continue
+        target = link.parent / os.readlink(link)
+        for parent in target.parents:
+            if parent in checked:
+                break
+            checked.add(parent)
+            try:
+                require(not os.path.samestat(tree, parent.stat()), "外部引用路径经过工作树")
+            except (FileNotFoundError, NotADirectoryError):
+                continue
 
 
 def archive(request, path, main, branch, outputs, delivery):
@@ -213,6 +247,7 @@ def run(request):
     cleanup.no_users(path, admin)
     with cleanup.quickcheck_guard(admin) as held:
         require(checkout(path, main, admin, branch, head) == trees, "登记发生变化")
+        check_reference_paths(refs, path)
         refs.check(path)
         inventory(path, branch, outputs)
         guard = admin / "quickcheck-worktree.lock"
