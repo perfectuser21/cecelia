@@ -138,6 +138,60 @@ export function managedDeliveryCases(database, delivery) {
     }
   });
 
+  it.each([
+    "INSERT INTO task_events(task_id,event_type) VALUES($1,'owner_stop')",
+    "INSERT INTO task_runs(task_id,run_id,status) VALUES($1,gen_random_uuid()::text,'running')",
+    "INSERT INTO callback_queue(task_id) VALUES($1)",
+    "UPDATE task_runs SET result=jsonb_set(result,'{managed_coding_exit,observed_at}',to_jsonb((NOW()+interval '2 days')::text)) WHERE task_id=$1",
+  ])('冲突或无效退出证据不能显示为待交付 %s', async sql => {
+    const { id } = await fixture({ count: 0 });
+    await database().query(sql, [id]);
+    const app = express();
+    registerTaskReadRoutes(app, database());
+    const { body } = await request(app).get('/' + id).expect(200);
+    expect(['needs_attention', 'unconfirmed']).toContain(body.managed_delivery.state);
+  });
+
+  it('旧回调迟到不能解除在途验收预约', async () => {
+    const { id, legacy, recover, resume, inspect, events } = await fixture({ count: 0 });
+    const db = database();
+    await db.query("UPDATE task_runs SET result='{}' WHERE task_id=$1", [id]);
+    let release, ready;
+    const paused = new Promise(resolve => { ready = resolve; });
+    const wait = new Promise(resolve => { release = resolve; });
+    const delayed = { connect: db.connect.bind(db), query: async (sql, params) => {
+      if (sql.includes('INSERT INTO task_events') && params[1] === 'managed_delivery_deferred') {
+        ready();
+        await wait;
+      }
+      return db.query(sql, params);
+    } };
+    const callback = resume({ pool: delayed }).catch(error => error.code);
+    await paused;
+    await db.query('UPDATE task_runs SET result=$2 WHERE task_id=$1', [id, { managed_coding_exit: legacy }]);
+    let late, second;
+    const first = await recover({ inspect: async input => {
+      release();
+      late = await callback;
+      second = await recover().catch(error => error.code);
+      return inspect(input);
+    } }).catch(error => error.code);
+    expect(late).toBe('VERIFIED_MERGE_MANAGED_EXIT_PENDING');
+    expect(await events('managed_delivery_recovery_attempt')).toHaveLength(1);
+    expect(second).toBe('VERIFIED_MERGE_MANAGED_RETRY_PENDING');
+    expect(first.status).toBe('completed');
+  });
+
+  it('只有本次验收的明确延期结果允许冷却后再验', async () => {
+    const { id, recover, events } = await fixture();
+    await expect(recover({ readPr: async () => { throw Error('offline'); } }))
+      .rejects.toMatchObject({ code: 'VERIFIED_MERGE_GITHUB_UNAVAILABLE' });
+    await expect(recover()).rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_RETRY_PENDING' });
+    await database().query("UPDATE task_events SET created_at=NOW()-interval '3 minutes' WHERE task_id=$1", [id]);
+    await expect(recover()).resolves.toMatchObject({ status: 'completed' });
+    expect(await events('managed_delivery_recovery_attempt')).toHaveLength(2);
+  });
+
   it('已预约但结果未知时，即使冷却期已过也只查证', async () => {
     const { id, managedRecovery, recover, inspect, task } = await fixture();
     await database().query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
