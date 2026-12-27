@@ -1,3 +1,4 @@
+import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { binding, identityFields } from './managed-coding-exit-identity.js';
@@ -60,7 +61,7 @@ export async function reserveManagedDelivery(pool, task, launch, receipt, freshE
   const { transaction } = await import('../execution-directory/store.js');
   return transaction(pool, async db => {
     const locked = await db.query(`
-      SELECT t.id FROM tasks t JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
+      SELECT t.id, ${workspaceInspectLaunchSql('t','r',"(r.context->'coding_launch')")} AS workspace_resume_inspect FROM tasks t JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
       WHERE t.id=$1 AND t.status='in_progress' AND t.claimed_by=$2 AND t.claimed_at=$3
         AND t.payload=$4 AND t.result=$5 AND r.status='running' AND r.ended_at IS NULL
         AND (t.pr_url IS NULL OR t.pr_url=t.result#>>'{ship_candidate,pr_url}')
@@ -69,7 +70,7 @@ export async function reserveManagedDelivery(pool, task, launch, receipt, freshE
     if (locked.rowCount !== 1) deny('IDENTITY_MISMATCH');
     const { deferred, tried } = await checkBudget(db, task.id);
     const retry = !freshExit || Boolean(tried);
-    const identity = binding({ ...task, coding_launch: launch }, { allowCandidate: true });
+    const identity = binding({ ...task, coding_launch: launch, workspace_resume_inspect:locked.rows[0].workspace_resume_inspect }, { allowCandidate: true });
     const candidate = task.result.ship_candidate;
     if (freshExit && !isDeepStrictEqual(freshExit, { launch, receipt, candidate })) deny('IDENTITY_MISMATCH');
     if (retry) {

@@ -42,10 +42,11 @@ export function headedTaskMutation(pool,operation){
      checked=true;
      const id=req.params.id??req.params.task_id;
      const enriched=initialRead?sql.replace(/SELECT/i,"SELECT payload->'headed_takeover' AS headed_takeover,"):"SELECT payload->'headed_takeover' AS headed_takeover FROM tasks WHERE id=$1";
-     if(metadataOnly)return pool.query(initialRead?enriched:sql,params);
      send=res.json.bind(res);res.json=value=>{status=res.statusCode;body=value;return res;};
      try{
      db=await pool.connect();await db.query('BEGIN');
+     await db.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('headed_task_owner:'||$1::text,0))",[id]);
+     if(metadataOnly)return db.query(initialRead?enriched:sql,params);
      await db.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[id]);
      if(req.method==='DELETE'||req.body?.status!==undefined||req.body?.description!==undefined)await assertNoNativeAgentOwner(db,id);
      const fresh=(await db.query("SELECT payload->'headed_takeover' AS headed_takeover FROM tasks WHERE id=$1",[id])).rows[0];

@@ -144,7 +144,7 @@ const reply=(status,body)=>({status,body});
 export function createCodingMergeGateRouter({ pool,
   f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
   verifyPull = verifyGitHubCandidate, verifyScopedAuthority = hasScopedManagedCodingAuthority,
-  readScopeReceipt = readLatestDispatchRoutingReceipt, noChangeOptions = {}, managedResumeOptions = {},
+  readScopeReceipt = readLatestDispatchRoutingReceipt, noChangeOptions = {}, managedResumeOptions = {}, managedWorkspaceResumeOptions = {},
   reconcileMerge = reconcileVerifiedMerge }) {
   const router = Router();
   const candidate = (independent, action) => async (req, res) => {
@@ -348,6 +348,18 @@ export function createCodingMergeGateRouter({ pool,
       const result = await readExitedManagedCoding(pool, req.params.taskId);
       return result ? res.json(result) : res.status(404).json({ code: 'MANAGED_EXIT_NOT_FOUND' });
     } catch { return res.status(503).json({ code: 'MANAGED_EXIT_UNAVAILABLE' }); }
+  });
+  router.post('/managed-exit/activate-workspace-resume', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control','no-store');
+    try {
+      const {activateManagedWorkspaceResume}=await import('../lib/managed-workspace-resume.js');
+      const result=await activateManagedWorkspaceResume({pool,input:req.body},managedWorkspaceResumeOptions);
+      return res.status(result.status==='unknown'?202:200).json(result);
+    } catch(error) {
+      return ['MANAGED_WORKSPACE_RESUME_UNCONFIRMED','NO_CHANGE_UNCONFIRMED'].includes(error.code)
+        ? res.status(409).json({code:'MANAGED_WORKSPACE_RESUME_UNCONFIRMED'})
+        : res.status(503).json({code:'MANAGED_WORKSPACE_RESUME_UNAVAILABLE'});
+    }
   });
   router.post('/managed-exit/activate-resume', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');

@@ -1,3 +1,4 @@
+import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js';
 const projectCandidateSql = `tasks.result#>'{coding_pathway_selection,actor}'=to_jsonb(tasks.claimed_by)
   AND candidate @> jsonb_build_object('schema_version',1,'stage','candidate','task_id',tasks.id,
     'current_run_id',r.run_id,'actor',tasks.claimed_by,'repo',launch->>'repo','pr_state','OPEN','merged',false)
@@ -29,8 +30,8 @@ const sameLaunch = `jsonb_build_object('task_id', tasks.id, 'run_id', other.run_
 // Notion 投影回写会刷新运行行的 xmin，结算事务写下的两个 NOW() 和事件时间保持不变。
 const settled = `other.started_at < r.started_at AND other.ended_at > r.started_at
   AND other.ended_at <= statement_timestamp() AND btrim(other.run_id)<>''
-  AND prior @> ${sameLaunch} AND prior->>'schema_version'='fleet-coding-start/v1'
-  AND prior->>'status' IN ('accepted','already_accepted')
+  AND prior @> ${sameLaunch} AND ((prior->>'schema_version'='fleet-coding-start/v1'
+    AND prior->>'status' IN ('accepted','already_accepted')) OR ${workspaceInspectLaunchSql('tasks','other','prior',{historical:true})})
   AND jsonb_typeof(old_exit->'exit_code')='number' AND old_exit->>'exit_code' ~ '^(0|-?[1-9][0-9]*)$'
   AND other.result->'exit_code'=old_exit->'exit_code'
   AND other.status=CASE WHEN old_exit->'exit_code'='0'::jsonb THEN 'success' ELSE 'failed' END

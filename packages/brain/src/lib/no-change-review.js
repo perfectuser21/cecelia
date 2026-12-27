@@ -1,3 +1,4 @@
+import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { digest } from '../orchestrator/commander-decision.js';
@@ -101,6 +102,7 @@ export async function lockNoChangeSource(db, input) {
   }
   const { rows } = await db.query(`SELECT t.*,t.claimed_at::text AS claim_epoch_text,
     r.context->'coding_launch' AS coding_launch,r.result->'managed_coding_exit' AS exit_receipt,
+    ${workspaceInspectLaunchSql('t','r',"(r.context->'coding_launch')")} AS workspace_resume_inspect,
     w.source_id,w.evidence AS route_evidence FROM tasks t
     JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
     JOIN work_routing_receipts w ON w.task_id=t.id AND w.id::text=t.payload->>'routing_receipt_id'
@@ -136,7 +138,7 @@ export async function lockNoChangeSource(db, input) {
   [input.task_id,input.claimer,input.claim_epoch,input.run_id]);
   if (rows.length !== 1) deny();
   const task=rows[0], p=task.payload, receipt=task.exit_receipt;
-  const identity=launchIdentity(task,input.run_id,task.coding_launch);
+  const identity=launchIdentity(task,input.run_id,task.coding_launch,{allowWorkspaceInspect:task.workspace_resume_inspect===true});
   const modelSelection=task.route_evidence?.director_model_selection;
   if ((modelSelection || Object.hasOwn(p,'director_request_options')) && (!modelSelection
     || ['model','reasoning_effort','coding_task_type'].some(key=>modelSelection[key]!==p[key]))) deny();

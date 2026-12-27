@@ -32,7 +32,7 @@ target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes((root / entry['source']).read_bytes())
 `;
 
-export async function fixture(run, { workspace = false, toonflow = false, registered = null, scoped = false } = {}) {
+export async function fixture(run, { workspace = false, toonflow = false, registered = null, scoped = false, realRunner = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-production-launcher-')));
   const release = join(root,'release'), repo = join(root,'implementation'), worktrees = join(root,'worktrees');
   const account = join(root,'auth'), skills = join(root,'skills'), home = join(root,'home'), config = join(root,'authority');
@@ -44,11 +44,18 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
   const cecelia = job.repo === 'perfectuser21/cecelia';
   const modelOutput = join(runDir,'model.json');
   const done = () => existsSync(modelOutput);
-  let currentRunId=job.run_id;
+  let currentRunId=job.run_id, workspaceResume=null, resumeReads=0;
   let scopeAuthority = true, scopedAuthority = null;
   let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: 'brain-tick-7' };
   let binding = { base_repo: job.repo, branch: job.branch };
-  const brain = createServer((_req,res)=>{
+  const brain = createServer((req,res)=>{
+    if (req.url===`/api/brain/tasks/${job.task_id}/managed-workspace-resume?run_id=${job.run_id}`) {
+      resumeReads++;
+      if(currentRunId!==job.run_id){res.writeHead(409);res.end();return;}
+      if(workspaceResume){res.setHeader('content-type','application/json');res.end(JSON.stringify(workspaceResume));return;}
+      res.writeHead(204); res.end(); return;
+    }
+    if (req.url.includes('/managed-workspace-resume')) { res.writeHead(404); res.end(); return; }
     res.setHeader('content-type','application/json');
     const result = codingReceipt(job.task_id);
     result.coding_pathway_selection.actor = task.claimed_by;
@@ -70,7 +77,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
   try {
     for (const folder of [release,repo,worktrees,account,skills,home,config,runDir]) mkdirSync(folder,{mode:0o700,recursive:true});
     const files = {
-      [shellRunner]:readFileSync(join(source,shellRunner), 'utf8').replace(
+      [shellRunner]:realRunner ? readFileSync(join(source,shellRunner), 'utf8') : readFileSync(join(source,shellRunner), 'utf8').replace(
         'if ! require_managed_model_hook; then', 'if false; then'), [authModule]:readFileSync(join(source,authModule)),
       '.skills-source.json':'{}',
       'scripts/skills-source.py':'# launcher fixture\n',
@@ -220,6 +227,7 @@ else:
     const cli=join(config,'codex-fixture');
     writeFileSync(cli, `#!${process.execPath}
 const args = process.argv.slice(2);
+if (${realRunner} && args[0] === 'app-server') process.exit(1);
 const shellPolicy = args.find(arg=>arg.startsWith('shell_environment_policy='));
 const keys = shellPolicy ? JSON.parse(shellPolicy.match(/"include_only"=(\\[.*?\\])/)[1]) : [];
 const env = Object.fromEntries(keys.filter(key=>process.env[key]!==undefined).map(key=>[key,process.env[key]]));
@@ -256,7 +264,8 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
       ...(registered ? {registered_products:{[job.repo]:{base_branch:'release/active',github_credential_file:credential}}} : {}),
       ...(toonflow ? {toonflow_coding:true,toonflow_skills_repo:toonflowSkills} : {}),
       repositories:{[job.repo]:repo},accounts:{[job.account_id]:{mode:'api-only',home:account}}}),{mode:0o600});
-    await run({requestFile,repo,options:{profileFile,...options},modelOutput,worktrees,job,skills,skillsRevision,skillFiles,
+    await run({requestFile,repo,release,options:{profileFile,...options},modelOutput,worktrees,job,skills,skillsRevision,skillFiles,
+      setWorkspaceResume(value) { workspaceResume=value; }, getResumeReads() { return resumeReads; },
       setScopeAuthority(value) { scopeAuthority = value; },
       setPilot(value) {
         const profile = JSON.parse(readFileSync(profileFile, 'utf8'));

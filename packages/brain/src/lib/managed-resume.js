@@ -6,24 +6,12 @@ import { noRuntimeWriter } from './coding-slot-history.js';
 import { digest as requestDigest } from '../orchestrator/commander-decision.js';
 import { directorRequestOptions } from '../workflow-foundation/director.js';
 import { readManagedResumeGithub } from './managed-resume-github.js';
+import { readResumeHistory, verifyResumeActivation } from './managed-resume-history.js';
+import { verifyReport } from './managed-resume-report.js';
+export { verifyReport };
 
 const deny = () => { throw Object.assign(Error('MANAGED_RESUME_UNCONFIRMED'), {code:'MANAGED_RESUME_UNCONFIRMED'}); };
 const hash = value => createHash('sha256').update(value).digest('hex');
-const text = value => typeof value === 'string' && value.trim().length > 0;
-const digest = value => /^[a-f0-9]{64}$/.test(value ?? '');
-function verifyReport(input, task, report) {
-  const w=report?.workspace_inspection, l=report?.lineage_inspection, review=report?.evidence_review;
-  if (report?.schema_version!=='managed-resume-review/v1' || report.task_id!==task.id
-    || report.run_id!==input.run_id || report.claimer!==input.claimer || report.claim_epoch!==input.claim_epoch
-    || report.approved_by!==input.authority_claimer || report.verdict!=='PASS'
-    || w?.actor!==input.authority_claimer || w.repo!==task.payload.base_repo || w.branch!==task.payload.branch
-    || w.head!==task.payload.base_sha || w.clean!==true || !text(w.path) || !w.path.startsWith('/')
-    || l?.actor!==input.authority_claimer || l.task_id!==task.id || l.run_id!==input.run_id
-    || l.claimer!==input.claimer || l.claim_epoch!==input.claim_epoch || l.verified!==true
-    || review?.actor!==input.authority_claimer || review.result!=='PASS' || review.method!=='sha256'
-    || !Array.isArray(review.entries) || ![w,l].every(e=>text(e.evidence) && digest(e.evidence_sha256)
-      && review.entries.some(x=>x?.ref===e.evidence && x.sha256===e.evidence_sha256 && x.verified===true))) deny();
-}
 async function checkSource(db,input) {
   const source=await lockNoChangeSource(db,input);
   if (source.replay) deny();
@@ -39,11 +27,11 @@ async function checkSource(db,input) {
   const check=await db.query(`SELECT 1 FROM task_runs r WHERE r.task_id=$1 AND r.run_id=$2
     AND (r.result - ARRAY['exit_code','managed_coding_exit','artifacts'])='{}'::jsonb
     AND COALESCE(r.result->'artifacts','[]'::jsonb)='[]'::jsonb
-    AND NOT EXISTS(SELECT 1 FROM task_runs x WHERE x.task_id=r.task_id AND x.run_id<>r.run_id)
-    AND NOT EXISTS(SELECT 1 FROM task_leases l WHERE l.task_id=r.task_id)
-    AND NOT EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=r.task_id AND e.event_type='managed_resume_activated')`,[task.id,input.run_id]);
+    AND NOT EXISTS(SELECT 1 FROM task_leases l WHERE l.task_id=r.task_id)`,[task.id,input.run_id]);
   if (check.rowCount!==1) deny();
-  return source;
+  const history=await readResumeHistory(db,task,input.run_id);
+  for (const entry of history) if (entry.activation) await verifyResumeActivation(db,task,entry);
+  return {...source,history};
 }
 async function gate(db,input) {
   await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
@@ -61,7 +49,7 @@ export async function activateManagedResume({pool,input},{inspect,readRemote,rea
   const db=await pool.connect();
   try {
     await gate(db,input);
-    const prior=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_resume_activated'",[input.task_id]);
+    const prior=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_resume_activated' AND payload->>'run_id'=$2",[input.task_id,input.run_id]);
     if(prior.rowCount) {
       if(prior.rowCount!==1 || prior.rows[0].payload?.request_sha256!==requestHash) deny();
       await db.query('COMMIT'); return {status:'activated',replay:true};
@@ -70,10 +58,12 @@ export async function activateManagedResume({pool,input},{inspect,readRemote,rea
     await db.query('COMMIT');
     const before=await owners(); if(!before?.ok) deny();
     const verifyExit=async()=>{
-      const live=await inspectRun({pool,...initial.identity});
-      if(live?.schema_version!=='fleet-coding-inspect/v1' || live.status!=='exited'
-        || !identityFields.every(key=>live[key]===initial.identity[key])
-        || live.exit_code!==initial.task.exit_receipt.exit_code || (live.signal??null)!==initial.task.exit_receipt.signal) deny();
+      for (const {identity,receipt} of initial.history) {
+        const live=await inspectRun({pool,...identity});
+        if(live?.schema_version!=='fleet-coding-inspect/v1' || live.status!=='exited'
+          || !identityFields.every(key=>live[key]===identity[key])
+          || live.exit_code!==receipt.exit_code || (live.signal??null)!==receipt.signal) deny();
+      }
     };
     const p=initial.task.payload, remoteInput={repo:p.base_repo,branch:p.branch,base:p.base_sha};
     await verifyExit(); const first=await remote(remoteInput); await verifyExit();
@@ -84,7 +74,7 @@ export async function activateManagedResume({pool,input},{inspect,readRemote,rea
     await db.query('SELECT task_id FROM task_leases WHERE task_id=$1 FOR UPDATE',[input.task_id]);
     if((await db.query('SELECT 1 FROM task_leases WHERE task_id=$1',[input.task_id])).rowCount) deny();
     const after=await owners();
-    if(!after?.ok || !noRuntimeWriter(before,after,input.task_id,input.run_id,{})) deny();
+    if(!after?.ok || !noRuntimeWriter(before,after,input.task_id,input.run_id,Object.fromEntries(initial.history.map(x=>[x.identity.run_id,true])))) deny();
     const lease=await db.query(`SELECT 1 FROM task_leases WHERE task_id=$1 AND source='claim' AND claimer=$2
       AND claimed_at=$3::timestamptz AND released_at IS NULL AND lease_until>clock_timestamp()`,
     [input.authority_id,input.authority_claimer,input.authority_epoch]);

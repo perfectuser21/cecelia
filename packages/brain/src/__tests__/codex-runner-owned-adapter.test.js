@@ -239,7 +239,8 @@ describe('Brain 自有 legacy Codex adapter', () => {
     const declaration = { action: 'request_merge', task_id: id, run_id: runId, repo: repoName, pr, head, base };
     const received = [];
     let reads = 0;
-    const server = createServer((_req, res) => {
+    const server = createServer((req, res) => {
+      if (req.url === `/api/brain/tasks/${id}/managed-workspace-resume?run_id=${runId}`) { res.writeHead(204); res.end(); return; }
       reads += 1;
       if (existsSync(marker)) received.push(JSON.parse(readFileSync(marker, 'utf8')));
       res.end(JSON.stringify({ id, title: 'fixture', description, claimed_by: 'actor',
