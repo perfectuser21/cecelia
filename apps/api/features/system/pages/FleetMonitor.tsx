@@ -13,6 +13,19 @@ import {
   Loader2,
 } from 'lucide-react';
 
+type StudioDisk = { status: 'missing' } | {
+  status: 'fresh' | 'stale';
+  machineId: string;
+  sampledAt: string;
+  totalBytes: number;
+  availableBytes: number;
+  deltaBytes: number | null;
+  alert: boolean;
+  agents: { agent: string; bytes: number }[];
+  unknownBytes: number;
+  partial: boolean;
+};
+
 interface ServerStats {
   id: string;
   name: string;
@@ -23,6 +36,7 @@ interface ServerStats {
   status: 'online' | 'offline';
   error?: string;
   gpu?: GpuObservation;
+  studioDisk?: StudioDisk;
   cpu: {
     cores: number;
     model: string | null;
@@ -93,6 +107,53 @@ function UsageBar({ percent, label }: { percent: number; label: string }) {
   );
 }
 
+function formatBytes(bytes: number): string {
+  const size = Math.abs(bytes);
+  if (size >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+  if (size >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  if (size >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+function StudioDiskReport({ server }: { server: ServerStats }) {
+  if (server.id !== 'us-mac-m4') return null;
+  const report = server.studioDisk;
+  if (!report || report.status === 'missing' || report.machineId !== server.id) {
+    return <div className="mb-3 text-xs text-slate-400">磁盘日报缺失</div>;
+  }
+  const delta = report.deltaBytes;
+  return (
+    <section aria-label="磁盘日报" className="mb-3 space-y-2 rounded-md bg-slate-900/60 p-3 text-xs text-slate-300 tabular-nums">
+      <div className="flex flex-wrap justify-between gap-1 font-medium">
+        <span className="text-white">磁盘日报</span>
+        {report.status === 'stale' && <span className="text-amber-400">样本已过期</span>}
+        {report.alert && <span className="text-red-400">磁盘增长异常</span>}
+      </div>
+      <time className="block text-slate-400" dateTime={report.sampledAt}>
+        {report.sampledAt.slice(0, 19).replace('T', ' ')} UTC
+      </time>
+      <div className="flex flex-wrap justify-between gap-1">
+        <span>总量 {formatBytes(report.totalBytes)}</span>
+        <span>可用 {formatBytes(report.availableBytes)}</span>
+      </div>
+      <div className="flex flex-wrap justify-between gap-1">
+        <span>已用空间较昨日</span>
+        <span className={report.alert ? 'text-red-400' : ''}>
+          {delta === null ? '暂无对比样本' : `${delta > 0 ? '+' : ''}${formatBytes(delta)}`}
+        </span>
+      </div>
+      <h4 className="border-t border-slate-700 pt-2 text-slate-400">受管目录的 Agent 占用</h4>
+      {report.partial && <div className="text-amber-400">部分目录扫描失败</div>}
+      <ul className="space-y-1">
+        {report.agents.map(({ agent, bytes }) => (
+          <li key={agent} className="flex justify-between"><span>{agent}</span>{formatBytes(bytes)}</li>
+        ))}
+        <li className="flex justify-between"><span>未知或共享</span>{formatBytes(report.unknownBytes)}</li>
+      </ul>
+    </section>
+  );
+}
+
 function ServerCard({ server }: { server: ServerStats }) {
   const isOnline = server.status === 'online';
 
@@ -136,6 +197,7 @@ function ServerCard({ server }: { server: ServerStats }) {
       </div>
 
       <GpuStatus gpu={server.gpu} />
+      <StudioDiskReport server={server} />
 
       {isOnline && server.cpu && server.memory && server.disk ? (
         <>
@@ -192,6 +254,7 @@ export default function FleetMonitor() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdate, setLastUpdate] = useState<string>('');
+  const [failed, setFailed] = useState(false);
 
   const fetchData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -199,11 +262,13 @@ export default function FleetMonitor() {
 
     try {
       const res = await fetch('/api/brain/infra-status/servers');
+      if (!res.ok) throw new Error('fleet unavailable');
       const json = await res.json();
+      setFailed(false);
       setData(json);
       setLastUpdate(new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai' }));
-    } catch (err) {
-      console.error('Failed to fetch fleet status:', err);
+    } catch {
+      setFailed(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -259,6 +324,11 @@ export default function FleetMonitor() {
         </div>
       </div>
 
+      {failed && (
+        <div role="status" className="text-sm text-amber-400">
+          {data ? '刷新失败，当前显示上次数据' : '无法获取设备状态'}
+        </div>
+      )}
       {/* Server Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {data?.servers.map((server) => (

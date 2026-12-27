@@ -135,7 +135,7 @@ export function commandsFor(component, shard) {
         step('.', 'node', '--test', ...tests),
         step('.', 'python3', '-B', '-m', 'unittest', 'discover', '-s', 'scripts/offline-eval'),
         step('.', 'python3', '-B', 'scripts/offline-eval/replay.py'),
-        step('apps/api', 'npm', 'test', '--', 'features/navigation.test.ts'),
+        step('apps/api', 'npm', 'test', '--', 'features/navigation.test.ts', 'features/system/pages/FleetMonitor.test.tsx'),
         step('apps/dashboard', 'npm', 'run', 'test:run', '--', 'src/pages/live-monitor/RunnerSlotPanel.test.tsx'),
         step('.', 'node', 'scripts/dev/check.mjs'),
         step('.', 'node', 'scripts/facts-check.mjs'),
