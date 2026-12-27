@@ -1,4 +1,4 @@
-import { baselineReportError, requiresDirectorRead, hasReportLinks, shippingTerminalMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
+import { baselineReportError, requiresDirectorRead, hasReportLinks, deliveryMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
 import { nativeFollowUpSql, invalidToonflowFollowUp, readToonflowPreparation, toonflowPreparationMutationError } from './toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { posix } from 'node:path';
@@ -189,7 +189,6 @@ export function codingPathwayTerminalGateSql(statusExpression, urlParameter = nu
     AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}
     AND (tasks.result->'ship_candidate' ? 'dod_evidence' OR NOT COALESCE(tasks.result ? '${QA_STAGE_SEAL}', false))))`;
 }
-
 function selectionActor(selection) {
   const actor = Object.hasOwn(selection, 'actor') ? selection.actor : selection.executor?.actor;
   if (!hasText(actor) || (Object.hasOwn(selection, 'executor')
@@ -238,7 +237,6 @@ export function readTaskCodingSelection(task, { allowReleasedClaim = false } = {
   if (!selection || !Object.hasOwn(frozen, originalExecutorKey) || task.claimed_by === selection.actor) return selection;
   return allowReleasedClaim && task.claimed_by == null && RELAY_TERMINAL_STATUSES.includes(task.status) ? selection : null;
 }
-
 function validEvidence(evidence) {
   return hasText(evidence?.ref)
     && typeof evidence.sha256 === 'string' && digest.test(evidence.sha256);
@@ -355,7 +353,7 @@ export function assessCodingCompletion(task, status, { readback = false, durable
   }
   if (usesShippingEvidence(task.result)) {
     const evidence = shippingAssessment(task, selection);
-    if (status !== 'completed' || !shippingTerminalMatches(task.result, terminal) || !evidence?.verifier || evidence.pending_criteria.length) {
+    if (status !== 'completed' || !deliveryMatches(task, evidence, terminal, readback) || !evidence?.verifier || evidence.pending_criteria.length) {
       return { code:'CODING_INDEPENDENT_EVIDENCE_REQUIRED', error:'须核对同一候选的独立验证和全部验收证据' };
     }
     return evidence;
@@ -383,6 +381,8 @@ export function codingPathwayMutationError(task, patch, status) {
   if (!patch || !CODING_MUTATION_TASK_TYPES.includes(task.task_type)
     && task.payload?.work_kind !== 'coding_mutation') return null;
 
+  if (task.payload?.delivery_scope === 'pr_only' && Object.hasOwn(patch, 'ship_terminal'))
+    return {code:'SHIP_TERMINAL_RESERVED', error:'仅交 PR 的回执由 Brain 读回 GitHub 后记录'};
   const reserved = managedCiRecoveryMutationError(patch);
   if (reserved) return reserved;
   const old = task.result ?? {};

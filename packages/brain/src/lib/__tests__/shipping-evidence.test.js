@@ -243,10 +243,35 @@ it('仅交 PR 不放宽验收、CI、执行者或授权范围，完成请求不�
     x=>{x.result.ship_candidate.dod_evidence={};}, x=>{x.result.ship_candidate.evidence[0].verifier='owner';},
     x=>{x.executor_kind='external-worker';}, x=>{x.payload.director_request=true;},
     x=>{x.task_type='codex_dev';}, x=>{x.claimed_by='other';}, x=>{x.payload.current_run_id='managed';},
+    x=>{x.result.ship_candidate.branch='cp-other';}, x=>{delete x.payload.routing_receipt_id;},
   ]) {
     const copy=prOnlyTask();
     change(copy);
     await expect(ready(copy)).rejects.toThrow();
   }
   await expect(ready(task,openPr,undefined,{payload:{delivery_scope:'pr_only'}})).rejects.toMatchObject({code:'PR_NOT_MERGED'});
+});
+
+it('检查过程中提交、基线或合并预约发生变化，不能写入旧回执',async()=>{
+  for (const drift of [{headRefOid:base}, {baseRefOid:head}, {autoMergeRequest:{}}]) {
+    let checked = false;
+    const readPr = async () => checked ? {...openPr,...drift} : openPr;
+    const readChecks = async () => { checked = true; return [{bucket:'pass'}]; };
+    await expect(verifyTaskCompletionPr(prOnlyTask(),{}, {readPr,readChecks}))
+      .rejects.toMatchObject({reason:'pr_evidence_pending'});
+    expect(checked).toBe(true);
+  }
+});
+
+it('仅交 PR 绑定原单同仓，不能借用其他组织的同名候选', async () => {
+  const copy = prOnlyTask();
+  copy.payload.repo = 'zenithjoy-skills';
+  const check = owner => {
+    const repo = owner + '/zenithjoy-skills';
+    const url = 'https://github.com/' + repo + '/pull/31';
+    Object.assign(copy.result.ship_candidate, {repo,pr_url:url});
+    return ready(copy, {...openPr,url});
+  };
+  await expect(check('perfectuser21')).resolves.toMatchObject({stageResult:{ship_terminal:{pr_state:'OPEN'}}});
+  await expect(check('other')).rejects.toThrow();
 });

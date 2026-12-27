@@ -277,9 +277,15 @@ router.post('/', async (req, res) => {
       scope: mapScopeHintInput ?? payload?.map_scope ?? [],
       headed: [true, 'true'].includes(payload?.headed_manual),
     };
+    const reuseTask = existing => {
+      if ((existing.payload?.delivery_scope === 'pr_only') !== (payload.delivery_scope === 'pr_only')) {
+        return res.status(409).json({error:'delivery_scope_mismatch', task_id:existing.id});
+      }
+      return res.status(200).json({ ...existing, deduplicated: true });
+    };
     const identityMatch = audioPlan.pointer ? null : await findTaskTitleMatch(pool, dedupIdentity, canvasReplay);
     if (identityMatch && ACTIVE_DEDUP_STATUSES.includes(identityMatch.status)) {
-      return res.status(200).json({ ...identityMatch, deduplicated: true });
+      return reuseTask(identityMatch);
     }
 
     const recurrenceOfTaskId = identityMatch?.id ?? null;
@@ -334,7 +340,7 @@ router.post('/', async (req, res) => {
       if (audioPlan.pointer) return res.status(409).json({ error: 'audio_source_plan_task_conflict' });
       const winner = await readTaskTitleWinner(pool, dedupIdentity, canvasReplay);
       if (!winner) throw insertError;
-      return res.status(200).json({ ...winner, deduplicated: true });
+      return reuseTask(winner);
     }
 
     const responseBody = result.rows[0];

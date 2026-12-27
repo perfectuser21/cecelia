@@ -18,6 +18,15 @@ async function readGitHub(args) {
   }
 }
 
+export function readOpenPrChecks(url) {
+  return readGitHub(['pr', 'checks', url, '--json', 'name,bucket']);
+}
+
+export function checksPass(checks) {
+  return Array.isArray(checks) && checks.some(check => check?.bucket === 'pass')
+    && checks.every(check => ['pass','skipping'].includes(check?.bucket));
+}
+
 export async function checkCodingDelivery(task, pr, read = readGitHub, verifiedBase = independentBase(task)) {
   const repo = task.payload?.base_repo ?? task.result?.ship_candidate?.repo;
   if (!managed.FULL_REPO.test(repo ?? '')) return 'pr_identity_mismatch';
@@ -43,7 +52,5 @@ export async function checkCodingDelivery(task, pr, read = readGitHub, verifiedB
     || !Array.isArray(checks) || checks.some(check => !check?.bucket)) return 'pr_upstream_unavailable';
   if (commit.base !== verifiedBase || !['identical','ahead'].includes(comparison.status)
     || comparison.ancestor !== merge) return 'pr_identity_mismatch';
-  if (!checks.some(check => check.bucket === 'pass')
-    || !checks.every(check => check.bucket === 'pass' || check.bucket === 'skipping')) return 'pr_evidence_pending';
-  return true;
+  return checksPass(checks) ? true : 'pr_evidence_pending';
 }

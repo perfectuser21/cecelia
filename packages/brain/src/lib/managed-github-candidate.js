@@ -36,7 +36,7 @@ export async function findCodingMergeCandidates(pool, identity, verifyBase, { lo
 }
 
 export function verifyCodingMergeCandidate(task, identity) {
-  if (task?.status !== 'in_progress'
+  if (task?.status !== 'in_progress' || task.payload?.delivery_scope === 'pr_only'
     || (!CODING_MUTATION_TASK_TYPES.includes(task.task_type) && task.payload?.work_kind !== 'coding_mutation')) return null;
   const { ship_candidate: candidate } = task.result ?? {};
   if (candidate?.schema_version !== 1 || candidate.pr_state !== 'OPEN' || candidate.merged !== false
