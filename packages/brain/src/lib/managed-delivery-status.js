@@ -15,7 +15,13 @@ const evidence = `
     r.status='running' AND r.ended_at IS NULL AS open_run,
     r.result->'managed_coding_exit' AS receipt,
     ${MANAGED_CONFLICT_SQL},
-    (SELECT count(*)=1 FROM task_leases l WHERE ${ACTIVE_CLAIM_SQL}) AS lease_valid, events.*
+    (SELECT count(*)=1 FROM task_leases l WHERE ${ACTIVE_CLAIM_SQL}) AS lease_valid,
+    CASE WHEN NOT EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=t.id) THEN 'absent'
+      WHEN EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=t.id AND
+        (l.claimer IS DISTINCT FROM t.claimed_by OR l.claimed_at IS DISTINCT FROM t.claimed_at)) THEN 'conflict'
+      WHEN (SELECT count(*)=1 FROM task_leases l WHERE ${ACTIVE_CLAIM_SQL}) THEN 'active'
+      WHEN EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=t.id AND l.released_at IS NOT NULL) THEN 'released'
+      ELSE 'expired' END AS lease_status, events.*
   FROM tasks t LEFT JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
   CROSS JOIN LATERAL (
     SELECT count(*) FILTER (WHERE event_type='managed_delivery_deferred')::int AS deferred_count,
@@ -54,13 +60,19 @@ async function observe(pool, row, inspect) {
 }
 
 function describe(row, processState) {
-  const { deferred_count, lease_valid } = row;
+  const { deferred_count, lease_valid, lease_status } = row;
+  const blocked = row.stopped || row.other_run || row.callback_pending || row.lease_conflict || ['expired', 'released', 'conflict'].includes(lease_status);
+  const execution_authority = { state: blocked ? 'blocked'
+    : processState === 'running' && row.open_run ? 'observed_running' : 'unconfirmed',
+    run_id: row.payload?.current_run_id ?? null, claimer: row.claimed_by, claim_epoch: row.claimed_at };
+
   const retry_exhausted = deferred_count >= MANAGED_DELIVERY_RETRY_LIMIT;
   const result = (state, reason, action) => ({ state, worker_status: processState ?? 'unconfirmed',
-    reason, action, deferred_count, lease_valid, retry_exhausted });
+    reason, action, deferred_count, lease_valid, lease_status, execution_authority, retry_exhausted });
   if (row.stopped) return result('needs_attention', 'STOP_REQUESTED', '已收到停止或取消请求，禁止接续');
   if (row.other_run) return result('needs_attention', 'OTHER_RUN', '核实原单其他运行是否已退出');
-  if (row.lease_conflict) return result('needs_attention', 'LEASE_CONFLICT', '核实原认领与冲突租约');
+  if (row.lease_conflict || lease_status === 'conflict') return result('needs_attention', 'LEASE_CONFLICT', '核实原认领与冲突租约');
+  if (['expired', 'released'].includes(lease_status)) return result('needs_attention', 'LEASE_EXPIRED', '原租约失效，禁止继续');
   if (row.callback_pending) return result('needs_attention', 'CALLBACK_PENDING', '先核对在途回调处理结果');
   if (processState === 'running') return result('working', 'WORKER_RUNNING', '等待原进程退出');
   if (processState !== 'exited') return result('unconfirmed', 'WORKER_UNCONFIRMED', '核实原运行与进程回执');

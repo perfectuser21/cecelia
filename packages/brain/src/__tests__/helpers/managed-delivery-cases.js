@@ -1,4 +1,5 @@
 import express from 'express';
+import { spawnSync } from 'node:child_process';
 import request from 'supertest';
 import { expect, it, vi } from 'vitest';
 import { registerTaskReadRoutes } from '../../routes/task-read-routes.js';
@@ -51,6 +52,38 @@ export function managedDeliveryCases(database, delivery) {
     expect(inspect).not.toHaveBeenCalled();
     expect(readPr).not.toHaveBeenCalled();
     expect(await task()).toEqual(before);
+  });
+
+  it.each(['absent', 'active', 'expired', 'released', 'conflict', 'stopped', 'payload_stop', 'callback'])('运行权读回区分无租约和失权：%s', async situation => {
+    const { id, fields } = await fixture({ count: 0, lease: false });
+    const db = database();
+    await db.query("UPDATE task_runs SET result='{}' WHERE task_id=$1", [id]);
+    if (situation === 'active') await db.query(`INSERT INTO task_leases(task_id,claimer,claimed_at,lease_until)
+      SELECT id,claimed_by,claimed_at,NOW()+interval '1 hour' FROM tasks WHERE id=$1`, [id]);
+    if (situation === 'expired') await db.query(`INSERT INTO task_leases(task_id,claimer,claimed_at,lease_until)
+      SELECT id,claimed_by,claimed_at,NOW()-interval '1 minute' FROM tasks WHERE id=$1`, [id]);
+    if (situation === 'released') await db.query(`INSERT INTO task_leases(task_id,claimer,claimed_at,lease_until,released_at)
+      SELECT id,claimed_by,claimed_at,NOW()+interval '1 hour',NOW() FROM tasks WHERE id=$1`, [id]);
+    if (situation === 'conflict') await db.query(`INSERT INTO task_leases(task_id,claimer,claimed_at,lease_until)
+      SELECT id,'other',claimed_at,NOW()+interval '1 hour' FROM tasks WHERE id=$1`, [id]);
+    if (situation === 'callback') await db.query('INSERT INTO callback_queue(task_id) VALUES($1)', [id]);
+    if (situation === 'stopped') await db.query("INSERT INTO task_events(task_id,event_type) VALUES($1,'stop_requested')", [id]);
+    if (situation === 'payload_stop') await db.query("UPDATE tasks SET payload=payload||'{\"stop_requested\":true}'::jsonb WHERE id=$1", [id]);
+    const worker = await import('../../execution-directory/coding-worker.js');
+    const inspect = vi.spyOn(worker, 'inspectManagedCodingRun').mockResolvedValue({
+      ...fields, schema_version: 'fleet-coding-inspect/v1', status: 'running' });
+    try {
+      const app = express(); registerTaskReadRoutes(app, db);
+      const { body } = await request(app).get('/' + id).expect(200);
+      expect(body.managed_delivery.lease_status).toBe(['stopped', 'payload_stop', 'callback'].includes(situation) ? 'absent' : situation);
+      expect(body.managed_delivery.execution_authority.state).toBe(['absent', 'active'].includes(situation) ? 'observed_running' : 'blocked');
+      if (situation === 'absent') expect(body.managed_delivery.lease_valid).toBe(false);
+      const runner = spawnSync('bash', ['-c', `source scripts/codex-bridge/coding-skill.sh
+        TASK_ID=$1; BRANCH=$2; BOUND_RUN=$3; BOUND_OWNER=$4; BOUND_CLAIM='{}'
+        TASK_SNAPSHOT=$(cat); require_runner_binding`, 'test', id, body.payload.branch,
+        body.payload.current_run_id, body.claimed_by], { input: JSON.stringify(body), encoding: 'utf8' });
+      expect(runner.status).toBe(['absent', 'active'].includes(situation) ? 0 : 1);
+    } finally { inspect.mockRestore(); }
   });
 
   it('只有同一运行的签名核验通过才显示工作中', async () => {

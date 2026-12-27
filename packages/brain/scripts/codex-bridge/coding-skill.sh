@@ -74,6 +74,8 @@ require_runner_binding() {
         if (!task || typeof task !== "object" || Array.isArray(task) || (task.id != null && task.id !== id)
             || (task.id == null && !task.title && !task.description)
             || ["blocked","paused","cancelled","canceled","failed"].includes(task.status)
+            || task.managed_delivery?.execution_authority?.state === "blocked"
+            || ["expired", "released", "conflict"].includes(task.managed_delivery?.lease_status)
             || (task.lease_until != null && !(Date.parse(task.lease_until) > Date.now()))) process.exit(1);
         if ((run || owner) && (task.id !== id || (task.payload?.current_run_id ?? "") !== run
             || (task.claimed_by ?? "") !== owner || (task.payload?.branch ?? branch) !== branch
