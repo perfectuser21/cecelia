@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
 import { claimDispatchCandidate } from '../../lib/project-dispatch.js';
 import { expect, it, vi } from 'vitest';
@@ -203,4 +204,39 @@ export async function verifyF1Dispatch(fixture, repository, enableManagedCodingD
   expect(await claim(second)).toBe(1);
   const claimed = await pool.query("SELECT id FROM tasks WHERE project_id=$1 AND claimed_by='fixture-worker'", [project_id]);
   expect(claimed.rows.map(row => row.id).sort()).toEqual(ids.sort());
+}
+
+export async function verifyAutomaticF1Dispatch(fixture, repository, enableManagedCodingDispatch) {
+  const { pool, env } = fixture;
+  await pool.query("INSERT INTO areas(id,name) VALUES($1,'隔离部门')", [area_id]);
+  await pool.query("INSERT INTO projects(id,name,area_id) VALUES($1,'隔离项目',$2)", [project_id, area_id]);
+  await projectF1(fixture, repository.head, repository.path);
+  await enableManagedCodingDispatch(pool);
+  env.DIRECTOR_INTAKE_WRITE = '1';
+  env.DIRECTOR_PROJECT_ROUTES = JSON.stringify([{ ...grant, workflows: [] }]);
+  vi.stubEnv('DIRECTOR_INTAKE_WRITE', env.DIRECTOR_INTAKE_WRITE);
+  vi.stubEnv('DIRECTOR_PROJECT_ROUTES', env.DIRECTOR_PROJECT_ROUTES);
+  const goals = [
+    ['优化 CI/CD 重复执行问题', '仅改 Cecelia 的 CI/CD 工作流、专用脚本及对应测试，不改工作树治理。结合近期运行记录核对同一提交和等价输入的重复执行，保留必需检查及合法重试。'],
+    ['治理历史工作树存量', '仅改 Cecelia 的 Git worktree 治理工具及专属测试，不改 CI/CD。盘点历史存量，提供默认 dry-run、按项复核和幂等回收，保护活跃任务与未合并工作树。'],
+  ];
+  const tasks = [];
+  for (const [title, goal] of goals) {
+    const request = { kind: 'coding', request_id: randomUUID(), area_id, project_id, title, goal, depends_on: [] };
+    const result = (await fixture.request('/workflow-foundation/director/requests', request)).body;
+    expect(result).toMatchObject({ outcome: 'queued' });
+    const { rows: [task] } = await pool.query('SELECT * FROM tasks WHERE id=$1', [result.task_id]);
+    expect(task.payload.director_coding_scope.status).toBe('frozen');
+    tasks.push(task);
+  }
+  const [first, second] = tasks.map(task => task.payload.director_coding_scope.exact_paths);
+  expect(first.length).toBeGreaterThan(0);
+  expect(second.length).toBeGreaterThan(0);
+  expect(first.filter(path => second.includes(path))).toEqual([]);
+  const candidate = await selectNextDispatchableTask(null, []);
+  expect(tasks.map(task => task.id)).toContain(candidate.id);
+  expect((await claimDispatchCandidate(pool, candidate, 'fixture-worker')).rowCount).toBe(1);
+  const next = await selectNextDispatchableTask(null, []);
+  expect(next.id).not.toBe(candidate.id);
+  expect(tasks.map(task => task.id)).toContain(next.id);
 }
