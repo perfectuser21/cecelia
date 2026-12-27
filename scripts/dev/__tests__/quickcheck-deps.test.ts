@@ -87,12 +87,23 @@ exec "${execFileSync('which', ['npm'], {encoding: 'utf8'}).trim()}" "$@"
       if (result.status === 'rejected') throw result.reason;
       expect(result.value.stdout).toContain('DOM=7.0.0');
     }
+    for (const peer of peers) {
+      const admin = git(peer, 'rev-parse', '--absolute-git-dir').toString().trim();
+      execFileSync('python3', ['-B', '-c',
+        'import sys, pathlib, accepted_cleanup as cleanup; cleanup.check_admin(*map(pathlib.Path, sys.argv[1:]))',
+        peer, admin], { cwd: resolve(__dirname, '../worktree'), env });
+    }
+    const clean = join(root, 'installed');
+    git(main, 'worktree', 'add', '-qd', clean);
+    execFileSync('npm', ['ci', '--ignore-scripts'], { cwd: clean, env });
+    const before = readFileSync(installs, 'utf8');
+    expect((await check(clean)).stdout).toContain('DOM=7.0.0');
+    expect(readFileSync(installs, 'utf8')).toBe(before);
     const [one, two] = peers;
     lock(one, '7.1.0');
     commit(one);
     expect((await check(one)).stdout).toContain('DOM=7.1.0');
     expect((await check(two)).stdout).toContain('DOM=7.0.0');
-    expect(readFileSync(installs, 'utf8')).toBe('ci\nci\nci\n');
     lock(one, '7.2.0');
     commit(one);
     await expect(check(one)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('7.2.0') });
