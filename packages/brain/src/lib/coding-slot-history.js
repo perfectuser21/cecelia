@@ -77,7 +77,18 @@ const projectProof = `${projectCandidateSql} AND ${projectIdleSql}`;
 const projectFailedWithoutCandidate = `tasks.status='blocked'
   AND to_jsonb(tasks)->>'blocked_reason'='managed_coding_worker_exited'
   AND candidate IS NULL AND to_jsonb(tasks)->>'pr_url' IS NULL
-  AND tasks.result#>>'{coding_pathway_selection,actor}'=tasks.claimed_by
+  AND (tasks.result#>>'{coding_pathway_selection,actor}'=tasks.claimed_by OR (
+    (tasks.result IS NULL OR tasks.result='{}'::jsonb)
+    AND to_jsonb(tasks)->>'pr_status' IS NULL AND to_jsonb(tasks)->>'pr_merged_at' IS NULL
+    AND tasks.payload->>'pr_url' IS NULL
+    AND NOT (tasks.payload ?| ARRAY['stop_requested','cancel_requested','owner_hold'])
+    AND NOT EXISTS (SELECT FROM task_events e WHERE e.task_id=tasks.id AND e.event_type IN
+      ('stop_requested','cancel_requested','owner_hold','owner_stop','user_stopped'))
+    AND NOT EXISTS (SELECT FROM projection_commands c WHERE c.entity_id=tasks.id AND c.entity_type='tasks'
+      AND c.command_type='cancel_requested')
+    AND NOT EXISTS (SELECT FROM task_leases l WHERE l.task_id=tasks.id)
+    AND NOT EXISTS (SELECT FROM task_runs other WHERE other.task_id=tasks.id AND other.id<>r.id)
+  ))
   AND r.status='failed' AND r.error_message='managed_coding_worker_exited'
   AND r.ended_at BETWEEN r.started_at AND statement_timestamp()
   AND r.result->'exit_code'=receipt->'exit_code'
