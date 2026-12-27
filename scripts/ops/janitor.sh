@@ -670,6 +670,25 @@ fi
 # ─────────────────────────────────────────────
 # daily 模式：磁盘清理
 # ─────────────────────────────────────────────
+JANITOR_RELEASE_ROOT="$CECELIA_REPO"
+if [[ "${JANITOR_ISOLATED_RELEASE:-0}" == 1 ]]; then
+  CECELIA_REPO="$HOME/perfect21/cecelia-deploy-main"
+  for git_var in "${!GIT_@}"; do unset "$git_var" || exit 1; done
+  if [[ "$MODE" != daily || "$HOME" != /* || "$HOME" == / ||
+        ! -d "$CECELIA_REPO/.git" || -L "$CECELIA_REPO/.git" ||
+        "$(cd "$CECELIA_REPO" && pwd -P)" != "$CECELIA_REPO" ||
+        "$(git -C "$CECELIA_REPO" rev-parse --show-toplevel)" != "$CECELIA_REPO" ||
+        ! -f "$JANITOR_RELEASE_ROOT/scripts/ops/cecelia-worktrees.sh" ||
+        ! -f "$JANITOR_RELEASE_ROOT/scripts/dev/worktree/accepted_cleanup.py" ]]; then
+    echo "独立发行目录或既有运维目标不符" >&2
+    exit 1
+  fi
+  origin=$(git -C "$CECELIA_REPO" remote get-url origin) || exit 1
+  case "${origin%.git}" in
+    https://github.com/perfectuser21/cecelia|git@github.com:perfectuser21/cecelia|ssh://git@github.com/perfectuser21/cecelia) ;;
+    *) echo "既有运维目标仓库不符" >&2; exit 1 ;;
+  esac
+fi
 LOG_FILE="/tmp/janitor-$(date +%Y%m%d).log"
 # BEFORE 用于计算释放空间（非 macOS 时可能 df 无 /System/Volumes/Data，容错）
 BEFORE=$(df "$DISK_VOL" 2>/dev/null | tail -1 | awk '{print $3}' || echo "0")
@@ -788,7 +807,7 @@ log "[8/$TOTAL_STEPS] Git 孤儿分支..."
 branch_detected=0
 branch_cleaned=0
 if [ -d "$CECELIA_REPO/.git" ]; then
-  cd "$CECELIA_REPO" || true
+  cd "$CECELIA_REPO" || exit 1
   # 获取已注册的 worktree 引用（任何分支在 worktree 中就不删）
   wt_refs=$(git worktree list --porcelain 2>/dev/null | grep '^branch ' | awk '{print $2}' | sed 's|refs/heads/||')
 
@@ -847,7 +866,7 @@ wt_cleaned=0
 if [[ -d "$HOME/worktrees/cecelia" ]]; then
   wt_args=()
   if $DRY_RUN; then wt_args+=(--dry-run); fi
-  bash "$CECELIA_REPO/scripts/ops/cecelia-worktrees.sh" "${wt_args[@]}" ||
+  bash "$JANITOR_RELEASE_ROOT/scripts/ops/cecelia-worktrees.sh" "${wt_args[@]}" ||
     step_fail "9" "Cecelia 工作树回收无法确认，保留现场"
 fi
 
