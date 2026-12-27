@@ -75,6 +75,7 @@ async function delivery(t, change, prepare, pulse = false, guardian = false) {
   const session = randomUUID();
   const env = {
     ...f.env,
+    CECELIA_REFERENCE_ROOTS: bin,
     CLAUDE_SESSION_ID: '',
     CODEX_THREAD_ID: session,
     CECELIA_REPO: 'cecelia',
@@ -299,7 +300,14 @@ for (const mode of ['released', 'active']) {
 
 const protectedCases = {
   ...Object.fromEntries(
-    ['.codex-team1/artifacts', '.codex-team6/artifacts', '.openmausbot/task-workspaces', '.local/share'].map((root) => [
+    [
+      '.codex-team1/artifacts',
+      '.codex-team6/artifacts',
+      '.codex-team6/worktrees',
+      '.openclaw/workspace-sync',
+      '.openmausbot/task-workspaces',
+      '.local/share',
+    ].map((root) => [
       root,
       ({ home, cwd }) => {
         mkdirSync(join(home, root), { recursive: true });
