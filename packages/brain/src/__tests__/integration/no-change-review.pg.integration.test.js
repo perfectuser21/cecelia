@@ -146,3 +146,20 @@ it.each([1,2])('第 %s 次外部核验期间真实取消先行应用，后续结
  expect((await pool.query('SELECT status FROM projection_commands WHERE entity_id=$1',[input.task_id])).rows).toEqual([{status:'applied'}]);
  expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[input.task_id])).rows[0].status).toBe('cancelled');
 });
+it.each(['medium','high','xhigh'])('冻结模型与 %s 强度的原请求仍可按相同授权完成',async effort=>{
+ const {input,main,identity}=await fixture();
+ const {digest}=await import('../../orchestrator/commander-decision.js');
+ const task=(await pool.query('SELECT * FROM tasks WHERE id=$1',[input.task_id])).rows[0];
+ const p=task.payload,options={model:'gpt-6.1-terra',reasoning_effort:effort,coding_task_type:'bug_fix'};
+ const original={kind:'coding',area_id:task.area_id,project_id:task.project_id,request_id:p.director_request_id,
+  title:task.title,goal:task.description,depends_on:p.depends_on,...options};
+ const requestHash=digest(original);
+ await pool.query(`UPDATE tasks SET payload=payload||$2::jsonb WHERE id=$1`,[input.task_id,
+  {...options,director_request_options:options,director_request_hash:requestHash}]);
+ await pool.query(`UPDATE work_routing_receipts SET evidence=jsonb_set(evidence,'{director_machine,request_hash}',to_jsonb($2::text))
+  || jsonb_build_object('director_model_selection',$3::jsonb) WHERE task_id=$1`,[input.task_id,requestHash,options]);
+ const report=JSON.parse(input.report);report.request_hash=requestHash;input.report=JSON.stringify(report);
+ expect((await completeNoChange({pool,input},{readMain:async()=>main,terminalHook:async()=>{},
+  readOwners:async()=>({ok:true,ids:new Set(),runs:new Set()}),
+  inspect:async()=>({...identity,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:1,signal:null})})).status).toBe('completed');
+});

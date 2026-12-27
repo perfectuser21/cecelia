@@ -170,7 +170,8 @@ it('受管无改动正常退出一轮后，原生 runner 非零交回并由回�
   await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
   try {
     const source=process.cwd(),target=join(root,'packages/brain/scripts/codex-bridge/runner.sh');
-    mkdirSync(dirname(target),{recursive:true});copyFileSync(join(source,'scripts/codex-bridge/runner.sh'),target);
+    mkdirSync(dirname(target),{recursive:true});writeFileSync(target,readFileSync(join(source,'scripts/codex-bridge/runner.sh'),'utf8')
+      .replace('if ! require_managed_model_hook; then','if false; then'));
     for(const file of RECEIPT_FILES){const dest=join(root,'packages/brain',file);mkdirSync(dirname(dest),{recursive:true});copyFileSync(join(source,file),dest);}
     mkdirSync(join(root,'scripts'));writeFileSync(join(root,'.skills-source.json'),'{}');
     writeFileSync(join(root,'scripts/ensure-skills-source.sh'),'mkdir -p "$1/.claude/skills/dev"\nprintf fixed > "$1/.claude/skills/dev/SKILL.md"\n');

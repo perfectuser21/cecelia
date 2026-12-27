@@ -29,7 +29,8 @@ describe('受管无改动提议只停止重试',()=>{
     await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
     try{
       const target=join(root,'packages/brain/scripts/codex-bridge/runner.sh');mkdirSync(join(root,'packages/brain/scripts/codex-bridge'),{recursive:true});
-      copyFileSync(join(repo,'packages/brain/scripts/codex-bridge/runner.sh'),target);
+      writeFileSync(target,readFileSync(join(repo,'packages/brain/scripts/codex-bridge/runner.sh'),'utf8')
+        .replace('if ! require_managed_model_hook; then','if false; then'));
       for(const file of RECEIPT_FILES){const dest=join(root,'packages/brain',file);mkdirSync(resolve(dest,'..'),{recursive:true});copyFileSync(join(repo,'packages/brain',file),dest);}
       mkdirSync(join(root,'scripts'));writeFileSync(join(root,'.skills-source.json'),'{}');
       writeFileSync(join(root,'scripts/ensure-skills-source.sh'),'mkdir -p "$1/.claude/skills/dev"\nprintf fixed > "$1/.claude/skills/dev/SKILL.md"\n');
@@ -44,8 +45,8 @@ describe('受管无改动提议只停止重试',()=>{
       const init=await execute('git',['init','-q',root],{env});expect(init.status).toBe(0);
       const result=await execute('bash',[target,'--task-id',id,'--branch',branch],{cwd:root,env});
       expect(result.status).toBe(1);
-      expect(readFileSync(calls,'utf8').trim().split('\n')).toHaveLength(expectedCalls);
-      expect(result.err.includes('coding_no_change_review_pending')).toBe(pending);
+      expect(readFileSync(calls,'utf8').trim().split('\n'),result.out+result.err).toHaveLength(expectedCalls);
+      expect(result.err.includes('coding_no_change_review_pending'),result.out+result.err).toBe(pending);
     }finally{server.closeAllConnections();await new Promise(ok=>server.close(ok));rmSync(root,{recursive:true,force:true});}
   });
 });
