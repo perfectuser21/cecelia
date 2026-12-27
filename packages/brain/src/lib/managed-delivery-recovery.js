@@ -1,9 +1,26 @@
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { binding, identityFields } from './managed-coding-exit-identity.js';
 
 export const MANAGED_DELIVERY_RETRY_LIMIT = 10;
 export const ACTIVE_CLAIM_SQL = `l.task_id=t.id AND l.claimer=t.claimed_by AND l.claimed_at=t.claimed_at
   AND l.source='claim' AND l.released_at IS NULL AND l.lease_until>clock_timestamp()`;
+
+export const MANAGED_CONFLICT_SQL = `EXISTS(SELECT 1 FROM task_runs other WHERE other.task_id=t.id AND other.run_id IS DISTINCT FROM r.run_id
+        AND (other.ended_at IS NULL OR other.status NOT IN ('success','failed','timeout','cancelled'))) AS other_run,
+      EXISTS(SELECT 1 FROM callback_queue WHERE task_id=t.id AND processed_at IS NULL) AS callback_pending,
+      EXISTS(SELECT 1 FROM projection_commands WHERE entity_id=t.id AND entity_type='tasks'
+        AND command_type='cancel_requested')
+      OR EXISTS(SELECT 1 FROM task_events WHERE task_id=t.id AND event_type IN
+        ('stop_requested','cancel_requested','owner_hold','owner_stop','user_stopped')) AS stopped,
+      EXISTS(SELECT 1 FROM task_leases l WHERE l.task_id=t.id AND l.released_at IS NULL
+        AND (l.claimer IS DISTINCT FROM t.claimed_by OR l.claimed_at IS DISTINCT FROM t.claimed_at)) AS lease_conflict`;
+
+export const OPEN_RECOVERY_SQL = `e.event_type='managed_delivery_recovery_attempt'
+  AND NOT EXISTS (SELECT 1 FROM task_events outcome
+    WHERE outcome.task_id=e.task_id AND outcome.created_at>=e.created_at
+      AND outcome.event_type IN ('managed_delivery_deferred','managed_delivery_rejected','verified_merge_reconciled')
+      AND outcome.payload->>'attempt_id'=e.payload->>'attempt_id')`;
 
 function deny(reason) {
   const code = 'VERIFIED_MERGE_MANAGED_' + reason;
@@ -23,13 +40,12 @@ async function checkBudget(db, taskId, attempt) {
         AND payload->>'code' IS DISTINCT FROM 'VERIFIED_MERGE_MANAGED_EXIT_PENDING') AS tried,
       bool_or(event_type='managed_delivery_deferred' AND created_at>clock_timestamp()-interval '2 minutes'
         AND payload->>'code' IS DISTINCT FROM 'VERIFIED_MERGE_MANAGED_EXIT_PENDING') AS recent,
-      jsonb_agg(payload) FILTER (WHERE event_type='managed_delivery_recovery_attempt') AS attempts
-    FROM task_events WHERE task_id=$1 AND event_type IN
+      jsonb_agg(payload) FILTER (WHERE ${OPEN_RECOVERY_SQL}) AS attempts
+    FROM task_events e WHERE task_id=$1 AND event_type IN
       ('managed_delivery_deferred','managed_delivery_rejected','managed_delivery_recovery_attempt')`, [taskId]);
   if (row.rejected) deny('REJECTED');
   if (row.deferred >= MANAGED_DELIVERY_RETRY_LIMIT) deny('RETRY_LIMIT');
-  const active = (row.attempts ?? []).filter(item => item?.deferred_count === row.deferred);
-  if (row.recent || !isDeepStrictEqual(active, attempt ? [attempt] : [])) deny('RETRY_PENDING');
+  if (row.recent || !isDeepStrictEqual(row.attempts ?? [], attempt ? [attempt] : [])) deny('RETRY_PENDING');
   return row;
 }
 
@@ -51,8 +67,8 @@ export async function reserveManagedDelivery(pool, task, launch, receipt, freshE
         AND r.context->'coding_launch'=$6 AND r.result->'managed_coding_exit'=$7 FOR UPDATE OF t,r`,
     [task.id, task.claimed_by, task.claimed_at, task.payload, task.result, launch, receipt]);
     if (locked.rowCount !== 1) deny('IDENTITY_MISMATCH');
-    const { deferred, tried, attempts } = await checkBudget(db, task.id);
-    const retry = !freshExit || Boolean(tried || attempts);
+    const { deferred, tried } = await checkBudget(db, task.id);
+    const retry = !freshExit || Boolean(tried);
     const identity = binding({ ...task, coding_launch: launch }, { allowCandidate: true });
     const candidate = task.result.ship_candidate;
     if (freshExit && !isDeepStrictEqual(freshExit, { launch, receipt, candidate })) deny('IDENTITY_MISMATCH');
@@ -62,7 +78,7 @@ export async function reserveManagedDelivery(pool, task, launch, receipt, freshE
         || task.result.coding_pathway_selection?.actor !== task.claimed_by) deny('IDENTITY_MISMATCH');
       await checkLease(db, task.id);
     }
-    const attempt = { ...recoveryIdentity(task), deferred_count: deferred, retry };
+    const attempt = { attempt_id: randomUUID(), ...recoveryIdentity(task), deferred_count: deferred, retry };
     await db.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
       VALUES($1,'managed_delivery_recovery_attempt',$2,clock_timestamp())`, [task.id, attempt]);
     return { launch, receipt, attempt, identity };

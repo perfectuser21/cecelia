@@ -1,23 +1,29 @@
 import { binding, identityFields } from './managed-coding-exit-identity.js';
-import { ACTIVE_CLAIM_SQL, MANAGED_DELIVERY_RETRY_LIMIT } from './managed-delivery-recovery.js';
+import { ACTIVE_CLAIM_SQL, MANAGED_CONFLICT_SQL, MANAGED_DELIVERY_RETRY_LIMIT,
+  OPEN_RECOVERY_SQL } from './managed-delivery-recovery.js';
 
 const evidence = `
   SELECT t.id,t.status,t.task_type,t.executor_kind,t.claimed_by,t.claimed_at::text,
     jsonb_build_object('current_run_id',t.payload->'current_run_id','branch',t.payload->'branch',
       'base_repo',t.payload->'base_repo') AS payload, r.context->'coding_launch' AS coding_launch,
-    t.result->'ship_candidate' @> jsonb_build_object('task_id',t.id,'current_run_id',r.run_id,
+    t.payload @> '{"director_request":true}'
+      AND t.result#>>'{coding_pathway_selection,actor}'=t.claimed_by
+      AND (t.pr_url IS NULL OR t.pr_url=t.result#>>'{ship_candidate,pr_url}')
+      AND (t.result#>>'{ship_candidate,branch}' IS NULL OR t.result#>>'{ship_candidate,branch}'=t.payload->>'branch')
+      AND t.result->'ship_candidate' @> jsonb_build_object('task_id',t.id,'current_run_id',r.run_id,
       'actor',t.claimed_by,'repo',r.context#>>'{coding_launch,repo}') AS candidate_matches,
     r.status='running' AND r.ended_at IS NULL AS open_run,
     r.result->'managed_coding_exit' AS receipt,
-    EXISTS(SELECT 1 FROM task_leases l WHERE ${ACTIVE_CLAIM_SQL}) AS lease_valid, events.*
+    ${MANAGED_CONFLICT_SQL},
+    (SELECT count(*)=1 FROM task_leases l WHERE ${ACTIVE_CLAIM_SQL}) AS lease_valid, events.*
   FROM tasks t LEFT JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
   CROSS JOIN LATERAL (
     SELECT count(*) FILTER (WHERE event_type='managed_delivery_deferred')::int AS deferred_count,
       bool_or(event_type='managed_delivery_rejected') AS rejected,
       (array_agg(payload->>'code' ORDER BY event_type='managed_delivery_rejected' DESC, created_at DESC)
         FILTER (WHERE event_type IN ('managed_delivery_deferred','managed_delivery_rejected')))[1] AS reason,
-      array_agg(payload->>'deferred_count') FILTER (WHERE event_type='managed_delivery_recovery_attempt') AS attempts
-    FROM task_events WHERE task_id=t.id AND event_type IN
+      bool_or(${OPEN_RECOVERY_SQL}) AS pending_attempt
+    FROM task_events e WHERE task_id=t.id AND event_type IN
       ('managed_delivery_deferred','managed_delivery_rejected','managed_delivery_recovery_attempt')
   ) events
   WHERE t.id=ANY($1::uuid[]) AND t.status='in_progress' AND t.task_type='codex_dev'
@@ -32,6 +38,8 @@ async function observe(pool, row, inspect) {
     const legacy = !Object.hasOwn(saved, 'schema_version') && !Object.hasOwn(saved, 'status');
     if ((legacy || (saved.schema_version === 'fleet-coding-inspect/v1' && saved.status === 'exited'))
       && matches(saved) && saved.claimed_by === row.claimed_by && saved.claimed_at === row.claimed_at
+      && typeof saved.observed_at === 'string' && Date.parse(saved.observed_at) <= Date.now()
+      && (saved.signal === null || (typeof saved.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(saved.signal)))
       && saved.retry_safe === false && Number.isInteger(saved.exit_code) && saved.exit_code !== 0) return 'exited';
     return null;
   }
@@ -50,8 +58,15 @@ function describe(row, processState) {
   const retry_exhausted = deferred_count >= MANAGED_DELIVERY_RETRY_LIMIT;
   const result = (state, reason, action) => ({ state, worker_status: processState ?? 'unconfirmed',
     reason, action, deferred_count, lease_valid, retry_exhausted });
+  if (row.stopped) return result('needs_attention', 'STOP_REQUESTED', '已收到停止或取消请求，禁止接续');
+  if (row.other_run) return result('needs_attention', 'OTHER_RUN', '核实原单其他运行是否已退出');
+  if (row.lease_conflict) return result('needs_attention', 'LEASE_CONFLICT', '核实原认领与冲突租约');
+  if (row.callback_pending) return result('needs_attention', 'CALLBACK_PENDING', '先核对在途回调处理结果');
   if (processState === 'running') return result('working', 'WORKER_RUNNING', '等待原进程退出');
   if (processState !== 'exited') return result('unconfirmed', 'WORKER_UNCONFIRMED', '核实原运行与进程回执');
+  if (!row.open_run || !row.receipt) {
+    return result('needs_attention', 'RUN_UNCONFIRMED', '核对原运行状态和已记录的退出回执');
+  }
   if (!row.candidate_matches) {
     return result('needs_attention', 'CANDIDATE_UNCONFIRMED', '核对原认领、运行和交付候选');
   }
@@ -59,7 +74,7 @@ function describe(row, processState) {
     '由原负责人核对候选、合并状态及必需检查');
   if (retry_exhausted) return result('needs_attention', row.reason ?? 'RETRY_LIMIT',
     '验收次数已用尽，核实原单交付证据及授权');
-  if (row.attempts?.includes(String(deferred_count))) {
+  if (row.pending_attempt) {
     return result('needs_attention', 'RECOVERY_UNCONFIRMED', '查证在途验收结果，禁止重复接续');
   }
   if (!lease_valid) {

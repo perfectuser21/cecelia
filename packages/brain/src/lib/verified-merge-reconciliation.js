@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { recheckLegacyExit, legacyExitStillMatches } from './legacy-managed-delivery.js';
-import { reserveManagedDelivery, checkManagedReservation, confirmManagedExit, recoveryIdentity } from './managed-delivery-recovery.js';
+import { MANAGED_CONFLICT_SQL, reserveManagedDelivery, checkManagedReservation, confirmManagedExit, recoveryIdentity } from './managed-delivery-recovery.js';
 import { createRequire } from 'node:module';
 import { lockBlockedMerge } from './blocked-merge-authority.js';
 import { blockedHandoff, prepareBlockedMerge, verifyBlockedSnapshot, verifyHost, verifyBlockedReplay } from './blocked-merge-evidence.js';
@@ -55,15 +55,7 @@ async function verifyManagedDelivery(pool, task, { lock = false, inspect, legacy
       r.result->'managed_coding_exit' AS receipt, t.pr_url,
       EXISTS(SELECT 1 FROM task_events WHERE task_id=t.id AND event_type IN
         ('managed_delivery_deferred','managed_delivery_rejected','managed_delivery_recovery_attempt')) AS prior_delivery,
-      EXISTS(SELECT 1 FROM task_runs other WHERE other.task_id=t.id AND other.run_id IS DISTINCT FROM r.run_id
-        AND (other.ended_at IS NULL OR other.status NOT IN ('success','failed','timeout','cancelled'))) AS other_run,
-      EXISTS(SELECT 1 FROM callback_queue WHERE task_id=t.id AND processed_at IS NULL) AS callback_pending,
-      EXISTS(SELECT 1 FROM projection_commands WHERE entity_id=t.id AND entity_type='tasks'
-        AND command_type='cancel_requested')
-      OR EXISTS(SELECT 1 FROM task_events WHERE task_id=t.id AND event_type IN
-        ('stop_requested','cancel_requested','owner_hold','owner_stop','user_stopped')) AS stopped,
-      EXISTS(SELECT 1 FROM task_leases l WHERE l.task_id=t.id AND l.released_at IS NULL
-        AND (l.claimer IS DISTINCT FROM t.claimed_by OR l.claimed_at IS DISTINCT FROM t.claimed_at)) AS lease_conflict
+      ${MANAGED_CONFLICT_SQL}
     FROM tasks t JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
     WHERE t.id=$1 AND t.status='in_progress' AND t.task_type='codex_dev'
       AND t.executor_kind='external-worker' AND t.claimed_by=$2 AND t.claimed_at=$3::timestamptz
@@ -226,6 +218,7 @@ async function reconcileVerifiedMergeInner({
     source_status: original.status,
     ...(snapshot && !snapshot.attempt && { legacy_exit_reverified: true }),
     ...(explicit && { managed_recovery: managedRecovery }),
+    ...(audit.attempt && { attempt_id: audit.attempt.attempt_id }),
     source_error: direct ? 'expired_requeued' : historical ? 'PR_MERGE_UNVERIFIED'
       : managedDelivery ? 'managed_coding_exit' : 'orphan_detected',
     repo: expected.repo,
@@ -335,9 +328,9 @@ export async function reconcileVerifiedMerge(options = {}) {
     return await reconcileVerifiedMergeInner({ ...options, audit });
   } catch (error) {
     if ((audit.enabled || audit.attempt) && !error.managedAudited && options.pool?.query && UUID.test(options.taskId ?? '')) {
-      const params = [options.taskId, managedDeliveryEventType(error),
-        JSON.stringify({ code: error.code ?? 'VERIFIED_MERGE_MANAGED_UNAVAILABLE' })];
       const { attempt } = audit;
+      const params = [options.taskId, managedDeliveryEventType(error),
+        JSON.stringify({ code: error.code ?? 'VERIFIED_MERGE_MANAGED_UNAVAILABLE', attempt_id: attempt?.attempt_id })];
       if (attempt) params.push(attempt.claimer, attempt.claim_epoch, attempt.run_id, attempt.head_sha);
       await options.pool.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
         SELECT $1::uuid,$2,$3::jsonb,NOW() ${attempt ? `FROM tasks WHERE id=$1 AND status='in_progress'
