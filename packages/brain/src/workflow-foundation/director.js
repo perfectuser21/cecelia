@@ -161,6 +161,36 @@ export async function directorTask(pool, query, requestId) {
   return { task_id: task?.id ?? null };
 }
 
+const machineDecision = '0eaa0f22-0366-44ce-a988-bec854665175';
+const sourceDecision = '1e2175fc-4053-41f3-8b94-eb942a8a163d';
+const personalRead = /原(?:始)?(?:工作区|会话|对话)|真人|人工(?:验收|读取|确认)|(?:本人|用户|人类|由我)(?:亲自|本人|手动|确认|读取|验收)|original[_-]?(workspace|session)|human[_-]?(only|read|approval)/i;
+const approvals = {
+  [machineDecision]: '84c66a87700759f1c400ce29487a302241a2c80213e921e6bf7255cadad0448b',
+  [sourceDecision]: '4e4e6fdb849b03937df2f5b468820070e747b669fd4003148362668f2b1511c0',
+};
+
+export async function directorMachineScope(db, request, grant, scope) {
+  const { area_id, project_id, request_id, title, goal } = request;
+  if (project_id !== 'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1' || area_id !== 'bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358'
+    || grant?.coding?.map_node !== 'F1' || scope?.map_node !== 'F1'
+    || (grant.coding.request_map_nodes?.[request_id] ?? 'F1') !== 'F1'
+    || personalRead.test([title, goal].join(' ').normalize('NFKC').replace(/\s+/g, ''))) return null;
+  const { rows } = await db.query(`SELECT id,topic,decision,reason,to_jsonb(d)->>'author' AS author
+    FROM decisions d WHERE id=ANY($1::uuid[]) AND status='active' AND superseded_by IS NULL
+      AND to_jsonb(d)->>'made_by'='user' FOR SHARE`, [Object.keys(approvals)]);
+  if (rows.length !== 2 || rows.some(({ id, ...entry }) => digest(entry) !== approvals[id])
+    || !(Date.parse(grant.expires_at) > Date.now())) return null;
+  return {
+    schema_version: 1, decision_id: machineDecision, source_decision_id: sourceDecision,
+    area_id, project_id, request_id, request_hash: digest(request), depends_on: request.depends_on, map_node: 'F1',
+    expires_at: grant.expires_at, coding_hash: digest(grant.coding), scope_hash: digest(scope),
+  };
+}
+
+export function codingScope(db, request, grant) {
+  return isF1Request(request) ? resolveF1Scope(db, request, grant) : resolveDirectorCodingScope(db, request, grant);
+}
+
 async function codingRequest(db, request, grant, context) {
   const depends_on = [...new Set(request.depends_on)];
   if (depends_on.length) {
@@ -169,12 +199,11 @@ async function codingRequest(db, request, grant, context) {
     [depends_on, request.project_id, request.area_id]);
     if (dependencies.rowCount !== depends_on.length) return unavailable('dependency_denied');
   }
-  const directorScope = isF1Request(request)
-    ? await resolveF1Scope(db, request, grant)
-    : await resolveDirectorCodingScope(db, request, grant);
+  const directorScope = await codingScope(db, request, grant);
   if (!directorScope) return unavailable('not_authorized');
+  const machine = await directorMachineScope(db, request, grant, directorScope);
   const routed = await createRoutedTask(db, directorCodingRoutingRequest(request, grant, context, directorScope), null,
-    { transaction: 'existing', [trustedDirectorCodingScope]: directorScope });
+    { transaction: 'existing', [trustedDirectorCodingScope]: { directorScope, machine } });
   requireFoundation(!routed.deduplicated && routed.task.task_type === 'codex_dev'
     && routed.task.payload.orchestrator === 'codex-bridge', 'director_routing_invalid');
   return routed.task;
