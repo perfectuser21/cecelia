@@ -95,6 +95,7 @@ describe('Brain Endpoint Contracts — Integration (mock DB)', () => {
     pool.connect.mockImplementation(async () => ({
       query: vi.fn(async (sql, params) => {
         if (['BEGIN', 'SAVEPOINT completion_check', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] };
+        if (sql === "SELECT pg_advisory_xact_lock_shared(hashtextextended('headed_task_owner:'||$1::text,0))") return { rows: [{}] };
         if (sql === 'SELECT id FROM tasks WHERE id=$1 FOR UPDATE') return { rows: [{ id: params[0] }] };
         if (sql.endsWith(' AS native_owned')) return { rows: [{ native_owned: false }] };
         if (sql === "SELECT payload->'headed_takeover' AS headed_takeover FROM tasks WHERE id=$1") return { rows: [{}] };
@@ -238,6 +239,8 @@ describe('Brain Endpoint Contracts — Integration (mock DB)', () => {
       expect(res.body.status).toBe('completed');
       const db = await pool.connect.mock.results[0].value;
       expect(db.query.mock.calls.filter(([sql]) => ['BEGIN', 'SAVEPOINT completion_check', 'COMMIT', 'ROLLBACK'].includes(sql)).map(([sql]) => sql)).toEqual(['BEGIN', 'SAVEPOINT completion_check', 'COMMIT']);
+      expect(db.query.mock.calls.findIndex(([sql]) => sql.includes('pg_advisory_xact_lock_shared')))
+        .toBeLessThan(db.query.mock.calls.findIndex(([sql]) => sql === 'SELECT id FROM tasks WHERE id=$1 FOR UPDATE'));
       expect(db.query.mock.calls.some(([sql]) => sql.endsWith(' AS native_owned'))).toBe(true);
       expect(db.release).toHaveBeenCalledOnce();
     });

@@ -17,6 +17,7 @@ import { dispatchCodingLaunch, inspectManagedCodingRun } from '../execution-dire
 import { verifyWorkspaceResumeActivation } from './managed-workspace-resume-history.js';
 import { readFixedGitFile } from '../workflow-authoring/fixed-git-source.js';
 import { validateWorkspaceReport } from './managed-workspace-resume-evidence.js';
+import { reserveManagedWorkspaceRun, recordManagedWorkspaceLaunch } from './task-run.js';
 
 const fail=()=>{throw Object.assign(Error('MANAGED_WORKSPACE_RESUME_UNCONFIRMED'),{code:'MANAGED_WORKSPACE_RESUME_UNCONFIRMED'});};
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -105,7 +106,7 @@ export async function activateManagedWorkspaceResume({pool,input},options={}) {
    [input.task_id,input.claimer,input.claim_epoch,newRun,input.run_id]);if(changed.rowCount!==1)fail();
   if(!await hasWorkspaceResumeAuthority(db,changed.rows[0],manifest.files,authority?{scopedAuthority:authority}:{})
     ||!await project(db,changed.rows[0],true))fail();
-  await db.query("INSERT INTO task_runs(task_id,run_id,status,context,result) VALUES($1,$2,'running',$3,'{}')",[input.task_id,newRun,{workspace_resume_reserved:true}]);
+  await reserveManagedWorkspaceRun({taskId:input.task_id,runId:newRun,claimer:input.claimer,claimEpoch:input.claim_epoch},{transactionClient:db});
   await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_workspace_resume_reserved',$2)",
    [input.task_id,{manifest,route_id:p.routing_receipt_id,selection_sha256:hash(JSON.stringify(initial.task.result.coding_pathway_selection)),
     evidence_sha256:fresh.report.workspace_inspection.evidence_sha256,
@@ -119,12 +120,8 @@ export async function activateManagedWorkspaceResume({pool,input},options={}) {
     ||(receipt?.schema_version==='fleet-coding-inspect/v1'&&['submitted','running','exited'].includes(receipt.status));
   if(!confirmed||receipt.task_id!==input.task_id||receipt.run_id!==newRun||receipt.repo!==p.base_repo||receipt.branch!==p.branch
     ||receipt.machine_id!=='us-mac-m4'||!/^team[1-6]$/.test(receipt.account_id??'')) return {status:'unknown',run_id:newRun};
-  const saved=await db.query(`UPDATE task_runs r SET context=context||jsonb_build_object('coding_launch',$3::jsonb)
-    FROM tasks t WHERE r.task_id=$1 AND r.run_id=$2 AND r.status='running' AND r.ended_at IS NULL
-    AND r.context->'workspace_resume_reserved'='true'::jsonb AND NOT (r.context ? 'coding_launch')
-    AND t.id=r.task_id AND t.status='in_progress' AND t.claimed_by=$4 AND t.claimed_at=$5::timestamptz
-    AND t.payload->>'current_run_id'=$2 RETURNING r.id`,[input.task_id,newRun,receipt,input.claimer,input.claim_epoch]);
-  return {status:saved.rowCount===1?(receipt.schema_version==='fleet-coding-start/v1'?'accepted':'confirmed'):'unknown',run_id:newRun};
+  const saved=await recordManagedWorkspaceLaunch({taskId:input.task_id,runId:newRun,claimer:input.claimer,claimEpoch:input.claim_epoch,receipt},{transactionClient:db});
+  return {status:saved?(receipt.schema_version==='fleet-coding-start/v1'?'accepted':'confirmed'):'unknown',run_id:newRun};
  } catch(error) {await db.query('ROLLBACK').catch(()=>{});if(reserved)return {status:'unknown',run_id:newRun};throw error;}
  finally {for(const id of held.reverse())await db.query("SELECT pg_advisory_unlock(hashtextextended('headed_task_owner:'||$1::text,0))",[id]).catch(()=>{});db.release();}
 }

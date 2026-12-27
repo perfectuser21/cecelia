@@ -423,3 +423,21 @@ it.each(['sum','extra','negative','digest','reason','verification'])('盘点信�
  report.operator_verified_inventory=value;f.input.report=JSON.stringify(report);
  await expect(activateManagedWorkspaceResume({pool,input:f.input},f.options)).rejects.toBeTruthy();expect(f.calls()).toBe(0);
 });
+it('单一写口仅允许原认领预约与一次回执，回滚不留运行',async()=>{
+ const {reserveManagedWorkspaceRun,recordManagedWorkspaceLaunch}=await import('../../lib/task-run.js');
+ const f=await fixture(),run=randomUUID(),client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  await client.query("UPDATE tasks SET status='in_progress',payload=payload||jsonb_build_object('current_run_id',$2::text) WHERE id=$1",[f.input.task_id,run]);
+  const args={taskId:f.input.task_id,runId:run,claimer:f.input.claimer,claimEpoch:f.input.claim_epoch};
+  await expect(reserveManagedWorkspaceRun({...args,claimer:'other'},{transactionClient:client})).rejects.toThrow('workspace_run_reservation_unconfirmed');
+  await reserveManagedWorkspaceRun(args,{transactionClient:client});
+  const receipt={schema_version:'fleet-coding-start/v1',status:'accepted',task_id:f.input.task_id,run_id:run,repo:f.identity.repo,branch:f.identity.branch};
+  expect(await recordManagedWorkspaceLaunch({...args,claimer:'other',receipt},{transactionClient:client})).toBe(false);
+  expect(await recordManagedWorkspaceLaunch({...args,receipt},{transactionClient:client})).toBe(true);
+  expect(await recordManagedWorkspaceLaunch({...args,receipt},{transactionClient:client})).toBe(false);
+  await client.query('ROLLBACK');
+  expect((await pool.query('SELECT 1 FROM task_runs WHERE task_id=$1 AND run_id=$2',[f.input.task_id,run])).rowCount).toBe(0);
+  expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[f.input.task_id])).rows[0].status).toBe('blocked');
+ }finally{await client.query('ROLLBACK');client.release();}
+});

@@ -23,6 +23,33 @@ import {normalizeRunStatus, buildRunContext, buildRunResult, extractStageReceipt
 export {normalizeRunStatus, buildRunContext, buildRunResult, extractStageReceipt, detectBareRuns} from './task-run-fields.js';
 import {commonRunnerExecutionContext,commonRunnerLaunch} from './common-runner-identity.js';
 
+/** 调用方持有原任务与容量事务；预约运行和任务身份在同一事务内写入。 */
+export async function reserveManagedWorkspaceRun({taskId,runId,claimer,claimEpoch},{transactionClient:db}={}) {
+  if(!db?.query||!taskId||!runId||!claimer||!claimEpoch)throw Error('workspace_run_reservation_unconfirmed');
+  const saved=await db.query(`INSERT INTO task_runs(task_id,run_id,status,context,result)
+    SELECT t.id,$2,'running',$5::jsonb,'{}'::jsonb FROM tasks t
+    WHERE t.id=$1 AND t.status='in_progress' AND t.claimed_by=$3 AND t.claimed_at=$4::timestamptz
+      AND t.payload->>'current_run_id'=$2 RETURNING id`,
+  [taskId,runId,claimer,claimEpoch,{workspace_resume_reserved:true}]);
+  if(saved.rowCount!==1)throw Error('workspace_run_reservation_unconfirmed');
+  return saved.rows[0];
+}
+
+/** 保存 Fleet 已验签的原始回执；只允许匹配原认领及尚未落账的运行。 */
+export async function recordManagedWorkspaceLaunch({taskId,runId,claimer,claimEpoch,receipt},{transactionClient:db}={}) {
+  const valid=(receipt?.schema_version==='fleet-coding-start/v1'&&['accepted','already_accepted'].includes(receipt.status))
+    ||(receipt?.schema_version==='fleet-coding-inspect/v1'&&['submitted','running','exited'].includes(receipt.status));
+  if(!db?.query||!taskId||!runId||!claimer||!claimEpoch||!valid||receipt.task_id!==taskId||receipt.run_id!==runId)
+    throw Error('workspace_run_launch_unconfirmed');
+  const saved=await db.query(`UPDATE task_runs r SET context=context||jsonb_build_object('coding_launch',$3::jsonb)
+    FROM tasks t WHERE r.task_id=$1 AND r.run_id=$2 AND r.status='running' AND r.ended_at IS NULL
+    AND r.context->'workspace_resume_reserved'='true'::jsonb AND NOT (r.context ? 'coding_launch')
+    AND t.id=r.task_id AND t.status='in_progress' AND t.claimed_by=$4 AND t.claimed_at=$5::timestamptz
+    AND t.payload->>'current_run_id'=$2 AND t.payload->>'branch'=$3::jsonb->>'branch'
+    AND t.payload->>'base_repo'=$3::jsonb->>'repo' RETURNING r.id`,[taskId,runId,receipt,claimer,claimEpoch]);
+  return saved.rowCount===1;
+}
+
 export async function recordPendingCodingExit(db, record) {
   const saved = await db.query(`
     UPDATE task_runs SET result=COALESCE(result,'{}'::jsonb) || $3::jsonb, updated_at=NOW()
