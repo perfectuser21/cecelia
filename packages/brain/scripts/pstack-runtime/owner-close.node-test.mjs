@@ -452,6 +452,7 @@ test('进程快照期间新增的外链保留目标和原锁', async (t) => {
   const lsof = execFileSync('which', ['lsof'], { encoding: 'utf8' }).trim();
   const { lock, home, state } = await delivery(t, ({ home, bin, cwd }) => {
     mkdirSync(join(home, 'research'));
+    for (let i = 0; i < 520; i++) mkdirSync(join(home, 'research', String(i)));
     writeFileSync(
       join(bin, 'lsof'),
       `#!/bin/sh

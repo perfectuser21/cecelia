@@ -4,6 +4,8 @@ import os
 import socket
 import stat
 import time
+import sys
+from contextlib import contextmanager
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -200,3 +202,51 @@ def check(trees, path, state):
             os.close(fd)
             if os.path.samestat(bound, request.lstat()):
                 request.unlink()
+
+
+def directory_stamps(roots, limit):
+    result = {}
+    pending = list(roots)
+    while pending:
+        if len(result) >= limit:
+            return None
+        directory = pending.pop()
+        result[directory] = stamp(directory)
+        with os.scandir(directory) as entries:
+            pending.extend(entry.path for entry in entries if entry.name != ".git" and entry.is_dir(follow_symlinks=False))
+    return result
+
+
+@contextmanager
+def guard(trees, path):
+    bindings, roots = roots_for(trees, path)
+    token = scope(trees, path)
+    # 小范围直接复核目录时间。大范围使用系统事件，避免并发结单各自重扫。
+    before = directory_stamps(roots, 512 if sys.platform == "darwin" else 100000)
+    if before is not None:
+        def finish():
+            require(scope(trees, path) == token and all(stamp(k) == v for k, v in before.items()),
+                    "扫描后引用目录变化")
+        yield finish
+        return
+    require(sys.platform == "darwin", "超出本机可监控范围")
+    from reference_events import watch
+    with watch(roots) as changes:
+        def finish():
+            require(scope(trees, path) == token, "扫描后引用范围变化")
+            registered = frozenset(bindings[root][1] for root in trees if root in bindings)
+            target = stamp(path)[:2]
+            for _ in range(4):
+                current = changes()
+                if not current:
+                    return
+                for item in current:
+                    if missing(item):
+                        continue
+                    if item.is_symlink():
+                        _, crossed = visitor(registered)(item)
+                        require(target not in crossed, "新外链引用工作树")
+                    elif item.is_dir():
+                        require(target not in scan((registered, str(item), False))[2], "新目录引用工作树")
+            raise RuntimeError("引用持续变化")
+        yield finish

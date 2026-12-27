@@ -258,18 +258,20 @@ def run(request):
     outputs = list(roots)
     inventory(path, branch, outputs)
     require(accepted(task, snapshot) == delivery, "交付复核失败")
-    references.check(trees, path, Path.cwd())
-    cleanup.no_users(path, admin)
-    with cleanup.quickcheck_guard(admin) as held:
-        require(checkout(path, main, admin, branch, head) == trees, "登记发生变化")
-        inventory(path, branch, outputs)
-        guard = admin / "quickcheck-worktree.lock"
-        require(not os.path.lexists(os.getenv("CLEANUP_LOCK_DIR", "/tmp/cecelia-cleanup.lock"))
-                and (cleanup.missing(guard) if held is None else os.path.samestat(held, guard.lstat())),
-                "存在回收锁或 QuickCheck 锁变化")
-        projections.check_stamps(path, roots)
-        require(identity(request, path, main, admin) == frozen, "交还前复核失败")
-        return archive(request, path, main, branch, outputs, delivery)
+    with references.guard(trees, path) as finish:
+        references.check(trees, path, Path.cwd())
+        cleanup.no_users(path, admin)
+        with cleanup.quickcheck_guard(admin) as held:
+            require(checkout(path, main, admin, branch, head) == trees, "登记发生变化")
+            inventory(path, branch, outputs)
+            guard = admin / "quickcheck-worktree.lock"
+            require(not os.path.lexists(os.getenv("CLEANUP_LOCK_DIR", "/tmp/cecelia-cleanup.lock"))
+                    and (cleanup.missing(guard) if held is None else os.path.samestat(held, guard.lstat())),
+                    "存在回收锁或 QuickCheck 锁变化")
+            projections.check_stamps(path, roots)
+            require(identity(request, path, main, admin) == frozen, "交还前复核失败")
+            finish()
+            return archive(request, path, main, branch, outputs, delivery)
 
 
 if __name__ == "__main__":
