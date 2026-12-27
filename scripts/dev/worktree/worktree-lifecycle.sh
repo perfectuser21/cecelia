@@ -106,51 +106,10 @@ cmd_remove() {
     fi
 }
 
-# 清理已合并的 worktree
-# v1.4.0: 内联实现 — 用 gh pr list 检测已合并 PR，不依赖外部 worktree-gc.sh
 cmd_cleanup() {
-    echo -e "${BLUE}清理已合并的 Worktree...${NC}"
-    echo ""
-
-    local main_wt
-    main_wt=$(get_main_worktree)
-    local worktree_base="${WORKTREE_BASE:-$HOME/worktrees}"
-    local cleaned=0
-    local skipped=0
-
-    while IFS= read -r wt_line; do
-        local wt_path wt_branch
-        wt_path=$(echo "$wt_line" | awk '{print $1}')
-        wt_branch=$(echo "$wt_line" | awk '{print $3}' | tr -d '[]')
-
-        # 跳过主仓库
-        [[ "$wt_path" == "$main_wt" ]] && continue
-        # 跳过 HEAD detached 状态
-        [[ "$wt_branch" == "(HEAD" || -z "$wt_branch" ]] && continue
-
-        # 用 gh pr list 检测该分支的 PR 是否已合并
-        local pr_state=""
-        if command -v gh &>/dev/null; then
-            pr_state=$(gh pr list --head "$wt_branch" --state merged --json number -q '.[0].number' 2>/dev/null || echo "")
-        fi
-
-        if [[ -n "$pr_state" ]]; then
-            echo -e "${YELLOW}移除已合并 worktree: $wt_path (分支: $wt_branch, PR #$pr_state)${NC}"
-            git worktree remove --force "$wt_path" 2>/dev/null || true
-            if [[ -d "$wt_path" ]]; then
-                safe_rm_rf "$wt_path" "$worktree_base"
-            fi
-            git branch -D "$wt_branch" 2>/dev/null || true
-            # set -e 下算术命令式自增在计数为 0 时退出码为 1 会中断脚本，必须用赋值式自增
-            cleaned=$((cleaned + 1))
-        else
-            echo -e "  跳过: ${wt_branch}（未合并或无 PR）"
-            skipped=$((skipped + 1))
-        fi
-    done < <(git worktree list 2>/dev/null | tail -n +2)
-
-    echo ""
-    echo -e "${GREEN}✅ 清理完成：移除 $cleaned 个，跳过 $skipped 个${NC}"
+    local here
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+    python3 -I "$here/accepted_cleanup.py" .
 }
 
 # v18.1.0 (Phase 7.1): 统一 session_id 识别。claude-launch.sh export
