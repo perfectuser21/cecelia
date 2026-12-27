@@ -26,7 +26,7 @@ fail() { printf '✗ %s\n' "$1"; FAILED=$((FAILED + 1)); }
 printf '%s\n' "=== auto-staging-smoke (target ${STAGING_URL}) ==="
 
 # ── 1. staging 健康端点（部署真起来了）────────────────────────────────────────
-HTTP_CODE=$(curl -s -o /tmp/auto_staging_health.txt -w "%{http_code}" \
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
   "${STAGING_URL}/api/brain/health" \
   --connect-timeout 10 --max-time 20 2>/dev/null) || HTTP_CODE=000
 HTTP_CODE="${HTTP_CODE:-000}"
