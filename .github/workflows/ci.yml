@@ -207,6 +207,7 @@ jobs:
           src/__tests__/integration/workflow-foundation.pg.integration.test.js
           src/__tests__/integration/foundation-operator-intake.pg.integration.test.js
           src/__tests__/integration/director-intake.pg.integration.test.js
+          src/__tests__/integration/director-projectless.pg.integration.test.js
           src/__tests__/integration/foundation-task-run-late-page.pg.integration.test.js
           src/__tests__/integration/foundation-activity-progress.pg.integration.test.js
           src/__tests__/integration/standalone-start-reconciliation.pg.integration.test.js

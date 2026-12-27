@@ -72,8 +72,44 @@ await assert.rejects(reader.run(args), /无法按指定候选自动读取/);
 process.stdout.write(JSON.stringify({ reversible: reversible.length, protected: guarded.length, automationDenied: true }));
 `;
 
-async function probeHost({ task, merge, brain, version, invocation }) {
+const projectlessExercise = String.raw`
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { managementTools, registerManagement } from './src/director-management.js';
+import { readTools } from './src/director-reads.js';
+const [task_id, unused, head_sha, number, merge_sha, director_sha, actor, route_id] = process.argv.slice(2);
+const response = await fetch('http://127.0.0.1:5221/api/brain/tasks/' + task_id, { redirect:'error', signal:AbortSignal.timeout(3000) });
+assert.equal(response.status, 200);
+const row = await response.json();
+assert.equal(row.id, task_id); assert.equal(row.project_id, null); assert.equal(row.status, 'in_progress');
+assert.equal(row.task_type, 'dev'); assert.equal(row.executor_kind, 'headed-session'); assert.equal(row.claimed_by, actor);
+assert.equal(row.payload.routing_receipt_id, route_id); assert.equal(row.result.ship_candidate.head_sha, head_sha);
+assert.equal(row.result.ship_candidate.pr_number, Number(number)); assert.equal(row.result.ship_candidate.actor, actor);
+const area = '11111111-1111-4111-8111-111111111111';
+const registry = managementTools({ DIRECTOR_MANAGEMENT_READS:'1', DIRECTOR_INTAKE_WRITE:'1',
+  DIRECTOR_AREA_ID:area, CECELIA_INTERNAL_TOKEN:'runtime-probe' });
+const server = new McpServer({name:'director-projectless-proof', version:'1'});
+registerManagement(server, registry);
+const client = new Client({name:'director-projectless-proof', version:'1'});
+const [caller, receiver] = InMemoryTransport.createLinkedPair();
+await server.connect(receiver); await client.connect(caller);
+const { tools } = await client.listTools(); await client.close();
+const schema = tools.find(tool => tool.name === 'submit_project_goal')?.inputSchema;
+assert.ok(schema?.properties?.project_id && schema.properties.request_id && schema.properties.goal);
+const reader = readTools({areaId:area, task:async()=>row}).get_task_result;
+await assert.rejects(reader.run({project_id:area,task_id}), error =>
+  error.issues?.some(issue => issue.path.join('.') === 'project_id') === true);
+process.stdout.write(JSON.stringify({projectless:true, schema:true, crossProjectDenied:true}));
+`;
+
+async function probeHost({ task, merge, brain, version, invocation, projectless = false }) {
   const { head_sha, pr_number } = task.result.ship_candidate;
+  const exerciseScript = projectless ? projectlessExercise : exercise;
+  const project = projectless ? 'none' : task.project_id;
+  const actor = projectless ? task.claimed_by : 'none';
+  const route = projectless ? task.payload.routing_receipt_id : 'none';
   const command = `set -euo pipefail
 export GIT_NO_REPLACE_OBJECTS=1
 cd /root/cecelia
@@ -89,8 +125,8 @@ while IFS=$'\\t' read -r entry file; do
   test "$(git hash-object --no-filters "$root/$file")" = "\${entry##* }"
 done
 cd "$root/packages/mcp-readonly"
-runuser -u cecelia-director -- env -i /usr/bin/node --input-type=module - ${task.id} ${task.project_id} ${head_sha} ${pr_number} ${merge} ${version} <<'PROBE'
-${exercise}
+runuser -u cecelia-director -- env -i /usr/bin/node --input-type=module - ${task.id} ${project} ${head_sha} ${pr_number} ${merge} ${version} ${actor} ${route} <<'PROBE'
+${exerciseScript}
 PROBE
 test "$(systemctl show -p InvocationID --value cecelia-director.service)" = ${invocation}
 test "$(readlink -f /opt/cecelia-director/current)" = "$root"
@@ -104,6 +140,7 @@ test "$(git -C /root/cecelia rev-parse HEAD)" = ${brain}`;
 
 export async function verifyDirectorRuntime(task, pr, {
   env = process.env, observe = readCurrent, release = readDeployment, probe = probeHost, changed = directorChanged,
+  projectless = false,
 } = {}) {
   const brain = env.GIT_SHA;
   const merge = pr.mergeCommit?.oid;
@@ -112,7 +149,10 @@ export async function verifyDirectorRuntime(task, pr, {
     || candidate?.repo !== 'perfectuser21/cecelia' || candidate.task_id !== task.id
     || candidate.pr_url !== pr.url || pr.url !== 'https://github.com/perfectuser21/cecelia/pull/' + candidate.pr_number
     || candidate.head_sha !== pr.headRefOid || !Number.isSafeInteger(candidate.pr_number) || candidate.pr_number < 1
-    || ![task.id, task.project_id].every(value => z.uuid().safeParse(value).success)) refuse('DIRECTOR_REQUEST_MISMATCH');
+    || !z.uuid().safeParse(task.id).success
+    || (projectless ? !(task.project_id === null && task.status === 'in_progress' && task.task_type === 'dev'
+      && task.executor_kind === 'headed-session' && /^[a-zA-Z0-9_.-]{1,80}$/.test(task.claimed_by ?? '')
+      && z.uuid().safeParse(task.payload?.routing_receipt_id).success) : !z.uuid().safeParse(task.project_id).success)) refuse('DIRECTOR_REQUEST_MISMATCH');
   const deployment = await release().catch(() => refuse('DIRECTOR_RELEASE_UNVERIFIED'));
   const receipt = deployment?.settlement;
   if (deployment?.settled !== true || !canReadDeploymentSettlement(deployment.status) || deployment.git_sha !== brain
@@ -126,13 +166,20 @@ export async function verifyDirectorRuntime(task, pr, {
     sha.parse(version);
     z.string().regex(/^[a-f0-9]{32}$/).parse(invocation);
     if (changed(version, brain, env.REPO_ROOT)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
-    const checks = await probe({ task, merge, brain, version, invocation });
-    if (checks.reversible !== 4 || checks.protected !== 2 || checks.automationDenied !== true) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
+    const checks = await probe({ task, merge, brain, version, invocation, projectless });
+    if (projectless ? !(checks.projectless === true && checks.schema === true && checks.crossProjectDenied === true)
+      : (checks.reversible !== 4 || checks.protected !== 2 || checks.automationDenied !== true)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
     return {
       director_sha: version, brain_sha: brain, deployment_id: receipt.deployment_id,
       confirmed_at: receipt.confirmed_at, invocation, checks, checked_at: new Date().toISOString(),
+      ...(projectless ? { task_id:task.id, route_id:task.payload.routing_receipt_id, actor:task.claimed_by,
+        head_sha:candidate.head_sha, pr_number:candidate.pr_number, merge_sha:merge } : {}),
     };
   } catch {
     refuse('DIRECTOR_RUNTIME_UNVERIFIED');
   }
+}
+
+export function verifyProjectlessDirectorRuntime(task, pr, options = {}) {
+  return verifyDirectorRuntime(task, pr, { ...options, projectless: true });
 }

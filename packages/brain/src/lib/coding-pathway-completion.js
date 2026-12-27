@@ -67,6 +67,7 @@ export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
 export function managedCiRecoveryMutationError(result) {
   if (result != null && Object.hasOwn(result, 'verified_merge_reconciliation')) return { code:'VERIFIED_MERGE_RESERVED', error:'仅可由受保护入口复核' };
   if (result != null && Object.hasOwn(result, 'director_delivery')) return { code:'DIRECTOR_DELIVERY_RESERVED', error:'仅可由 Brain 核验交付' };
+  if (result != null && Object.hasOwn(result, 'director_runtime')) return { code:'DIRECTOR_DELIVERY_RESERVED', error:'仅可由 Brain 核验交付' };
   if (result != null && Object.hasOwn(result, 'coding_no_change_verification')) {
     return { code: 'CODING_NO_CHANGE_EVIDENCE_RESERVED', error: '无改动验收回执仅可由受保护验收入口写入' };
   }
@@ -385,7 +386,7 @@ export function codingPathwayMutationError(task, patch, status) {
   const reserved = managedCiRecoveryMutationError(patch);
   if (reserved) return reserved;
   const old = task.result ?? {};
-  if ((old.director_delivery || old.verified_merge_reconciliation?.direct) && ['handoff','ship_terminal'].some(key => Object.hasOwn(patch,key) && !isDeepStrictEqual(patch[key],old[key]))) return {code:'DIRECTOR_DELIVERY_IMMUTABLE',error:'已验收的交付回执不可修改'};
+  if ((old.director_delivery || old.director_runtime || old.verified_merge_reconciliation?.direct) && ['handoff','ship_terminal'].some(key => Object.hasOwn(patch,key) && !isDeepStrictEqual(patch[key],old[key]))) return {code:'DIRECTOR_DELIVERY_IMMUTABLE',error:'已验收的交付回执不可修改'};
   if (old[TOONFLOW_POST_MERGE_RELAY]?.state === 'pending'
     && ['handoff', 'ship_terminal'].some(key => Object.hasOwn(patch, key) && !isDeepStrictEqual(patch[key], old[key]))) {
     return { code: 'TOONFLOW_POST_MERGE_RELAY_PENDING', error: 'Toonflow 合并后正在交接已登记的原任务' };

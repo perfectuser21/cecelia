@@ -61,6 +61,7 @@ it('受管原链恢复只在 Director 回执后从已核验证据构造标准交
 it('不允许自填或清空受保护的交付回执', () => {
   for (const director_delivery of [{ task_id: id, merge_sha: merge }, null]) {
     expect(managedCiRecoveryMutationError({ director_delivery })).toMatchObject({ code: 'DIRECTOR_DELIVERY_RESERVED' });
+    expect(managedCiRecoveryMutationError({ director_runtime: director_delivery })).toMatchObject({ code: 'DIRECTOR_DELIVERY_RESERVED' });
   }
 });
 
