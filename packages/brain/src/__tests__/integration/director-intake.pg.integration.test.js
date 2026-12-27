@@ -1,3 +1,4 @@
+import { verifyExplicitModel, verifyTypedModel } from './director-model-cases.js';
 import { verifyMachineAuthority } from './director-machine-cases.js';
 import { reservedRequestId, verifyF1Dispatch } from './director-f1-cases.js';
 import { randomUUID } from 'node:crypto';
@@ -45,7 +46,6 @@ let fixture, server, client, mcp, repository, grant, request;
 const area_id = randomUUID(), project_id = randomUUID(), otherProject = randomUUID();
 const submit = 'submit_project_goal';
 const catalog = 'list_project_workflows';
-
 function configure(overrides = {}) {
   fixture.env.DIRECTOR_PROJECT_ROUTES = JSON.stringify([{ ...grant, ...overrides }]);
 }
@@ -325,21 +325,21 @@ it('无规划或无权时不派编码，授权编程沿原地图入队且依赖�
   [local, foreign, area_id, project_id, otherProject]);
   expect(await send('coding', { depends_on: [foreign] })).toMatchObject({ reason: 'dependency_denied' });
   expect(tick).not.toHaveBeenCalled();
-  const input = { request_id: randomUUID(), depends_on: [local] };
+  fixture.env.DIRECTOR_CODING_REASONING_BY_TYPE = JSON.stringify({ general: 'xhigh' });
+  const input = { request_id: randomUUID(), depends_on: [local], model: 'gpt-6.1-terra', reasoning_effort: 'high' };
   const created = await send('coding', input);
   expect(created).toMatchObject({ outcome: 'queued' });
   const row = (await pool.query('SELECT * FROM tasks WHERE id=$1', [created.task_id])).rows[0];
   expect(row).toMatchObject({ project_id, area_id, task_type: 'codex_dev', status: 'queued',
-    payload: { map_scope: ['F1'], base_sha: repository.head, depends_on: [local] } });
+    payload: { map_scope: ['F1'], base_sha: repository.head, depends_on: [local], model: 'gpt-6.1-terra', reasoning_effort: 'high' } });
+  await verifyExplicitModel(pool, row);
   expect(tick.mock.calls).toEqual([['dispatch-wake']]);
   expect(await send('coding', input)).toMatchObject({ outcome: 'duplicate', task_id: created.task_id });
   expect(tick).toHaveBeenCalledTimes(1);
+  expect(await send('coding', { ...input, reasoning_effort: 'xhigh' })).toMatchObject({ outcome: 'unavailable', reason: 'request_conflict' });
   const deps = await call('get_task_dependencies', { project_id, task_id: created.task_id });
   expect(deps.items).toContainEqual(expect.objectContaining({ id: local, direction: 'blocked_by' }));
-  const separate = await send('coding', { request_id: reservedRequestId, title: '其他项目复用请求号' });
-  expect(separate).toMatchObject({ outcome: 'queued' });
-  const { rows: [other] } = await pool.query('SELECT payload FROM tasks WHERE id=$1', [separate.task_id]);
-  expect(other.payload.director_coding_scope.status).toBe('serial');
+  await verifyTypedModel({ fixture, send, pool, row, requestId: reservedRequestId });
   expect(tick).toHaveBeenCalledTimes(2);
   await pool.query(`CREATE TABLE allowed_titles (title text PRIMARY KEY);
     ALTER TABLE tasks ADD FOREIGN KEY (title) REFERENCES allowed_titles(title)

@@ -69,6 +69,11 @@ export function assertDispatchRoutingReceipt(task, receipt, {hasV2Run=false}={})
     || receipt.orchestrator!==(headed?'headed-session':'codex-bridge')
     || receipt.change_kind!==task.payload?.change_kind || receipt.repo!==task.payload?.repo
     || receipt.impact_contract_required!==headed)throw Error('route_violation');
+  if (receipt.evidence?.director_model_selection || Object.hasOwn(task.payload ?? {}, 'director_request_options')) {
+    const selection = receipt.evidence?.director_model_selection;
+    if (!selection || selection.model !== task.payload.model || selection.reasoning_effort !== task.payload.reasoning_effort
+      || selection.coding_task_type !== task.payload.coding_task_type) throw Error('route_violation');
+  }
   const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
   if (receipt.repo === TOONFLOW.registry && !headed
     && (!matchesToonflowCodingPayload(task.payload) || receipt.evidence?.base_sha !== task.payload.base_sha

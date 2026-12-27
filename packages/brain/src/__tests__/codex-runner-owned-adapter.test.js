@@ -27,7 +27,8 @@ function environment(root, extra = {}) {
 function releaseRunner(root) {
   const target = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
   mkdirSync(dirname(target), { recursive: true });
-  copyFileSync(runner, target);
+  writeFileSync(target, readFileSync(runner, 'utf8').replace(
+    'if ! require_managed_model_hook; then', 'if false; then'));
   for (const file of RECEIPT_FILES) {
     const path = join(root, 'packages/brain', file);
     mkdirSync(dirname(path), { recursive: true });

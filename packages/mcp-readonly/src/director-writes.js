@@ -24,14 +24,16 @@ export function writeTools({ areaId, get, post, patch, project, task }, env) {
   if (intakeEnabled(env)) {
     tools.submit_project_goal = {
       write: true,
-      description: '按项目授权提交目标。workflow 须从目录选择，只有明确的编程需求用 coding 并可指定同项目依赖。规划用 planning，目标不明用 clarify。每次授权使用唯一 request_id。queued 仅表示入队，结果未知时用 find_project_request 查询，禁止重发。',
+      description: '按项目授权提交目标。workflow 须从目录选择，只有明确的编程需求用 coding，可指定同项目依赖、编程任务类型、模型与推理强度。规划用 planning，目标不明用 clarify。每次授权使用唯一 request_id。queued 仅表示入队，结果未知时用 find_project_request 查询，禁止重发。',
       inputSchema: z.strictObject({
         project_id: uuid, request_id: uuid, title: label, goal: z.string().trim().min(1).max(2000),
         kind: z.enum(['workflow', 'coding', 'planning', 'clarify']),
         workflow_id: uuid.optional(), depends_on: uuid.array().max(10).optional(),
+        model: z.literal('gpt-6.1-terra').optional(), reasoning_effort: z.enum(['medium', 'high', 'xhigh']).optional(),
+        coding_task_type: z.enum(['general', 'feature', 'bug_fix', 'refactor', 'test', 'review', 'ci_followup']).optional(),
         confirm: z.literal('QUEUE_AND_EXECUTE'),
       }).refine(args => (args.kind === 'workflow') === (args.workflow_id !== undefined)
-        && (args.kind === 'coding' || args.depends_on === undefined)),
+        && (args.kind === 'coding' || (args.depends_on === undefined && args.model === undefined && args.reasoning_effort === undefined && args.coding_task_type === undefined))),
       async run({ confirm, ...request }) {
         const reply = await post('workflow-foundation/director/requests', { ...request, area_id: areaId });
         const outcome = z.object({

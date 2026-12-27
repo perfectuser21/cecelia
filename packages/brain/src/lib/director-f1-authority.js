@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { digest } from '../orchestrator/commander-decision.js';
-import { directorCodingAdmission } from '../workflow-foundation/director.js';
+import { directorCodingAdmission, directorRequestOptions } from '../workflow-foundation/director.js';
 import { resolveF1Scope } from '../workflow-foundation/director-f1.js';
 
 export async function currentF1Scope(db, task, route) {
@@ -22,7 +22,11 @@ export async function currentF1Scope(db, task, route) {
     || !isDeepStrictEqual(p.director_coding_scope, route.evidence?.director_coding_scope)
     || p.repo !== route.repo || p.base_repo !== route.evidence?.base_repo || p.base_ref !== route.evidence?.base_ref
     || p.branch !== route.evidence?.branch || p.base_sha !== route.evidence?.base_sha) return null;
-  const request = { kind: 'coding', request_id, area_id, project_id, title, goal, depends_on: p.depends_on };
+  if ((route.evidence?.director_model_selection || Object.hasOwn(p, 'director_request_options')) && (!route.evidence?.director_model_selection
+    || ['model', 'reasoning_effort', 'coding_task_type'].some(key => route.evidence.director_model_selection[key] !== p[key]))) return null;
+  const options = directorRequestOptions(p);
+  if (!options) return null;
+  const request = { kind: 'coding', request_id, area_id, project_id, title, goal, depends_on: p.depends_on, ...options };
   if (digest(request) !== p.director_request_hash) return null;
   const { grant } = await directorCodingAdmission(db, request, process.env, true);
   const current = await resolveF1Scope(db, request, grant);

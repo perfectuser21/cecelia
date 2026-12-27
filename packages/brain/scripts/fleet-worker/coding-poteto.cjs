@@ -9,7 +9,7 @@ const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 
 const { TOONFLOW, managedRuntimeFailure, matchesToonflowCodingPayload, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
-const { validCodingStart } = require('./coding-http.cjs');
+const { validCodingStart, codingModelSelection } = require('./coding-http.cjs');
 const { requireProtectedParents } = require('./coding-runner.cjs');
 const PROFILE = '/usr/local/etc/cecelia/poteto-runner.json';
 const CECELIA = 'perfectuser21/cecelia';
@@ -340,7 +340,6 @@ async function launchPoteto(requestFile, {
   const home = directory(cfg.home);
   let worktrees = directory(cfg.worktree_root);
   if (!REVISION.test(cfg.release_commit ?? '')
-    || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(cfg.model ?? '')
     || !/^http:\/\/(?:localhost|127\.0\.0\.1):[0-9]{1,5}$/.test(cfg.brain_url ?? '')
     || !path.isAbsolute(cfg.codex ?? '') || !fs.statSync(cfg.codex).isFile()) throw Error('poteto_configuration_invalid');
   fs.accessSync(cfg.codex, fs.constants.X_OK);
@@ -369,6 +368,7 @@ async function launchPoteto(requestFile, {
   });
   const task = response.ok ? await response.json() : null;
   if (task?.id !== job.task_id || task.payload?.current_run_id !== job.run_id) throw Error('poteto_brain_binding_mismatch');
+  const { model, effort } = codingModelSelection(task, cfg);
   const failure = managedRuntimeFailure(task.payload, cfg);
   if (failure) throw Object.assign(Error(failure.reason), { exitCode: failure.code });
   const boundRepo = task.payload.base_repo ?? task.payload.repo;
@@ -468,7 +468,7 @@ async function launchPoteto(requestFile, {
       cwd: repo, stdio: ['ignore', log, log],
       env: {
         PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8',
-        CODEX_BIN: cfg.codex, CODEX_HOME: accountHome, CODEX_MODEL: cfg.model,
+        CODEX_BIN: cfg.codex, CODEX_HOME: accountHome, CODEX_MODEL: model, CODEX_REASONING_EFFORT: effort,
         CODEX_MANAGED_ARGS_FILE: argsFile, CODEX_MAX_RETRIES: '3',
         POTETO_EXPECTED_RUN: job.run_id, POTETO_EXPECTED_OWNER: task.claimed_by ?? "",
         WORKTREE_BASE: worktrees,
@@ -490,7 +490,6 @@ async function launchPoteto(requestFile, {
     fs.closeSync(log);
   }
 }
-
 if (require.main === module) {
   launchPoteto(process.argv[2]).then(code => { process.exitCode = code; }, error => {
     process.exitCode = error.exitCode ?? 1;

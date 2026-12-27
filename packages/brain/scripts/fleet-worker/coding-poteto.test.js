@@ -1,4 +1,5 @@
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs, { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -92,6 +93,94 @@ describe('正式 Poteto Launcher',()=>{
     });
   });
 
+  it('从 Brain 原单选择模型与强度并传给真实命令', async () => {
+    await fixture(async ({ requestFile, options, modelOutput, getBinding, setBinding }) => {
+      setBinding({ ...getBinding(), model: 'gpt-6.1-terra', reasoning_effort: 'high' });
+      await launchPoteto(requestFile, options);
+      const args = JSON.parse(readFileSync(modelOutput, 'utf8')).args;
+      expect(args[args.indexOf('--model') + 1]).toBe('gpt-6.1-terra');
+      expect(args).toContain('model_reasoning_effort="high"');
+      expect(readFileSync(join(dirname(requestFile), 'runner.log'), 'utf8')).toContain('推理强度: high');
+    });
+  });
+  it('默认 Terra medium，拒绝注入和未经授权的模型', async () => {
+    await fixture(async ({ requestFile, options, modelOutput }) => {
+      await launchPoteto(requestFile, options);
+      const args = JSON.parse(readFileSync(modelOutput, 'utf8')).args;
+      expect(args[args.indexOf('--model') + 1]).toBe('gpt-6.1-terra');
+      expect(args).toContain('model_reasoning_effort="medium"');
+    });
+    for (const patch of [{ model: 'gpt-6-astra' }, { reasoning_effort: 'high"\nmodel="gpt-6-astra' }]) {
+      await fixture(async ({ requestFile, options, modelOutput, getBinding, setBinding }) => {
+        setBinding({ ...getBinding(), ...patch });
+        await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_model_selection_invalid');
+        expect(existsSync(modelOutput)).toBe(false);
+      });
+    }
+  });
+  it('受保护配置按任务类型选择强度且原单选择优先', async () => {
+    await fixture(async ({ requestFile, options, modelOutput, setWorkspaceShipping }) => {
+      setWorkspaceShipping({ task_reasoning_effort: { codex_dev: 'xhigh' } });
+      await launchPoteto(requestFile, options);
+      expect(JSON.parse(readFileSync(modelOutput, 'utf8')).args).toContain('model_reasoning_effort="xhigh"');
+    });
+  });
+  it('原单强度优先且非法类型配置拒绝启动', async () => {
+    await fixture(async ({ requestFile, options, modelOutput, getBinding, setBinding, setWorkspaceShipping }) => {
+      setWorkspaceShipping({ model: undefined, task_reasoning_effort: { codex_dev: 'xhigh' } });
+      setBinding({ ...getBinding(), reasoning_effort: 'high' });
+      await launchPoteto(requestFile, options);
+      expect(JSON.parse(readFileSync(modelOutput, 'utf8')).args).toContain('model_reasoning_effort="high"');
+    });
+    await fixture(async ({ requestFile, options, modelOutput, setWorkspaceShipping }) => {
+      setWorkspaceShipping({ task_reasoning_effort: { codex_dev: 'high\nmodel=other' } });
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_reasoning_configuration_invalid');
+      expect(existsSync(modelOutput)).toBe(false);
+    });
+  });
+  it.each(['model_not_in_accessible_catalog', 'Quota exceeded'])('受管失败 %s 时不切换模型或账号', async error => {
+    await fixture(async ({ requestFile, options, setWorkspaceShipping }) => {
+      const cli = join(dirname(requestFile), 'unavailable-codex');
+      const calls = join(dirname(requestFile), 'model-calls');
+      fs.writeFileSync(cli, `#!/bin/bash\nprintf '%s\\n' "$1 $2 $3" >> ${JSON.stringify(calls)}\nprintf '%s\\n' '${JSON.stringify({ type: 'error', message: error })}'\nexit 1\n`, { mode: 0o500 });
+      setWorkspaceShipping({ codex: cli });
+      expect(await launchPoteto(requestFile, options)).toBe(1);
+      const rows = readFileSync(calls, 'utf8').trim().split('\n');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toContain('--model gpt-6.1-terra');
+    });
+  });
+  it('旧固定启动器加载新 runner 时从绑定原单读取模型和强度', async () => {
+    const filename = join(dirname(fileURLToPath(import.meta.url)), 'coding-poteto.cjs');
+    const source = execFileSync('git', ['show', 'ecbcd50c:packages/brain/scripts/fleet-worker/coding-poteto.cjs'], { encoding: 'utf8' });
+    const legacy = new Module(filename);
+    legacy.filename = filename;
+    legacy.paths = Module._nodeModulePaths(dirname(filename));
+    legacy._compile(source, filename);
+    await fixture(async ({ requestFile, options, modelOutput, getBinding, setBinding, setWorkspaceShipping }) => {
+      setWorkspaceShipping({ model: 'gpt-6.1-terra' });
+      setBinding({ ...getBinding(), model: 'gpt-6.1-terra', reasoning_effort: 'xhigh' });
+      await legacy.exports.launchPoteto(requestFile, options);
+      const args = JSON.parse(readFileSync(modelOutput, 'utf8')).args;
+      expect(args[args.indexOf('--model') + 1]).toBe('gpt-6.1-terra');
+      expect(args).toContain('model_reasoning_effort="xhigh"');
+    });
+    await fixture(async ({ requestFile, options, modelOutput, setWorkspaceShipping }) => {
+      setWorkspaceShipping({ model: 'old-fixture-model' });
+      await legacy.exports.launchPoteto(requestFile, options);
+      const args = JSON.parse(readFileSync(modelOutput, 'utf8')).args;
+      expect(args[args.indexOf('--model') + 1]).toBe('gpt-6.1-terra');
+      expect(args).toContain('model_reasoning_effort=\"medium\"');
+    });
+    for (const patch of [{ model: 'unapproved-fixture' }, { model: null }, { reasoning_effort: false }]) {
+      await fixture(async ({ requestFile, options, modelOutput, getBinding, setBinding, setWorkspaceShipping }) => {
+        setWorkspaceShipping({ model: 'gpt-6.1-terra' });
+        setBinding({ ...getBinding(), ...patch });
+        expect(await legacy.exports.launchPoteto(requestFile, options)).toBe(1);
+        expect(existsSync(modelOutput)).toBe(false);
+      });
+    }
+  });
   registeredProductCases(fixture, launchPoteto);
   it('Toonflow 正式 Shell 首轮使用产品锁的 dev、ship 和 Watchdog，子 shell 能验证隔离源', async () => {
     await fixture(async ({requestFile,options,repo,worktrees,modelOutput,skills,skillFiles}) => {
@@ -215,7 +304,7 @@ describe('正式 Poteto Launcher',()=>{
       const result=JSON.parse(readFileSync(modelOutput,'utf8'));
       expect(result.credentialsForwarded).toBe(false);
       expect(result.workspaceManaged).toBeUndefined();
-      expect(result.args.slice(0,3)).toEqual(['exec','--model','fixture-model']);
+      expect(result.args.slice(0,3)).toEqual(['exec','--model','gpt-6.1-terra']);
       expect(result.args).toContain('forced_login_method="api"');
       expect(result.args).toContain('default_permissions="commander_activity"');
       expect(result.args).not.toContain('danger-full-access');

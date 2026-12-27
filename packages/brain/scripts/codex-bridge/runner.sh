@@ -36,6 +36,11 @@ if [[ -z "${CODEX_BIN:-}" ]]; then
     fi
 fi
 CODEX_MODEL="${CODEX_MODEL:-gpt-5.4}"
+CODEX_REASONING_EFFORT="${CODEX_REASONING_EFFORT:-medium}"
+if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && [[ ! "$CODEX_REASONING_EFFORT" =~ ^(medium|high|xhigh)$ ]]; then
+    echo "coding_managed_reasoning_invalid" >&2
+    exit 1
+fi
 CODEX_PERMISSION_ARGS=(--sandbox danger-full-access)
 if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
     if ! managed_args=$(jq -er '
@@ -65,7 +70,7 @@ PROJECT_ROOT="${CODEX_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-topl
 DEV_SKILL_PATH="$REPO_ROOT/.claude/skills/dev/SKILL.md"
 
 if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
-    if ! source "$SCRIPT_DIR/coding-skill.sh" || ! prepare_coding_skill; then
+    if [[ ! -f "$SCRIPT_DIR/coding-skill.sh" ]] || ! source "$SCRIPT_DIR/coding-skill.sh" || ! prepare_coding_skill; then
         echo "coding_skill_source_unavailable: 固定版本的开发 Skill 未通过安装与校验" >&2
         exit 1
     fi
@@ -316,6 +321,7 @@ echo "   ProjectRoot: $PROJECT_ROOT"
 
 RETRY_COUNT=0
 KNOWN_PR=false
+BOUND_MODEL_SELECTION=""
 if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
     finish_verified_task
 fi
@@ -325,7 +331,27 @@ while true; do
         TASK_SNAPSHOT=$(read_task || true)
         finish_verified_task
     fi
-    if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then require_runner_binding; fi
+    if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
+        require_runner_binding
+        if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+            selection=$(jq -er --arg model 'gpt-6.1-terra' --arg effort "$CODEX_REASONING_EFFORT" '
+              [(.payload | if has("model") then .model else $model end),
+               (.payload | if has("reasoning_effort") then .reasoning_effort else $effort end)] |
+              select(.[0] == "gpt-6.1-terra" and (.[1] | IN("medium", "high", "xhigh"))) | @tsv
+            ' <<< "$TASK_SNAPSHOT") || { echo "coding_managed_model_selection_invalid" >&2; exit 1; }
+            if [[ -n "$BOUND_MODEL_SELECTION" && "$selection" != "$BOUND_MODEL_SELECTION" ]]; then
+                echo "coding_managed_model_selection_changed" >&2
+                exit 1
+            fi
+            BOUND_MODEL_SELECTION="$selection"
+            IFS=$'\t' read -r CODEX_MODEL CODEX_REASONING_EFFORT <<< "$selection"
+            export CODEX_REASONING_EFFORT
+            if ! require_managed_model_hook; then
+                echo "coding_managed_hook_unavailable" >&2
+                exit 1
+            fi
+        fi
+    fi
     RETRY_COUNT=$((RETRY_COUNT + 1))
 
     if [[ $RETRY_COUNT -gt $CODEX_MAX_RETRIES ]]; then
@@ -373,10 +399,13 @@ while true; do
         break
     fi
 
-    echo "  执行 Codex（模型: ${CODEX_MODEL}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
+    echo "  执行 Codex（模型: ${CODEX_MODEL}，推理强度: ${CODEX_REASONING_EFFORT}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
     CODEX_EXIT_CODE=0
     SHIPPING_TURN=""
     CODEX_TURN_ARGS=("${CODEX_PERMISSION_ARGS[@]}")
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+        CODEX_TURN_ARGS+=(-c "model_reasoning_effort=\"${CODEX_REASONING_EFFORT}\"")
+    fi
     if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
         SHIPPING_TURN=$(mktemp -d "$SHIPPING_RUN_ROOT/.shipping-turn.XXXXXXXX")
         CODEX_TURN_ARGS+=(--output-last-message "$SHIPPING_TURN/final.json")
@@ -415,7 +444,7 @@ while true; do
         exit 1
     fi
 
-    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|failed to authenticate' <<< "$CODEX_OUTPUT"; then
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|model_not_in_accessible_catalog|failed to authenticate' <<< "$CODEX_OUTPUT"; then
         echo "coding_managed_model_or_account_unavailable" >&2
         exit 1
     fi

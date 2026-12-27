@@ -243,3 +243,15 @@ it('派发默认关闭，限制调用形状，超时只按原请求回查，不�
     vi.unstubAllGlobals();
   }
 });
+
+it('编程目标模型参数限于获授权的模型和推理强度', () => {
+  const registry = managementTools({ DIRECTOR_MANAGEMENT_READS: '1', DIRECTOR_AREA_ID: areaId,
+    CECELIA_INTERNAL_TOKEN: 'isolated-test', DIRECTOR_INTAKE_WRITE: '1' });
+  const schema = registry.submit_project_goal.inputSchema;
+  const base = { project_id:id, request_id:'3f8aa758-e24f-4be1-b30a-2e8454dcc9af', kind:'coding',
+    goal:'修复任务', title:'修复', confirm:'QUEUE_AND_EXECUTE' };
+  expect(schema.safeParse({ ...base, model:'gpt-6.1-terra', reasoning_effort:'xhigh', coding_task_type:'review' }).success).toBe(true);
+  for (const patch of [{model:'gpt-6-astra'}, {reasoning_effort:'high\nmodel=x'}, {kind:'planning',model:'gpt-6.1-terra'}, {coding_task_type:'unexpected'}]) {
+    expect(schema.safeParse({ ...base, ...patch }).success).toBe(false);
+  }
+});
