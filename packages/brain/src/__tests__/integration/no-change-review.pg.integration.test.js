@@ -10,7 +10,7 @@ let admin,pool;
 beforeAll(async()=>{
  const database=process.env.DB_NAME||'cecelia_scratch';
  if(database!=='cecelia_scratch'&&!(process.env.CI==='true'&&database==='cecelia_test'))throw Error('requires scratch');
- const cfg={database,host:process.env.DB_HOST||'/tmp',user:process.env.DB_USER||process.env.USER,port:Number(process.env.DB_PORT||5432)};
+ const cfg={database,host:process.env.DB_HOST||'/tmp',user:process.env.DB_USER||process.env.USER,password:process.env.DB_PASSWORD||'',port:Number(process.env.DB_PORT||5432)};
  admin=new pg.Client(cfg);await admin.connect();await admin.query(`CREATE SCHEMA "${schema}"`);
  pool=new pg.Pool({...cfg,options:`-c search_path=${schema}`});
  await pool.query(`CREATE TABLE tasks(id uuid PRIMARY KEY,title text,description text,area_id uuid,project_id uuid,

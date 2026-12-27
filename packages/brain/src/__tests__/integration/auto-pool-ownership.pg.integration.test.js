@@ -43,6 +43,8 @@ beforeAll(async () => {
   expect(identity.schema).toMatch(/^task_lease_[a-f0-9]{32}$/);
   await fx.pool.query(`CREATE TABLE workflows(id uuid PRIMARY KEY, status text);
     CREATE TABLE callback_queue(task_id uuid,run_id text,processed_at timestamptz);
+    CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);
+    ALTER TABLE tasks ADD COLUMN blocked_reason text, ADD COLUMN blocked_at timestamptz, ADD COLUMN blocked_until timestamptz;
     CREATE TABLE capacity_reservations(task_id uuid,status text);
     CREATE TABLE kernel_controller_sessions(task_id uuid,status text);
     CREATE TABLE headed_task_takeovers(task_id uuid);
@@ -460,6 +462,10 @@ it.each(['failed', 'candidate'])('受管编程 %s 只释放当前、稳定且无
   const inspect = async () => ({ ...identity, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1 });
   expect((await reconcileManagedCodingExit({ pool: fx.pool, taskId: id }, { inspect, emit: vi.fn() })).status)
     .toBe(mode === 'candidate' ? 'released' : 'failed');
+  if (mode === 'failed') {
+    expect((await fx.pool.query('SELECT status FROM tasks WHERE id=$1',[id])).rows[0].status).toBe('blocked');
+    await fx.pool.query("UPDATE tasks SET status='in_progress',blocked_reason=NULL,blocked_at=NULL WHERE id=$1",[id]);
+  }
   expect(await countAutoDispatchInProgress()).toBe(0);
   expect((await readRunnerStatus()).zones.taskPool.slots.some(slot => slot.task_id === id)).toBe(false);
   const writer = await fx.pool.connect();
