@@ -1,3 +1,5 @@
+import { studioOwners } from './studio-owners.js';
+import studio from '../../scripts/fleet-worker/studio-disk.cjs';
 import {getFleetStatus} from '../fleet-resource-cache.js';
 import {projectGpuObservation} from '../fleet-gpu-observation.js';
 /**
@@ -252,6 +254,8 @@ async function collectRemoteWindowsStats(server) {
   }
 }
 
+router.use('/studio-owners', studioOwners(pool));
+
 // GET /servers
 router.get('/servers', async (_req, res) => {
   try {
@@ -273,7 +277,9 @@ router.get('/servers', async (_req, res) => {
           if (server.machineRole === 'primary') {
             const node = fleetById.get(server.id);
             const available = node?.online === true;
-            return { ...base, status: available ? 'online' : 'offline',
+            return { ...base,
+              ...(server.id === studio.STUDIO ? { studioDisk: studio.projectStudioDisk(node?.studioDisk) } : {}),
+              status: available ? 'online' : 'offline',
               error: available ? null : (node?.admission_reason || 'worker_health_unavailable'),
               stats_source: 'fleet-worker', observed_at: node?.observed_at ?? null,
               cpu: available ? { model: null, loadAvg1: null, loadAvg5: null, loadAvg15: null, ...node.cpu } : null,

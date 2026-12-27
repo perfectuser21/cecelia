@@ -6,7 +6,7 @@ import { evaluateBaseAdmission } from './orchestrator/fleet-node/node-admission.
 const REPORT_KEYS = new Set([
   'schema_version', 'machine_id', 'observed_at', 'worker', 'runner', 'os', 'orbstack', 'docker',
   'resources', 'git', 'node', 'codex', 'tailscale', 'callback', 'time_sync', 'power', 'launchd',
-  'worktree', 'container', 'runtime_resources', 'drain', 'gpu',
+  'worktree', 'container', 'runtime_resources', 'drain', 'gpu', 'studio_disk',
 ]);
 
 export async function readPeriodicHealth(response) {
