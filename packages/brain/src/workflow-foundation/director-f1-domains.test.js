@@ -47,6 +47,8 @@ describe('Director F1 自动功能域', () => {
     expect(automaticF1Domain({ title:'测试任务',goal:'补充 CI 测试，验证上游 PR 落地才执行',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'测试任务',goal:'补充 CI 测试及登录页面测试',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'测试任务',goal:'补充 CI 测试，补支付模块测试',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'CI 测试',goal:'补充 CI 并发回归测试。提交时同步修改认证模块。',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'CI 测试',goal:'补充 CI 并发回归测试。调用现有脚本清理环境。',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'修复任务',goal:'修复 CI 工作流（同步更新数据库脚本）',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'修复任务',goal:'修复 CI 工作流，维护数据库配置',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ ...ci, depends_on: ['a'] })).toBeNull();

@@ -39,14 +39,19 @@ export function automaticF1Domain(request) {
   const testDirective = /^(?:仅为|只为|为|补充|补|新增|添加|编写|增加|验证|核验|检查)/u.test(main)
     && target.test(main) && /(?:测试|回归|用例)/u.test(main);
   if (testDirective) {
-    if (/(?:还要|还需|另外|再|并(?!发)|同时还|顺便|一并|兼顾).{0,12}(?:修复|修改|重构|调整|变更|改进|优化|完善|改造|更新|维护|迁移|新增|添加|删除|创建|清理|清除|部署|发布|重启|安装|配置)/u.test(text)) return null;
+    const coverage = part => /^覆盖.{1,300}(?:场景|情形|用例|检查|行为|结果|状态|条件|流程|输出|分支)$/u.test(part)
+      && !/(?:提交|调用|同步|清理|清除|优化|完善|改造|更新|维护|部署|发布|认证|登录|支付)/u.test(part);
+    const testLimit = part => /^(?:仅|只)修改(?:对应|相关|专属)?测试(?:[,，]不改(?:工作流|生产代码)(?:和(?:工作流|生产代码))?)?$/u.test(part);
+    const delivery = part => /^(?:按(?:原生)?\s*P-Stack\s*)?(?:提交\s*PR|独验|跟进检查|交付|提供(?:测试|证据|日志|结果)?|测试|实际模型证据|模型证据|证据)(?:[、,，和及与]\s*(?:提交\s*PR|独验|跟进检查|交付|提供(?:测试|证据|日志|结果)?|测试|实际模型证据|模型证据|证据))*$/iu.test(part);
     const mainClauses = main.split(/[,，]/u).map(part => part.trim()).filter(Boolean);
     const subject = domain === CI ? /(?:工作流|构建|并发|编辑|元数据|触发|重复|检查|策略)/u
       : /(?:盘点|回收|治理|管理|开关|锁|清理|占用|分支)/u;
     if (!subject.test(mainClauses[0]) || /(?:和|与|以及|及|、)/u.test(mainClauses[0])) return null;
-    if (mainClauses.slice(1).some(part => !/^(?:补(?:充)?(?:缺失|相关|对应|专属|必要)?(?:的)?(?:回归)?(?:测试|用例)|覆盖|在.{0,12}(?:夹具|环境)|仅修改对应测试|只修改对应测试|不改)/u.test(part))) return null;
-    if (/(?:^|[,，])\s*(?:修复|修改|重构|调整|变更|改进|优化|完善|改造|更新|维护|迁移|新增|添加|删除|创建|清理|清除|部署|发布|重启|安装|配置)/u.test(sentences.slice(1).filter(part => /^覆盖/u.test(part)).join('，'))) return null;
-    if (sentences.slice(1).some(part => !/^(?:覆盖|调用现有|用例|仅修改对应测试|只修改对应测试|不改|按原生|提交|提供|独验|跟进)/u.test(part))) return null;
+    if (/(?:还要|还需|另外|再|并(?!发)|同时还|顺便|一并|兼顾).{0,12}(?:修复|修改|重构|调整|变更|改进|优化|完善|改造|更新|维护|迁移|新增|添加|删除|创建|清理|清除|部署|发布|重启|安装|配置)/u.test(text)) return null;
+    if (mainClauses.slice(1).some(part => !/^补(?:充)?(?:缺失|相关|对应|专属|必要)?(?:的)?(?:回归)?(?:测试|用例)$/u.test(part)
+      && !coverage(part) && !/^在.{0,12}(?:夹具|环境)下(?:验证|核验).+$/u.test(part) && !testLimit(part))) return null;
+    if (sentences.slice(1).some(part => !coverage(part) && !testLimit(part) && !delivery(part)
+      && !/^调用现有(?:生产)?(?:策略|实现|入口|函数)(?:[,，]用例保持独立)?$/u.test(part))) return null;
     return domain === CI ? CI_TESTS : WORKTREE_TESTS;
   }
   if (sentences.length !== 1) return null;
