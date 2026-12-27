@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import express from 'express';
 import { once } from 'node:events';
 import usage from './studio-usage.cjs';
+import { studioOwners } from '../../src/routes/studio-owners.js';
+import studio from './studio-disk.cjs';
 import { ROLES } from '../../src/role-registry.js';
 
 const bytes = file => fs.statSync(file).blocks * 512;
@@ -22,11 +24,14 @@ async function fixture(t) {
   const runtime = join(dataRoot, 'runtime');
   const profileFile = join(base, 'config.json');
   const tasks = new Map();
-  const server = express().get('/api/brain/tasks/:id', (req,res) => {
-    const task = tasks.get(req.params.id);
-    if (task) res.json(task);
-    else res.sendStatus(404);
-  }).listen(0, '127.0.0.1');
+  const calls = [];
+  const db = {offline:false, query:async (_sql,[ids]) => {
+    calls.push(ids.length);
+    if (db.offline) throw Error('offline');
+    return {rows:ids.map(id => tasks.get(id)).filter(Boolean)};
+  }};
+  const server = express().use(express.json()).post('/api/brain/infra-status/studio-owners',
+    studioOwners(db)).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.onTestFinished(async () => {
     server.closeAllConnections();
@@ -45,10 +50,10 @@ async function fixture(t) {
     const record = put(join(dir,'request.json'), JSON.stringify({
       task_id:task, run_id:id, machine_id:machine, repo, branch:'cp-test', request_nonce:randomUUID(), account_id:'private',
     }));
-    tasks.set(task, {id:task, owner_role:role, payload:{executor:'codex',current_run_id:id}});
+    tasks.set(task, {id:task, owner_role:role, repo, payload:{executor:'codex',current_run_id:id}});
     return {dir, tree, record};
   }
-  return {run, roots, managed};
+  return {run, roots, managed, db, calls, tasks};
 }
 
 test('同一执行工具的两个责任 Agent 分列，QA 与开发汇总，硬链接只算未知一次，软链接不跟随', async t => {
@@ -79,4 +84,32 @@ test('缺失、异机、工具名、私有字段和无证据目录均不能归�
   expect(await usage.scanUsage(roots)).toEqual({
     agents:[{agent:'cpo',bytes:valid.record}], unknownBytes, partial:true,
   });
+});
+
+test('批量查询责任角色，重启后只重查归属，不重扫已有快照，同日最多三次', async t => {
+  const {run,roots,db,calls,managed,tasks} = await fixture(t);
+  for (let i=0;i<101;i++) run('cto');
+  const [first,second] = [...tasks.keys()];
+  tasks.delete(first);
+  tasks.get(second).repo = 'other/repo';
+  const now = Date.parse('2026-12-03T00:00:00Z');
+  let report;
+  const collect = hour => studio.collect({roots,now:now+hour*3600000,volume:managed}, r => { report=r; });
+  db.offline = true;
+  await collect(0);
+  expect(report.partial).toBe(true);
+  const before = report.unknownBytes;
+  put(join(managed,'after-snapshot'));
+  await collect(0.1);
+  expect(calls).toEqual([100]);
+  db.offline = false;
+  await collect(1);
+  expect(calls).toEqual([100,100,1]);
+  expect(report.partial).toBe(false);
+  expect(report.agents[0].bytes + report.unknownBytes).toBe(before);
+  expect(report.unknownBytes).toBeGreaterThan(0);
+  db.offline = true;
+  for (const hour of [24,25,26,27]) await collect(hour);
+  expect(calls.slice(3)).toEqual([100,100,100]);
+  expect(report.partial).toBe(true);
 });

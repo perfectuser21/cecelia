@@ -1,3 +1,4 @@
+import { studioOwners } from '../routes/studio-owners.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -63,9 +64,9 @@ it('Worker 首次健康响应不等扫描，后台实测磁盘后由 Brain 周�
   const task_id = randomUUID();
   const run_id = randomUUID();
   const repo = 'perfectuser21/cecelia';
-  const brain = express().get('/api/brain/tasks/' + task_id, (_req,res) => {
-    res.json({id:task_id, owner_role:'cto', payload:{current_run_id:run_id, base_repo:repo, executor:'codex'}});
-  }).listen(0,'127.0.0.1');
+  const brain = express().use(express.json()).post('/api/brain/infra-status/studio-owners', studioOwners({
+    query: async (_sql,[ids]) => ({rows:ids.includes(task_id) ? [{id:task_id, owner_role:'cto', repo}] : []}),
+  })).listen(0,'127.0.0.1');
   await once(brain, 'listening');
   t.onTestFinished(async () => {
     brain.closeAllConnections();
@@ -127,7 +128,7 @@ it('根目录恢复后同日可重新完成扫描，不重发增长告警', asyn
   const disk = () => ({blocks:100,bsize:1024**3,bavail:40});
   await studio.collect({roots:{...roots, profileFile:join(roots.dataRoot,'missing')}, now}, publish, disk);
   expect(reports.at(-1)).toMatchObject({alert:true, partial:true});
-  await studio.collect({roots,now:now+1000}, publish, disk);
+  await studio.collect({roots,now:now+3600000}, publish, disk);
   expect(reports.at(-1)).toMatchObject({alert:true,partial:false});
   expect(alerts).toHaveLength(1);
 });

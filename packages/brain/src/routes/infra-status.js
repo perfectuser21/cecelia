@@ -1,3 +1,4 @@
+import { studioOwners } from './studio-owners.js';
 import studio from '../../scripts/fleet-worker/studio-disk.cjs';
 import {getFleetStatus} from '../fleet-resource-cache.js';
 import {projectGpuObservation} from '../fleet-gpu-observation.js';
@@ -252,6 +253,8 @@ async function collectRemoteWindowsStats(server) {
     throw new Error('SSH connection failed');
   }
 }
+
+router.post('/studio-owners', studioOwners(pool));
 
 // GET /servers
 router.get('/servers', async (_req, res) => {

@@ -53,13 +53,13 @@ it('设备看板在离线时保留主机日报，并在刷新后区分陈旧数�
   expect(screen.getByText('cto').closest('li')).toHaveTextContent('11.0 GiB');
   expect(screen.getByText('vp_qa').closest('li')).toHaveTextContent('8.0 KiB');
   expect(screen.getByText('未知或共享').closest('li')).toHaveTextContent('512.0 MiB');
-  expect(screen.getByText('部分目录扫描失败，将重试')).toBeInTheDocument();
+  expect(screen.getByText('目录扫描或归属读取不完整')).toBeInTheDocument();
 
   const refresh = screen.getByRole('button', { name: 'Refresh' });
   fireEvent.click(refresh);
   expect(await screen.findByText('样本已过期')).toBeInTheDocument();
   expect(screen.queryByText('磁盘增长异常')).toBeNull();
-  expect(screen.queryByText('部分目录扫描失败，将重试')).toBeNull();
+  expect(screen.queryByText('目录扫描或归属读取不完整')).toBeNull();
   expect(screen.getByText('暂无对比样本')).toBeInTheDocument();
   fireEvent.click(refresh);
   expect(await screen.findByText('磁盘日报缺失')).toBeInTheDocument();

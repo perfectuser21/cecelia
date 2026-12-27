@@ -39,6 +39,20 @@ function readReport(file, now) {
   return missing;
 }
 
+function scanBudget(target, now) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const file = target + '.attempt-' + attempt;
+    try {
+      fs.writeFileSync(file, String(now), {flag:'wx', mode:0o600});
+      return true;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (now - Number(fs.readFileSync(file, 'utf8')) < 30 * 60_000) return false;
+    }
+  }
+  return false;
+}
+
 async function collect({ roots, now, volume }, publish, statfs = fs.statfsSync) {
   const directory = path.join(roots.dataRoot, 'studio-disk');
   fs.mkdirSync(directory, {recursive: true, mode: 0o700});
@@ -50,6 +64,7 @@ async function collect({ roots, now, volume }, publish, statfs = fs.statfsSync) 
     publish(current);
     if (!current.partial) return;
   }
+  if (!scanBudget(target, now)) return;
   const previousName = fs.readdirSync(directory)
     .filter(file => /^us-mac-m4-\d{4}-\d{2}-\d{2}\.json$/.test(file) && file < name).sort().pop();
   const previous = previousName ? readReport(path.join(directory, previousName), now) : missing;
@@ -59,16 +74,27 @@ async function collect({ roots, now, volume }, publish, statfs = fs.statfsSync) 
   const availableBytes = bavail * bsize;
   const deltaBytes = previous.sampledAt?.startsWith(day(now - 86400000))
     ? totalBytes - availableBytes - (previous.totalBytes - previous.availableBytes) : null;
+  const snapshotFile = target + '.usage';
+  let snapshot;
+  if (fs.existsSync(snapshotFile)) {
+    const meta = fs.lstatSync(snapshotFile);
+    if (!meta.isFile() || meta.uid !== process.getuid() || meta.mode & 0o077) throw Error('unsafe_snapshot');
+    snapshot = JSON.parse(fs.readFileSync(snapshotFile, 'utf8'));
+  }
+  const usage = await scanUsage(roots, snapshot, value => {
+    const temp = path.join(directory, randomUUID());
+    fs.writeFileSync(temp, JSON.stringify(value), {flag:'wx', mode:0o600});
+    fs.renameSync(temp, snapshotFile);
+  });
   const report = projectStudioDisk({
     machineId: STUDIO, sampledAt: new Date(now).toISOString(), totalBytes, availableBytes, deltaBytes,
     ...(current.status === 'fresh' ? current : {}),
-    ...await scanUsage(roots),
+    ...usage,
   }, now);
   if (report.status !== 'fresh') throw Error('invalid_report');
   const staged = path.join(directory, randomUUID());
   fs.writeFileSync(staged, JSON.stringify(report), { flag: 'wx', mode: 0o600 });
   try {
-    if (current.partial && report.partial) return publish(report);
     if (current.partial) {
       fs.renameSync(staged, target);
       return publish(report);
@@ -90,7 +116,7 @@ function createStudioSampler(roots, volume = '/System/Volumes/Data') {
   return (now = Date.now()) => {
     const report = projectStudioDisk(latest, now);
     if (!running && (report.status !== 'fresh' || report.partial) && now >= retryAfter) {
-      retryAfter = now + 300_000;
+      retryAfter = now + 30 * 60_000;
       try {
         const thread = new Worker(__filename, {
           workerData: { studioSample: { roots, now, volume } },
@@ -99,7 +125,7 @@ function createStudioSampler(roots, volume = '/System/Volumes/Data') {
         running = true;
         thread.on('message', result => {
           latest = result;
-          if (result.status === 'fresh') retryAfter = result.partial ? Date.now() + 15 * 60_000 : 0;
+          if (result.status === 'fresh') retryAfter = result.partial ? Date.now() + 30 * 60_000 : 0;
         });
         thread.on('error', () => console.warn('[studio-disk] sample failed'));
         thread.on('exit', () => { running = false; });

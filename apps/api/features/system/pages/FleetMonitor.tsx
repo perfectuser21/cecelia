@@ -143,7 +143,7 @@ function StudioDiskReport({ server }: { server: ServerStats }) {
         </span>
       </div>
       <h4 className="border-t border-slate-700 pt-2 text-slate-400">受管目录占用（按 Brain 责任角色）</h4>
-      {report.partial && <div className="text-amber-400">部分目录扫描失败，将重试</div>}
+      {report.partial && <div className="text-amber-400">目录扫描或归属读取不完整</div>}
       {report.agents.length === 0 && <div>无可确认的责任 Agent</div>}
       <ul className="space-y-1">
         {report.agents.map(({ agent, bytes }) => (

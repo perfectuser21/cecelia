@@ -28,20 +28,39 @@ function directory(root) {
   return real;
 }
 
-async function readAssignment(brain, id) {
-  const response = await fetch(brain + '/api/brain/tasks/' + id, {
-    redirect: 'error', signal: AbortSignal.timeout(5000),
-  });
-  if (response.status === 404) return null;
-  if (!response.ok) throw Error('task_read_failed');
-  const task = await response.json();
-  if (task?.id !== id) return null;
-  const role = task.assigned_to ?? task.owner_role;
-  if (!ROLES.has(role) || (task.owner_role && task.owner_role !== role)) return null;
-  return {role, repo:task.payload?.base_repo ?? task.payload?.repo};
+async function assignUsage(brain, snapshot) {
+  const totals = new Map();
+  let {partial, unknownBytes} = snapshot;
+  const jobs = snapshot.jobs;
+  for (let i = 0; i < jobs.length; i += 100) {
+    const batch = jobs.slice(i, i + 100);
+    try {
+      const response = await fetch(brain + '/api/brain/infra-status/studio-owners', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(batch.map(({id, repo}) => ({id, repo}))),
+        redirect:'error', signal:AbortSignal.timeout(5000),
+      });
+      if (!response.ok) throw Error('assignment_unavailable');
+      const roles = await response.json();
+      if (!Array.isArray(roles) || roles.length !== batch.length ||
+          roles.some(role => role !== null && !ROLES.has(role))) throw Error('invalid_assignments');
+      batch.forEach(({bytes}, index) => {
+        const role = roles[index];
+        if (role === null) unknownBytes += bytes;
+        else totals.set(role, (totals.get(role) ?? 0) + bytes);
+      });
+    } catch {
+      partial = true;
+      for (const job of jobs.slice(i)) unknownBytes += job.bytes;
+      break;
+    }
+  }
+  const agents = Array.from(totals, ([agent, bytes]) => ({agent, bytes}))
+    .sort((a, b) => b.bytes - a.bytes || a.agent.localeCompare(b.agent));
+  return {agents, unknownBytes, partial};
 }
 
-async function indexRuns(data, managed, brain, failed) {
+function indexRuns(data, managed, failed) {
   const owners = new Map();
   const tasks = new Map();
   function bind(dir, agent) {
@@ -67,11 +86,9 @@ async function indexRuns(data, managed, brain, failed) {
           const job = protectedRecord(path.join(runDir, 'request.json'), process.getuid());
           if (job.machine_id !== 'us-mac-m4' || job.task_id !== task || job.run_id !== run
               || typeof job.repo !== 'string' || !/^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(job.repo)) continue;
-          if (!tasks.has(task)) tasks.set(task, await readAssignment(brain, task));
-          const assignment = tasks.get(task);
-          const repos = [job.repo, 'https://github.com/' + job.repo];
-          if (job.repo.startsWith('perfectuser21/')) repos.push(job.repo.split('/')[1]);
-          const agent = assignment && (!assignment.repo || repos.includes(assignment.repo)) ? assignment.role : null;
+          const key = task + ':' + job.repo;
+          if (!tasks.has(key)) tasks.set(key, {id:task, repo:job.repo});
+          const agent = tasks.get(key);
           bind(runDir, agent);
           if (family !== 'coding-runs' || !managed) continue;
           if (job.repo === WORKSPACE_REPO || job.repo === TOONFLOW.repo) {
@@ -89,7 +106,7 @@ async function indexRuns(data, managed, brain, failed) {
   return owners;
 }
 
-async function scanUsage({dataRoot, worktrees, runtime, profileFile = PROFILE, profileUid = 0}) {
+async function scanUsage({dataRoot, worktrees, runtime, profileFile = PROFILE, profileUid = 0}, cached, save) {
   const totals = new Map();
   const hardLinks = new Set();
   let partial = false;
@@ -108,8 +125,11 @@ async function scanUsage({dataRoot, worktrees, runtime, profileFile = PROFILE, p
   } catch {
     failed();
   }
+  if (cached) return brain ? assignUsage(brain, cached) : {
+    agents:[], unknownBytes:cached.jobs.reduce((n, job) => n + job.bytes, cached.unknownBytes), partial:true,
+  };
   const roots = new Set([managed, data, resolve(worktrees), resolve(runtime)].filter(Boolean));
-  const owners = data && brain ? await indexRuns(data, managed, brain, failed) : new Map();
+  const owners = data && brain ? indexRuns(data, managed, failed) : new Map();
 
   const reportDir = data && path.join(data, 'studio-disk');
   function visit(file, owner, device) {
@@ -144,9 +164,10 @@ async function scanUsage({dataRoot, worktrees, runtime, profileFile = PROFILE, p
   for (const root of roots) visit(root, null);
   const unknownBytes = totals.get(null) ?? 0;
   totals.delete(null);
-  const agents = Array.from(totals, ([agent, bytes]) => ({agent, bytes}))
-    .sort((a, b) => b.bytes - a.bytes || a.agent.localeCompare(b.agent));
-  return {agents, unknownBytes, partial};
+  const jobs = Array.from(totals, ([job, bytes]) => ({...job, bytes}));
+  const snapshot = {jobs, unknownBytes, partial};
+  if (!partial) save?.(snapshot);
+  return assignUsage(brain, snapshot);
 }
 
 module.exports = {scanUsage, ROLES};
