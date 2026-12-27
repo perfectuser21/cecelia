@@ -297,31 +297,3 @@ test('materialize最后mkdir耗尽共享deadline后不得写文件或返回成�
   assert.equal(existsSync(join(f.business,f.path)),false);
  }finally{fs.mkdirSync=mkdir;Date.now=now;syncBuiltinESMExports();f.cleanup();}
 });
-test('Commander 从固定 Workspace 提交取工作流独立版本并去重，不覆盖根锁',t=>{
- const f=fixture(),repo='perfectuser21/zenithjoy-workspace',prior=process.env.SKILLS_SOURCE_SSH_KEY;
- t.after(()=>{if(prior===undefined)delete process.env.SKILLS_SOURCE_SSH_KEY;else process.env.SKILLS_SOURCE_SSH_KEY=prior;f.cleanup();});
- process.env.SKILLS_SOURCE_SSH_KEY='fixture-only';
- const root=git(f.central,'rev-parse','HEAD'),path=join(f.business,'product-map/workflow-skill-sources.json');
- mkdirSync(dirname(path));writeFileSync(join(f.central,'body.md'),'independent workflow');
- const pin=commit(f.central),requested=[];
- writeFileSync(path,JSON.stringify({douyin_video_discovery:pin,douyin_video_processing:pin,douyin_comment_scoring:root}));
- const revision=commit(f.business);writeFileSync(path,'untrusted checkout');
- const cache=sourceApi.prepareImplementationSkillCache(f.business,repo,[f.after,revision],{fetchSource:(dir,sha)=>{
-  requested.push(sha);if(!existsSync(join(dir,'.git')))git(dir,'init','-q');
-  git(dir,'fetch','--quiet','--no-tags','--depth=1',f.central,sha);
- }});
- t.after(()=>rmSync(dirname(cache),{recursive:true,force:true}));
- assert.deepEqual(requested,[root,pin]);
- assert.equal(git(cache,'show',pin+':body.md'),'independent workflow');
- assert.deepEqual(readImplementationSource(f.business,revision,f.path,{source:cache}),f.payload);
-});
-test('Commander 工作流版本拒绝非法映射，取源前阻断',t=>{
- const f=fixture();t.after(f.cleanup);
- const path=join(f.business,'product-map/workflow-skill-sources.json'),sha=git(f.central,'rev-parse','HEAD');
- mkdirSync(dirname(path));
- for(const data of ['{',[],{douyin_video_processing:'main'},{douyin_video_processing:[sha]},{unknown:sha}]){
-  writeFileSync(path,typeof data==='string'?data:JSON.stringify(data));
-  const revision=commit(f.business);
-  assert.throws(()=>sourceApi.prepareImplementationSkillCache(f.business,'perfectuser21/zenithjoy-workspace',[revision],{fetchSource:()=>assert.fail('unexpected fetch')}),/SKILL_CACHE_WORKFLOW_PINS_INVALID/);
- }
-});

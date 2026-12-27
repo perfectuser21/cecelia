@@ -15,6 +15,7 @@ export function foundationFixture(t,options={}){
  const repo='perfectuser21/zenithjoy-workspace',cache=join(root,'.skills-source'),skill='services/phone-adb-controller/skills/demo/SKILL.md',source='business-skills/demo/SKILL.md',host='services/phone-adb-controller/host.mjs',profilePath='services/phone-adb-controller/profiles/demo.json';
  const parentSkill=skill.replace('/demo/','/demo-parent/'),parentSource='business-skills/demo-parent/SKILL.md';
  const support=skill.replace('SKILL.md','references/method.md'),supportSource='business-skills/demo/references/method.md';
+ const workflowKey=options.archived?'douyin_video_processing':'demo';
  const content=options.native?'---\nname: demo\nmetadata:\n  version: 1.0.0\n  support_files:\n    - '+support+'\n---\nmethod':'fixed central skill\n';
  init(root);init(cache);put(cache,source,content);put(cache,parentSource,'parent');put(cache,supportSource,'reference');
  const entries=[{path:skill,source,sha256:hash(content)},{path:parentSkill,source:parentSource,sha256:hash('parent')},{path:support,source:supportSource,sha256:hash('reference')}];
@@ -24,7 +25,7 @@ export function foundationFixture(t,options={}){
  const profile={contract:{activities:[{key:'run'}]},profile:{files:{[host]:hash('export const host = "A";\n'),[skill]:hash(content)},skill_runtime:{activities:{run:{skill}}},leadgen:{method_repository:lock.repository,method_revision:central}}};
  if(options.registered){
   profile.schema_version=1;
-  profile.contract.workflow='demo';
+  profile.contract.workflow=workflowKey;
   const p=profile.profile;
   delete p.leadgen;
   p.adapter=host;
@@ -34,7 +35,7 @@ export function foundationFixture(t,options={}){
  }
  if(options.native){
   const p=profile.profile;
-  profile.schema_version=1;profile.contract.workflow='demo';
+  profile.schema_version=1;profile.contract.workflow=workflowKey;
   delete p.leadgen;delete p.files[host];
   p.commander={provider:'codex'};p.workflow_agent={workflow_skill:parentSkill};
   p.skill_source={repository:lock.repository,revision:central};p.files[parentSkill]=hash('parent');p.files[support]=hash('reference');
@@ -62,7 +63,7 @@ export function foundationFixture(t,options={}){
   put(cache,'distribution/catalog.json',JSON.stringify({version:1,profiles:{zenithjoy:{files:entries}}}));
   const current=commit(cache);
   put(root,'.skills-source.json',JSON.stringify({...lock,revision:current}));
-  if(options.pins!==false)put(root,'product-map/workflow-skill-sources.json',JSON.stringify(options.pins??{demo:central,other:current}));
+  if(options.pins!==false)put(root,'product-map/workflow-skill-sources.json',JSON.stringify(options.pins??{[workflowKey]:central,douyin_video_discovery:current}));
  }
  const activityContract={key:'run',implementation_bindings:[...rawHost,rawSkill]};
  const contract={runtime:{kind:'commander-foundation-v1',profile_ref:profileRef},activities:[activityContract],
@@ -72,8 +73,8 @@ export function foundationFixture(t,options={}){
  git(root,'remote','add','origin',`https://github.com/${repo}.git`);git(root,'update-ref','refs/remotes/origin/main',B);
  const normalized=(b,index)=>({...b,...(options.archived&&b.path===skill?{name:'demo',version:'1.0.0'}:{}),raw:b,revision:b.revision==='contract'?B:b.revision,scope:'activity',field:'implementation_bindings',index,status:'verified',content_sha256:b.digest?.slice(7)||hash(content),digest:b.digest||'sha256:'+hash(content),validation_scope:'reference_only',...(b.kind==='skill'?{resolved_source:{repo:lock.repository,path:entries.find(item=>item.path===b.path)?.source??source,revision:central}}:{})});
  const row=(n,payload,identity)=>({id:id(n),...identity,source_repo:repo,source_path:'contract.json',source_commit:B,payload,payload_sha256:pilotPlanHash({source:{repo,path:'contract.json',commit:B},payload})});
- const activity=row(2,{activity_id:id(3),definition_key:'demo.run',contract:activityContract,steps:[{step_id:id(4),locator:{activity_id:id(3),step_key:'verify'}}],implementation_bindings:[...rawHost,rawSkill].map(normalized)},{activity_id:id(3)});
- const workflow=row(1,{workflow_id:id(5),key:'demo',capability_id:id(6),contract,activities:[{slot_key:'run',source_ref:null,sequence_no:1,reference_id:id(7),activity_id:id(3),activity_version_id:id(2)}]},{workflow_id:id(5)});
+ const activity=row(2,{activity_id:id(3),definition_key:workflowKey+'.run',contract:activityContract,steps:[{step_id:id(4),locator:{activity_id:id(3),step_key:'verify'}}],implementation_bindings:[...rawHost,rawSkill].map(normalized)},{activity_id:id(3)});
+ const workflow=row(1,{workflow_id:id(5),key:workflowKey,capability_id:id(6),contract,activities:[{slot_key:'run',source_ref:null,sequence_no:1,reference_id:id(7),activity_id:id(3),activity_version_id:id(2)}]},{workflow_id:id(5)});
  const body={schema_version:1,scope:'zenithjoy',repo,revision:B,status:'verified',gaps:[],definitions:{workflows:[workflow],activities:[activity]},assertions:[null,id(4)].map((step,i)=>({id:id(10+i),journey_id:id(6),step_id:id(3),step_id_ref:step,cell_kind:'scenario',cell_key:`regression:${id(6)}:${step||'activity'}`,assertion_ref:'scripts/smoke/pilot.sh',assertion_revision:1}))};
  const seal=body=>{for(const r of [...body.definitions.workflows,...body.definitions.activities])r.payload_sha256=pilotPlanHash({source:{repo:r.source_repo,path:r.source_path,commit:r.source_commit},payload:r.payload});delete body.snapshot_sha256;return {...body,snapshot_sha256:pilotPlanHash(body)};};
  return {root,cache,repo,skill,source,content,host,profilePath,profile,profileRef,lock,A,B,central,git,put,commit,seal,snapshot:seal(body)};
@@ -81,7 +82,7 @@ export function foundationFixture(t,options={}){
 // 仅替身SQL边界；真实snapshot构建、发布计划和服务端证据校验函数都照常执行。
 export function snapshotDatabase(f){
  const s=f.snapshot,workflows=s.definitions.workflows.map(w=>({id:w.workflow_id,status:'active',source_repo:f.repo,current_definition_version_id:w.id}));
- const manifest={id:id(30),digest:'a'.repeat(64),manifest:{capabilities:[{key:'demo',brain_binding:{entity_type:'capability',entity_id:id(6),source_repo:f.repo,source_revision:f.B}}]}};
+ const manifest={id:id(30),digest:'a'.repeat(64),manifest:{capabilities:[{key:s.definitions.workflows[0].payload.key,brain_binding:{entity_type:'capability',entity_id:id(6),source_repo:f.repo,source_revision:f.B}}]}};
  return {async query(sql){let rows;
   if(sql==='SELECT current_database() name')rows=[{name:'cecelia'}];
   else if(sql.includes('FROM map_scope_repositories'))rows=[{scope_key:s.scope,repo:f.repo}];

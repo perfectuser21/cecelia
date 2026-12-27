@@ -135,7 +135,7 @@ test('独立版本的活动按固定档案执行，默认版本不同仍通过 C
  assert.equal(plan.assertion_plan_sha256,report.assertion_plan_sha256);
  assert.equal(receipt.verdict,'PASS');
 });
-for(const [label,pins] of [['缺清单',false],['缺本条',{other:'a'.repeat(40)}],['指错版本',{demo:'f'.repeat(40)}]]){
+for(const [label,pins] of [['缺清单',false],['缺本条',{douyin_video_discovery:'a'.repeat(40)}],['指错版本',{douyin_video_processing:'f'.repeat(40)}]]){
  test('独立版本拒绝'+label,async t=>{
   const f=foundationFixture(t,{native:true,archived:true,pins});
   await assert.rejects(run(f));
