@@ -418,3 +418,13 @@ describe('电商单项目只读授权', () => {
     expect(await call('submit_project_goal', { ...goal, project_id: local.id })).toMatchObject({ outcome: 'queued', task_id });
   });
 });
+
+it('可信受管退出公开固定原因与下一步，不透露回执和私有字段', async () => {
+  const {task, call}=fixture();
+  task.mockResolvedValueOnce({...row,status:'blocked',task_type:'codex_dev',blocked_reason:'managed_coding_worker_exited',
+    managed_coding_exit:{state:'verified_exited',secret:'机密'},payload:{current_run_id:randomUUID(),secret:'机密'}});
+  const data=await call('get_task_result',ref);
+  expect(data.task).toMatchObject({phase:'blocked',reason:'managed_coding_worker_exited',
+    diagnostic:{stage:'worker_execution',next_step:'review_execution_evidence'}});
+  expect(JSON.stringify(data)).not.toContain('机密');
+});
