@@ -15,6 +15,12 @@ from accepted_cleanup import Protect
 
 class ReferenceBatch(unittest.TestCase):
     def test_overlapping_close(self):
+        self.run_batch(False)
+
+    def test_unstable_batch(self):
+        self.run_batch(True)
+
+    def run_batch(self, unstable):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             with patch.dict(os.environ, HOME=str(base), CECELIA_REFERENCE_ROOTS=str(base / "extra")):
@@ -34,7 +40,10 @@ class ReferenceBatch(unittest.TestCase):
                 def observe(*args):
                     entered.set()
                     self.assertTrue(resume.wait(5))
-                    return original(*args)
+                    result = original(*args)
+                    if unstable and not (base / "extra" / "change").exists():
+                        (base / "extra" / "change").symlink_to(a)
+                    return result
 
                 with patch.object(references, "snapshot", side_effect=observe) as scans, ThreadPoolExecutor(3) as pool:
                     first = pool.submit(references.check, trees, a, state)
@@ -45,7 +54,11 @@ class ReferenceBatch(unittest.TestCase):
                             break
                         resume.wait(0.01)
                     resume.set()
-                    first.result()
+                    if unstable:
+                        with self.assertRaises(Protect):
+                            first.result()
+                    else:
+                        first.result()
                     for other in others:
                         with self.assertRaises(Protect):
                             other.result()
