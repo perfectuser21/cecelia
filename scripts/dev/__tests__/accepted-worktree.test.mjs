@@ -5,6 +5,7 @@ import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, wr
 import {join, resolve} from 'node:path';
 import {test} from 'node:test';
 import {nativeWorktreeFixture, WORKTREE_MANAGE} from './fixtures/native-worktree-fixture.mjs';
+import {useIsolatedProcessSnapshot} from './fixtures/scoped-process-fixture.mjs';
 
 const brain = resolve(WORKTREE_MANAGE, '../../../../packages/brain/scripts/cleanup-merged-worktrees.sh');
 const repo = 'perfectuser21/cecelia';
@@ -239,8 +240,7 @@ const apply = {CECELIA_WORKTREE_APPLY: '1'};
 
 test('每日入口仅接受开关值 1，异常值保留可回收的工作树', t => {
   const f = dailyFixture(t);
-  writeFileSync(join(f.bin, 'ps'), '#!/bin/sh\nprintf "fixture-process\\n"\n', {mode: 0o755});
-  writeFileSync(join(f.bin, 'lsof'), '#!/bin/sh\nprintf "p%s\\0fcwd\\0n%s\\0\\n" "$PPID" "$PWD"\n', {mode: 0o755});
+  useIsolatedProcessSnapshot(f);
   const {path} = f.add(817);
   for (const value of ['true', '01']) {
     const output = f.daily({CECELIA_WORKTREE_APPLY: value});
