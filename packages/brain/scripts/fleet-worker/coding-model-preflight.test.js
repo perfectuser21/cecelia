@@ -22,7 +22,9 @@ it('启动前要求匹配且受信的失败阻断 Hook', () => {
     let fn = runner.slice(start, end);
     fn = fn.replace(/const match = .*\.exec\(candidates\[0\]\.command\);/, `const match = candidates[0].command === ${JSON.stringify(command)} ? [null, ${JSON.stringify(hook)}] : null;`)
       .replace('stat.uid !== 0 || stat.mode & 0o022', '![0, process.getuid()].includes(stat.uid)');
-    const run = trust => spawnSync('/bin/bash', ['-c', `${fn}\nrequire_managed_model_hook`], {
+    const harness = join(root, 'check-hook.sh');
+    writeFileSync(harness, `${fn}\nrequire_managed_model_hook\n`);
+    const run = trust => spawnSync('/bin/bash', [harness], {
       env: { ...process.env, CODEX_BIN: cli, CODEX_HOME: root, PROJECT_ROOT: root, TEST_TRUST: trust }, encoding: 'utf8', timeout: 15000,
     });
     expect(run('trusted').status).toBe(0);
