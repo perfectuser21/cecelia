@@ -21,7 +21,7 @@ function fixture(changes: string[], options: { directorFailure?: boolean; missin
   };
   try {
     for (const path of ['scripts/quickcheck.sh', 'scripts/lib/quickcheck-lock.sh', 'scripts/lib/worktree-node-modules.sh',
-      'scripts/ci/run-basic-check.mjs', 'scripts/ci/ops-checks.mjs']) {
+      'scripts/ci/run-basic-check.mjs', 'scripts/ci/ops-checks.mjs', 'scripts/ci/collect-scoped-tests.mjs']) {
       mkdirSync(dirname(join(root, path)), { recursive: true }); copyFileSync(join(source, path), join(root, path));
     }
     cpSync(join(source, 'scripts/offline-eval'), join(root, 'scripts/offline-eval'), {
