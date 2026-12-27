@@ -1,6 +1,7 @@
 import { freezeDirectorScope } from './director-scope.js';
 import { isF1Request, resolveF1Scope } from './director-f1.js';
 import { z } from 'zod';
+import { requestDispatchWake } from '../lib/dispatch-wake.js';
 import { JOURNEY_ORGANIZATION_SQL } from '../lib/journey-organization.js';
 import { getRelease, lockReleaseTarget } from '../lib/release-index.js';
 import { requireFoundation, validateFoundationInput } from './contracts.js';
@@ -271,7 +272,7 @@ export async function directorRequest(pool, raw, env = process.env) {
   let grant = projectGrant(env, request);
   const denial = writeDenial(env, grant);
   if (denial) return unavailable(denial);
-  return foundationTransaction(pool, 'director-project:' + project_id, async db => {
+  const response = await foundationTransaction(pool, 'director-project:' + project_id, async db => {
     if (request.kind === 'coding') {
       const admission = await directorCodingAdmission(db, request, env, true);
       if (admission.reason !== 'admitted') return unavailable(admission.reason);
@@ -308,4 +309,6 @@ export async function directorRequest(pool, raw, env = process.env) {
     }
     throw error;
   });
+  if (request.kind === 'coding' && response.outcome === 'queued') requestDispatchWake('task-created');
+  return response;
 }
