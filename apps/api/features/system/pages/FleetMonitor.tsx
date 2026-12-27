@@ -142,8 +142,9 @@ function StudioDiskReport({ server }: { server: ServerStats }) {
           {delta === null ? '暂无对比样本' : `${delta > 0 ? '+' : ''}${formatBytes(delta)}`}
         </span>
       </div>
-      <h4 className="border-t border-slate-700 pt-2 text-slate-400">受管目录的 Agent 占用</h4>
-      {report.partial && <div className="text-amber-400">部分目录扫描失败</div>}
+      <h4 className="border-t border-slate-700 pt-2 text-slate-400">受管目录占用（按 Brain 责任角色）</h4>
+      {report.partial && <div className="text-amber-400">部分目录扫描失败，将重试</div>}
+      {report.agents.length === 0 && <div>无可确认的责任 Agent</div>}
       <ul className="space-y-1">
         {report.agents.map(({ agent, bytes }) => (
           <li key={agent} className="flex justify-between"><span>{agent}</span>{formatBytes(bytes)}</li>

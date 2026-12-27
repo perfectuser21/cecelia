@@ -5,6 +5,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { Worker, workerData, parentPort } = require('node:worker_threads');
 
+const {scanUsage, ROLES} = require('./studio-usage.cjs');
 const STUDIO = 'us-mac-m4';
 const day = time => new Date(time).toISOString().slice(0, 10);
 const bytes = value => Number.isSafeInteger(value) && value >= 0;
@@ -18,7 +19,7 @@ function projectStudioDisk(value, now = Date.now()) {
       || !bytes(totalBytes) || !totalBytes || !bytes(availableBytes) || availableBytes > totalBytes
       || !(deltaBytes === null || Number.isSafeInteger(deltaBytes))
       || !bytes(unknownBytes) || typeof partial !== 'boolean' || !Array.isArray(agents)
-      || agents.length > 3 || agents.some(row => !['codex','claude','grok'].includes(row?.agent) || !bytes(row.bytes))
+      || agents.length > ROLES.size || agents.some(row => !ROLES.has(row?.agent) || !bytes(row.bytes))
       || new Set(agents.map(row => row.agent)).size !== agents.length) return missing;
   return {
     status: day(time) === day(now) ? 'fresh' : 'stale',
@@ -38,18 +39,21 @@ function readReport(file, now) {
   return missing;
 }
 
-function collect({ roots, now, volume }, publish, statfs = fs.statfsSync) {
+async function collect({ roots, now, volume }, publish, statfs = fs.statfsSync) {
   const directory = path.join(roots.dataRoot, 'studio-disk');
   fs.mkdirSync(directory, {recursive: true, mode: 0o700});
   if (!fs.lstatSync(directory).isDirectory()) throw Error('invalid_report_directory');
   const name = STUDIO + '-' + day(now) + '.json';
   const target = path.join(directory, name);
   const current = readReport(target, now);
-  if (current.status === 'fresh') return publish(current);
+  if (current.status === 'fresh') {
+    publish(current);
+    if (!current.partial) return;
+  }
   const previousName = fs.readdirSync(directory)
     .filter(file => /^us-mac-m4-\d{4}-\d{2}-\d{2}\.json$/.test(file) && file < name).sort().pop();
   const previous = previousName ? readReport(path.join(directory, previousName), now) : missing;
-  if (previous.status === 'stale') publish(previous);
+  if (current.status === 'missing' && previous.status === 'stale') publish(previous);
   const { blocks, bsize, bavail } = statfs(volume);
   const totalBytes = blocks * bsize;
   const availableBytes = bavail * bsize;
@@ -57,18 +61,24 @@ function collect({ roots, now, volume }, publish, statfs = fs.statfsSync) {
     ? totalBytes - availableBytes - (previous.totalBytes - previous.availableBytes) : null;
   const report = projectStudioDisk({
     machineId: STUDIO, sampledAt: new Date(now).toISOString(), totalBytes, availableBytes, deltaBytes,
-    ...require('./studio-usage.cjs').scanUsage(roots),
+    ...(current.status === 'fresh' ? current : {}),
+    ...await scanUsage(roots),
   }, now);
   if (report.status !== 'fresh') throw Error('invalid_report');
   const staged = path.join(directory, randomUUID());
   fs.writeFileSync(staged, JSON.stringify(report), { flag: 'wx', mode: 0o600 });
   try {
+    if (current.partial && report.partial) return publish(report);
+    if (current.partial) {
+      fs.renameSync(staged, target);
+      return publish(report);
+    }
     fs.linkSync(staged, target);
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     return publish(readReport(target, now));
   } finally {
-    fs.unlinkSync(staged);
+    if (fs.existsSync(staged)) fs.unlinkSync(staged);
   }
   publish(report, report.alert);
 }
@@ -79,7 +89,7 @@ function createStudioSampler(roots, volume = '/System/Volumes/Data') {
   let retryAfter = 0;
   return (now = Date.now()) => {
     const report = projectStudioDisk(latest, now);
-    if (!running && report.status !== 'fresh' && now >= retryAfter) {
+    if (!running && (report.status !== 'fresh' || report.partial) && now >= retryAfter) {
       retryAfter = now + 300_000;
       try {
         const thread = new Worker(__filename, {
@@ -87,13 +97,12 @@ function createStudioSampler(roots, volume = '/System/Volumes/Data') {
           resourceLimits: { maxOldGenerationSizeMb: 128 },
         });
         running = true;
-        const timeout = setTimeout(() => thread.terminate(), 120_000).unref();
         thread.on('message', result => {
           latest = result;
-          if (result.status === 'fresh') retryAfter = 0;
+          if (result.status === 'fresh') retryAfter = result.partial ? Date.now() + 15 * 60_000 : 0;
         });
         thread.on('error', () => console.warn('[studio-disk] sample failed'));
-        thread.on('exit', () => { clearTimeout(timeout); running = false; });
+        thread.on('exit', () => { running = false; });
         thread.unref();
       } catch {
         console.warn('[studio-disk] sampler unavailable');

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import attempts from '../../scripts/fleet-worker/attempt-runner.cjs';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,29 +25,33 @@ function fixture(t) {
   const runtime = join(dataRoot, 'runtime');
   for (const dir of [worktrees, runtime, join(dataRoot, 'state')]) fs.mkdirSync(dir);
   fs.writeFileSync(join(worktrees, 'private-directory-name'), 'data');
-  return {dataRoot, worktrees, runtime};
+  const profileFile = join(dataRoot,'profile.json');
+  const managed = join(dataRoot, 'managed');
+  fs.mkdirSync(managed);
+  fs.writeFileSync(profileFile, JSON.stringify({worktree_root:managed, brain_url:'http://127.0.0.1:1'}));
+  return {dataRoot, worktrees, runtime, profileFile, profileUid:process.getuid()};
 }
 
-it('仅按同机相邻 UTC 日比较，重启读回当天唯一告警，陈旧和缺失不同', t => {
+it('仅按同机相邻 UTC 日比较，重启读回当天唯一告警，陈旧和缺失不同', async t => {
   const roots = fixture(t);
   const start = Date.parse('2026-01-31T23:59:00Z');
   const alerts = [];
-  function sample(minutes, available) {
+  async function sample(minutes, available) {
     const now = start + minutes * 60_000;
     let result;
-    studio.collect({roots, now}, (report, notify) => {
+    await studio.collect({roots, now}, (report, notify) => {
       if (notify) alerts.push(report);
       result = report;
     }, () => ({blocks: 100, bsize: 1024 ** 3, bavail: available}));
     return result;
   }
-  expect(sample(0, 80).deltaBytes).toBeNull();
-  const first = sample(1, 70);
+  expect((await sample(0, 80)).deltaBytes).toBeNull();
+  const first = await sample(1, 70);
   expect(first).toMatchObject({status:'fresh', alert:true, deltaBytes:10 * 1024 ** 3});
-  expect(sample(31, 60)).toEqual(first);
+  expect(await sample(31, 60)).toEqual(first);
   expect(alerts).toEqual([first]);
   expect(studio.projectStudioDisk(first, start + 2 * 86400000).status).toBe('stale');
-  expect(sample(2881, 20)).toMatchObject({deltaBytes:null, alert:false});
+  expect(await sample(2881, 20)).toMatchObject({deltaBytes:null, alert:false});
   for (const bad of [null, {...first, machineId:'other'}, {...first, agents:[{agent:'/private',bytes:1}]}]) {
     expect(studio.projectStudioDisk(bad, start + 60000)).toEqual({status:'missing'});
   }
@@ -57,17 +60,28 @@ it('仅按同机相邻 UTC 日比较，重启读回当天唯一告警，陈旧�
 it('Worker 首次健康响应不等扫描，后台实测磁盘后由 Brain 周期缓存送达机器看板接口', async t => {
   const roots = fixture(t);
   const machineId = 'us-mac-m4';
-  const attempt_id = randomUUID();
+  const task_id = randomUUID();
   const run_id = randomUUID();
-  const tree = join(roots.worktrees, attempt_id);
-  fs.mkdirSync(tree);
+  const repo = 'perfectuser21/cecelia';
+  const brain = express().get('/api/brain/tasks/' + task_id, (_req,res) => {
+    res.json({id:task_id, owner_role:'cto', payload:{current_run_id:run_id, base_repo:repo, executor:'codex'}});
+  }).listen(0,'127.0.0.1');
+  await once(brain, 'listening');
+  t.onTestFinished(async () => {
+    brain.closeAllConnections();
+    await new Promise(resolve => brain.close(resolve));
+  });
+  const managed = join(roots.dataRoot, 'managed');
+  fs.writeFileSync(roots.profileFile, JSON.stringify({
+    worktree_root:managed, brain_url:'http://127.0.0.1:' + brain.address().port,
+  }));
+  const tree = join(managed, 'registered-products', repo, task_id, run_id, 'repository');
+  const run = join(roots.dataRoot, 'coding-runs', task_id, run_id);
+  for (const dir of [tree,run]) fs.mkdirSync(dir,{recursive:true});
   const artifact = join(tree, 'private-task');
   fs.writeFileSync(artifact, Buffer.alloc(8192, 1));
-  const store = attempts.createFileAttemptStateStore({stateRoot: join(roots.dataRoot, 'state')});
-  await store.save({
-    attempt_id, run_id, worker_id: machineId, provider: 'codex',
-    workspace: {owner: {attempt_id, run_id}, path: tree, admin_path: join(roots.worktrees, '.admin', attempt_id + '.git')},
-  });
+  const record = join(run, 'request.json');
+  fs.writeFileSync(record, JSON.stringify({task_id,run_id,repo,machine_id:machineId}), {mode:0o600});
   await seedExecutionDirectoryFixture({machineIds:[machineId]});
   const server = worker.createFleetWorkerServer({
     machineId, platform:'darwin', studioRoots: roots, studioVolume: roots.dataRoot,
@@ -96,7 +110,24 @@ it('Worker 首次健康响应不等扫描，后台实测磁盘后由 Brain 周�
   const {blocks, bsize} = fs.statfsSync(roots.dataRoot);
   expect(report).toEqual(await health());
   expect(report).toMatchObject({machineId, status:'fresh', totalBytes:blocks*bsize, partial:false});
-  expect(report.agents).toEqual([{agent:'codex', bytes:fs.statSync(artifact).blocks * 512}]);
+  expect(report.agents).toEqual([{agent:'cto', bytes:(fs.statSync(artifact).blocks + fs.statSync(record).blocks) * 512}]);
   expect(report.unknownBytes).toBeGreaterThan(0);
   expect(JSON.stringify(report)).not.toContain('private');
 }, 10000);
+
+it('根目录恢复后同日可重新完成扫描，不重发增长告警', async t => {
+  const roots = fixture(t);
+  const now = Date.parse('2026-12-01T08:00:00Z');
+  const reports = [], alerts = [];
+  const publish = (report,notify) => {
+    reports.push(report);
+    if (notify) alerts.push(report);
+  };
+  await studio.collect({roots, now:now-86400000}, publish, () => ({blocks:100,bsize:1024**3,bavail:90}));
+  const disk = () => ({blocks:100,bsize:1024**3,bavail:40});
+  await studio.collect({roots:{...roots, profileFile:join(roots.dataRoot,'missing')}, now}, publish, disk);
+  expect(reports.at(-1)).toMatchObject({alert:true, partial:true});
+  await studio.collect({roots,now:now+1000}, publish, disk);
+  expect(reports.at(-1)).toMatchObject({alert:true,partial:false});
+  expect(alerts).toHaveLength(1);
+});
