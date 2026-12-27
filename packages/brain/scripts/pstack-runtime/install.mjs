@@ -21,16 +21,13 @@ const directory = join(releases, revision);
 const command = join(base, 'bin', 'pstack-runtime.mjs');
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 mkdirSync(join(base, 'bin'), { recursive: true, mode: 0o700 });
-for (const name of ['cli.mjs', 'workspace.mjs', 'adapter.mjs', 'guard.mjs', 'launch.mjs', 'supervise.mjs']) {
-  const body = git('show', revision + ':packages/brain/scripts/pstack-runtime/' + name) + '\n';
-  const output = join(directory, name);
-  try {
-    writeFileSync(output, body, { flag: 'wx', mode: 0o500 });
-  } catch (error) {
-    if (error.code !== 'EEXIST' || readFileSync(output, 'utf8') !== body) throw error;
-  }
-}
 const entry = join(directory, 'cli.mjs');
+const body = git('show', revision + ':packages/brain/scripts/pstack-runtime/cli.mjs') + '\n';
+try {
+  writeFileSync(entry, body, { flag: 'wx', mode: 0o500 });
+} catch (error) {
+  if (error.code !== 'EEXIST' || readFileSync(entry, 'utf8') !== body) throw error;
+}
 try {
   if (!readlinkSync(command).startsWith(releases + '/')) throw Error('unmanaged_install');
 } catch (error) {
