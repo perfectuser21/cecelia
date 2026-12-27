@@ -91,11 +91,22 @@ test "$root" = "$(readlink -f /opt/cecelia-director/current)"`;
   };
 }
 
-export async function verifyDirectorDelivery(task, pr, { changes = changed, observe = readCurrent, machine } = {}) {
+function projectlessHeaded(task) {
+  const p = task.payload, candidate = task.result?.ship_candidate;
+  return task.project_id == null && task.status === 'in_progress' && task.task_type === 'dev'
+    && task.executor_kind === 'headed-session' && !requiresDirectorRead(task)
+    && p?.headed_manual === 'true' && p.orchestrator === 'headed-session'
+    && p.work_kind === 'coding_mutation' && p.repo === 'cecelia' && typeof task.claimed_by === 'string'
+    && task.claimed_by.length > 0 && task.result?.coding_pathway_selection?.actor === task.claimed_by
+    && candidate?.actor === task.claimed_by && candidate.task_id === task.id;
+}
+
+export async function verifyDirectorDelivery(task, pr, { changes = changed, observe = readCurrent, machine, standalone } = {}) {
   const merge = pr.mergeCommit?.oid;
   const touched = await changes(merge).catch(() => refuse('DIRECTOR_SCOPE_UNKNOWN'));
   if (!touched && !requiresDirectorRead(task)) return null;
   const candidate = task.result?.ship_candidate;
+  if (standalone && projectlessHeaded(task)) return standalone();
   if (!uuid.test(task.id) || !uuid.test(task.project_id) || candidate?.task_id !== task.id
     || candidate.repo !== 'perfectuser21/cecelia' || candidate.head_sha !== pr.headRefOid
     || candidate.pr_url !== pr.url || !sha.test(merge) || !sha.test(pr.headRefOid)) refuse('DIRECTOR_REQUEST_MISMATCH');
@@ -141,8 +152,25 @@ export async function directorCompletion(task, pr, patch, verifyDirector = verif
       VALUES ($1,'director_machine_consumed',$2::jsonb)`, [task.id, director_delivery]);
     return { director_delivery };
   });
-  const receipt = machine ? await verifyDirector(task, pr, { machine }) : await verifyDirector(task, pr);
+  const standalone = options.db && projectlessHeaded(task) && (async () => {
+    const { assertHeadedQaRoute, readDispatchRoutingReceipt } = await import('./dispatch-receipt-authority.js');
+    const route = await assertHeadedQaRoute(options.db, task);
+    const locked = await readDispatchRoutingReceipt(options.db, task, { latest: true, lock: true });
+    if (!isDeepStrictEqual(route, locked)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
+    const candidate = task.result.ship_candidate;
+    if (pr.state !== 'MERGED' || pr.baseRefName !== 'main' || pr.isCrossRepository !== false
+      || pr.headRefName !== task.payload.branch || candidate.branch !== task.payload.branch
+      || route.id !== task.payload.routing_receipt_id) refuse('DIRECTOR_REQUEST_MISMATCH');
+    const evidence = checked();
+    const { verifyProjectlessDirectorRuntime } = await import('./director-runtime-proof.js');
+    const director_runtime = await verifyProjectlessDirectorRuntime(task, pr);
+    const after = await assertHeadedQaRoute(options.db, task);
+    if (!isDeepStrictEqual(route, after)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
+    return { director_runtime, ...evidence };
+  });
+  const receipt = machine || standalone ? await verifyDirector(task, pr, { machine, standalone }) : await verifyDirector(task, pr);
   if (!receipt && !required) return null;
+  if (receipt?.director_runtime && standalone) return receipt;
   if (!receipt?.director_delivery) refuse('DIRECTOR_DELIVERY_MISSING');
   return { director_delivery: receipt.director_delivery, ...checked() };
 }

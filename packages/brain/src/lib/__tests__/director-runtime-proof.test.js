@@ -63,3 +63,24 @@ it('候选不属于原任务时不探测宿主', async () => {
     { env: { GIT_SHA: git_sha, ENV_REGION: 'us' }, release })).rejects.toMatchObject({ code: 'DIRECTOR_REQUEST_MISMATCH' });
   expect(release).not.toHaveBeenCalled();
 });
+
+it('无项目原单证明绑定任务、原路由与真实运行版本', async () => {
+  const { verifyProjectlessDirectorRuntime } = await import('../director-runtime-proof.js');
+  const original = { ...task, project_id: null, status:'in_progress', task_type:'dev', executor_kind:'headed-session',
+    claimed_by:'owner', payload:{routing_receipt_id:'31e4b46a-d673-4dc6-a535-28e90bb92be6'} };
+  const options = { env:{ GIT_SHA:git_sha, ENV_REGION:'us' }, observe:async()=>({version,invocation}),
+    release:async()=>deployment, changed:()=>false,
+    probe:async()=>({projectless:true,schema:true,crossProjectDenied:true}) };
+  const proof=await verifyProjectlessDirectorRuntime(original,pr,options);
+  expect(proof).toMatchObject({task_id:original.id,route_id:original.payload.routing_receipt_id,actor:'owner',
+    head_sha:pr.headRefOid,merge_sha:pr.mergeCommit.oid,pr_number:7428,director_sha:version});
+  expect(proof).not.toHaveProperty('director_delivery');
+  for (const patch of [{project_id:task.project_id},{claimed_by:'$(id)'},{status:'queued'},
+    {payload:{routing_receipt_id:'invalid'}}]) {
+    await expect(verifyProjectlessDirectorRuntime({...original,...patch},pr,options))
+      .rejects.toMatchObject({code:'DIRECTOR_REQUEST_MISMATCH'});
+  }
+  await expect(verifyProjectlessDirectorRuntime(original,pr,{...options,
+    probe:async()=>({projectless:true,schema:true,crossProjectDenied:false})}))
+    .rejects.toMatchObject({code:'DIRECTOR_RUNTIME_UNVERIFIED'});
+});

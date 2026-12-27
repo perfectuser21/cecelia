@@ -26,3 +26,28 @@ it.each([
   await expect(verifyDirectorDelivery({...task,...patch},pr,{changes:async()=>true,standalone,observe:async()=>({version:'b'.repeat(40),events:[]})})).rejects.toThrow();
   expect(standalone).not.toHaveBeenCalled();
 });
+
+it('Brain 完成入口锁定原路由并返回已绑定的运行证明', async () => {
+  const base='b'.repeat(40);
+  const route={id:task.payload.routing_receipt_id,task_id:task.id,superseded:false,has_v2_run:false,
+    router_version:'work-router-v1',map_scope_validation_version:'active-business-node-v1',work_kind:'coding_mutation',canonical_task_type:'dev',pipeline:'headed_development',
+    orchestrator:'headed-session',change_kind:'feature',repo:'cecelia',impact_contract_required:true,
+    evidence:{base_sha:base,branch:'cp-projectless'}};
+  const query=vi.fn(async()=>({rows:[route]}));
+  vi.doMock('../director-runtime-proof.js',()=>({verifyProjectlessDirectorRuntime:async()=>({task_id:task.id})}));
+  const {directorCompletion}=await import('../director-delivery.js');
+  const identity={schema_version:1,task_id:task.id,actor:'owner',repo:'perfectuser21/cecelia',pr_number:7550,
+    pr_url:pr.url,head_sha:pr.headRefOid};
+  const full={...task,payload:{...task.payload,base_sha:base,change_kind:'feature'},result:{...task.result,ship_candidate:{...task.result.ship_candidate,...identity,branch:'cp-projectless',
+    stage:'candidate',pr_state:'OPEN',merged:false}}};
+  const merged={...pr,state:'MERGED',baseRefName:'main',headRefName:'cp-projectless',isCrossRepository:false};
+  const patch={ship_terminal:{...identity,pr_state:'MERGED',merge_sha:pr.mergeCommit.oid,pending_criteria:[]},
+    handoff:{schema_version:1,task_id:task.id,verdict:'PASS',artifacts:{pr_urls:[pr.url]}}};
+  const verify=(t,p,opts)=>verifyDirectorDelivery(t,p,{...opts,changes:async()=>true});
+  const result=await directorCompletion(full,merged,patch,verify,{db:{query}});
+  expect(result).toMatchObject({director_runtime:{task_id:task.id},...patch});
+  expect(result).not.toHaveProperty('director_delivery');
+  expect(query).toHaveBeenCalledTimes(3);
+  expect(query.mock.calls[1][0]).toContain('FOR UPDATE OF receipt NOWAIT');
+  vi.doUnmock('../director-runtime-proof.js');
+});
