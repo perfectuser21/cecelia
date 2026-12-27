@@ -282,3 +282,16 @@ prepare_f1_scope_policy() {
         fi
     fi
 }
+
+coding_task_scope_context() {
+        if jq -e '.payload.director_coding_scope.domain_version == 1' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
+            echo '本单使用服务端冻结的受限写域。只可变更下列精确文件或目录内的文件；公共版本声明不在本单写域。若任务需要域外变更，停止并报告范围不足。'
+            echo '专属新增测试目录只允许 .test.mjs 文件，必需 CI 会递归收集；其他写入会被拒绝。'
+            echo '依赖安装只允许写各工作区的 node_modules；如需 npm ci，请将 npm_config_cache 和 npm_config_logs_dir 指向当前仓库 node_modules 下的缓存目录，并使用 --ignore-scripts。'
+            if [[ $(jq -r '.payload.director_coding_scope.domain' <<< "$TASK_SNAPSHOT") == worktree_tests ]]; then
+                echo '受管 Mac 沙箱限制系统 ps；工作树测试先运行本次新增用例，完整文件由必需 CI 执行，不得放宽权限。'
+            fi
+            jq -r '.payload.director_coding_scope | (.exact_paths[] | "文件: " + .), (.path_prefixes[] | "目录: " + .)' <<< "$TASK_SNAPSHOT"
+        fi
+        echo '原请求明确允许无剩余问题时无改动，且调查已有证据时，可向原单 result 写 coding_no_change_proposal：schema_version=pstack-no-change-proposal/v1、task_id=原单 id、run_id=当前运行、actor=原 claimed_by、base_sha=原固定基线、verdict=review_requested、evidence=调查证据摘要。该提议仅交独立验收，不能自行结单；完成提议后正常结束本轮。'
+}
