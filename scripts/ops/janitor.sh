@@ -883,9 +883,21 @@ def candidates():
     return result
 
 
+def reject_constant(value):
+    raise ValueError("JSON 数值无效")
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("JSON 字段重复")
+    return obj
+
+
 def no_open_pr(branch):
-    response = json.loads(run("gh", "api", "graphql", "--hostname", "github.com",
-                              "-f", "query=" + QUERY, "-f", "branch=" + branch))
+    raw = run("gh", "api", "graphql", "--hostname", "github.com",
+              "-f", "query=" + QUERY, "-f", "branch=" + branch)
+    response = json.loads(raw, parse_constant=reject_constant, object_pairs_hook=unique_object)
     repo = response["data"]["repository"]
     count = repo["pullRequests"]["totalCount"]
     if "errors" in response or repo["nameWithOwner"] != REPO or type(count) is not int or count < 0:
