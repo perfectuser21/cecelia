@@ -49,3 +49,19 @@ it('成功响应正文不能伪造明确拒绝',async()=>{
  const fetchFn=vi.fn(async()=>({ok:true,status:202,json:async()=>({status:'rejected',http_status:403})}));
  await expect(submitManagedPrUpdate({repo:'perfectuser21/cecelia',number:7,head:'a'.repeat(40)},{tokenFn:async()=>'fixture',fetchFn})).resolves.toEqual({status:'submitted'});
 });
+it.each(['evil.example/repo','perfectuser21/cecelia@evil.example','perfectuser21/cecelia/../../evil','perfectuser21/other'])('拒绝越权仓库 %s 且不读取凭据',async repo=>{
+ const tokenFn=vi.fn(async()=> 'fixture'),fetchFn=vi.fn(async()=>{throw Error('unexpected network');}),deps={tokenFn,fetchFn};
+ const head='a'.repeat(40);
+ await expect(submitManagedPrUpdate({repo,number:7,head},deps)).rejects.toThrow('MANAGED_PR_UPDATE_UNCONFIRMED');
+ await expect(readManagedPrUpdateCommit({repo,head},deps)).rejects.toThrow('MANAGED_PR_UPDATE_UNCONFIRMED');
+ await expect(isManagedPrUpdateAncestor({repo,ancestor:head,head},deps)).rejects.toThrow('MANAGED_PR_UPDATE_UNCONFIRMED');
+ expect(tokenFn).not.toHaveBeenCalled();expect(fetchFn).not.toHaveBeenCalled();
+});
+it('拒绝非法 PR 或 SHA，禁止将 URL 控制字符带入请求',async()=>{
+ const tokenFn=vi.fn(async()=> 'fixture'),fetchFn=vi.fn(async()=>{throw Error('unexpected network');}),deps={tokenFn,fetchFn};
+ const repo='perfectuser21/cecelia',head='a'.repeat(40);
+ await expect(submitManagedPrUpdate({repo,number:'7/../../evil',head},deps)).rejects.toBeTruthy();
+ await expect(readManagedPrUpdateCommit({repo,head:`${head}?redirect=https://evil.example`},deps)).rejects.toBeTruthy();
+ await expect(isManagedPrUpdateAncestor({repo,ancestor:'../evil',head},deps)).rejects.toBeTruthy();
+ expect(tokenFn).not.toHaveBeenCalled();expect(fetchFn).not.toHaveBeenCalled();
+});

@@ -4,9 +4,12 @@ const fail=()=>{throw Error('MANAGED_PR_UPDATE_UNCONFIRMED');};
 async function request(repo,path,method='GET',body,deps={}) {
  if((process.env.NODE_ENV==='test'||process.env.VITEST||process.env.NODE_TEST_CONTEXT)&&(!deps.tokenFn||!deps.fetchFn))fail();
  const {tokenFn=resolveGitHubToken,fetchFn=globalThis.fetch}=deps;
- if(!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(repo))fail();
+ if(repo!=='perfectuser21/cecelia')fail();
+ if(method==='PUT'?!/^pulls\/[1-9][0-9]*\/update-branch$/.test(path)
+  :method!=='GET'||!/^(?:git\/commits\/[a-f0-9]{40}|compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40})$/.test(path))fail();
+ const target=new URL('https://api.github.com');target.pathname=`/repos/perfectuser21/cecelia/${path}`;
  const token=await tokenFn();if(!token)fail();
- const res=await fetchFn(`https://api.github.com/repos/${repo}/${path}`,{method,redirect:'error',signal:AbortSignal.timeout(10000),
+ const res=await fetchFn(target,{method,redirect:'error',signal:AbortSignal.timeout(10000),
   headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token}`,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
  if(method==='PUT'&&[403,422].includes(res.status)&&res.ok===false)return {status:'rejected',http_status:res.status};
  if(!res.ok)fail();if(method==='PUT')return {status:'submitted'};return res.json();
