@@ -114,3 +114,24 @@ test('daily 按实际结果统计开发残留和会话，不将卷用量变化�
     for (const path of stale) assert.equal(existsSync(path), cleaned === 0);
   }
 });
+
+test('daily 会话和开发残留删除失败时不把检测数当成清理数', t => {
+  const {f, run} = dailyFixture(t);
+  const projects = join(f.home, '.claude/projects');
+  mkdirSync(projects, {recursive: true});
+  const paths = [join(f.repo, '.dod-old'), join(projects, 'old.jsonl')];
+  for (const path of paths) {
+    writeFileSync(path, '保留');
+    utimesSync(path, 1, 1);
+  }
+  try {
+    for (const dir of [projects, f.repo]) chmodSync(dir, 0o555);
+    const result = run();
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /\[FAIL\] 步骤3: 检测 1 个 JSONL 文件 \/ 清理 0/);
+    assert.match(result.stdout, /\[FAIL\] 步骤7: 检测 1 个残留文件 \/ 清理 0/);
+    for (const path of paths) assert.ok(existsSync(path));
+  } finally {
+    for (const dir of [projects, f.repo]) chmodSync(dir, 0o755);
+  }
+});
