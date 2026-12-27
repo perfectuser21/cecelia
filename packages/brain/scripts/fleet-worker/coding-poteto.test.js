@@ -238,7 +238,6 @@ describe('正式 Poteto Launcher',()=>{
       setWorkspaceResume({schema_version:'managed-workspace-resume/v2',task_id:job.task_id,old_run_id:oldRun,new_run_id:job.run_id,
         old_machine_id:job.machine_id,old_account_id:job.account_id,claimed_by:'brain-tick-7',claim_epoch:'fixture-epoch',repo:job.repo,branch:job.branch,base_sha:base,scope,files:[],
         review_evidence:{workspace_clean:true},pr:{repo:job.repo,branch:job.branch,base,number:42,url:`https://github.com/${job.repo}/pull/42`,head,main,merge_base:merge,files:[{path:relative,status:'modified'}]}});
-      // 离线夹具仅替换抓取目的地；Git、launcher 及恢复逻辑均为真实入口。
       const usage=join(release,'packages/brain/scripts/codex-bridge/managed-usage.sh');let text=fs.readFileSync(usage,'utf8');
       const needle="'--',`https://github.com/${m.repo}.git`";expect(text).toContain(needle);text=text.replace(needle,"'--',"+JSON.stringify(old));fs.writeFileSync(usage,text);
       execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-C',release,'add','--','packages/brain/scripts/codex-bridge/managed-usage.sh']);

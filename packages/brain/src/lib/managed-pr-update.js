@@ -9,6 +9,7 @@ import { runtimeOwners } from './slot-ownership-count.js';
 import { inspectManagedCodingRun } from '../execution-directory/coding-worker.js';
 import { readManagedPrResumeGithub } from './managed-pr-resume-github.js';
 import { validatePrSnapshot } from './managed-workspace-pr-evidence.js';
+import { readPrUpdateActionState,orderPrUpdateReservations } from './managed-pr-update-state.js';
 import { submitManagedPrUpdate,readManagedPrUpdateCommit,isManagedPrUpdateAncestor } from './managed-pr-update-github.js';
 const fail=()=>{throw Object.assign(Error('MANAGED_PR_UPDATE_UNCONFIRMED'),{code:'MANAGED_PR_UPDATE_UNCONFIRMED'});};
 const sha=x=>/^[a-f0-9]{40}$/.test(x??'');
@@ -18,15 +19,17 @@ export async function readManagedPrUpdateStatus(pool,{taskId,oldHead,actionId}) 
   ||Boolean(oldHead)===Boolean(actionId)||(oldHead&&(typeof oldHead!=='string'||!sha(oldHead)))
   ||(actionId&&(typeof actionId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(actionId))))fail();
  const {rows}=await pool.query(`SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_reserved'
-   AND (($2::text IS NOT NULL AND payload->>'old_head'=$2) OR ($3::text IS NOT NULL AND payload->>'action_id'=$3))`,[taskId,oldHead??null,actionId??null]);
- if(rows.length>1)fail();if(!rows.length)return {status:'not_found'};
- const reservation=rows[0].payload;
- const verified=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_verified' AND payload->>'action_id'=$2",[taskId,reservation.action_id]);
- if(verified.rowCount>1)fail();return verified.rowCount?{status:'verified',proof:verified.rows[0].payload}:{status:'pending',action_id:reservation.action_id};
+   AND (($2::text IS NOT NULL AND payload->>'old_head'=$2) OR ($3::text IS NOT NULL AND payload->>'action_id'=$3)) ORDER BY created_at,id`,[taskId,oldHead??null,actionId??null]);
+ if(!rows.length)return {status:'not_found'};if(actionId&&rows.length!==1)fail();
+ if(rows.some(row=>row.payload?.task_id!==taskId))fail();
+ const ordered=oldHead?orderPrUpdateReservations(rows):rows;
+ const actions=[];for(const row of ordered)actions.push({action_id:row.payload.action_id,...await readPrUpdateActionState(pool,row.payload)});
+ if(actions.length===1){const {action_id,...rest}=actions[0];return rest.status==='verified'?rest:actions[0];}
+ return {...actions.at(-1),actions};
 }
 export async function updateManagedPrBranch({pool,input},options={}) {
- const report=validateNoChangeInput(input),{expected_main,...prReport}=report;
- if(!sha(expected_main)||!prReport.pr)fail();
+ const report=validateNoChangeInput(input),{expected_main,retry_of_action_id,...prReport}=report;
+ if(!sha(expected_main)||!prReport.pr||(retry_of_action_id!==undefined&&!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(retry_of_action_id)))fail();
  const sourceInput={...input,report:JSON.stringify(prReport)},requestHash=hash(input),db=await pool.connect(),held=[];
  const releaseFn=options.readRelease??currentRelease,owners=options.readOwners??runtimeOwners,inspect=options.inspect??inspectManagedCodingRun;
  const remote=options.readPrRemote??readManagedPrResumeGithub,project=options.checkBlockedProject??canDispatchBlockedWorkspaceF1;
@@ -53,22 +56,42 @@ export async function updateManagedPrBranch({pool,input},options={}) {
   const after=await owners();if(!after?.ok||!noRuntimeWriter(before,after,input.task_id,input.run_id,Object.fromEntries(initial.history.map(x=>[x.identity.run_id,true]))))fail();
   await db.query('BEGIN');const fresh=await loadWorkspaceResumeSource(db,sourceInput,release,true);
   if(!isDeepStrictEqual(initial,fresh)||!await project(db,fresh.task,{runId:input.run_id,claimer:input.claimer,claimEpoch:input.claim_epoch},true))fail();
-  const prior=await db.query("SELECT payload FROM task_events WHERE event_type='managed_pr_update_reserved' AND payload->>'repo'=$1 AND payload->>'pr_number'=$2 AND payload->>'old_head'=$3",[p.base_repo,String(prReport.pr.number),prReport.pr.head]);
-  if(prior.rowCount>1||(prior.rowCount===1&&prior.rows[0].payload.request_sha256!==requestHash))fail();
-  let reservation=prior.rows[0]?.payload;
-  if(!reservation) {
+  const prior=await db.query(`SELECT payload,(payload->>'claim_epoch')::timestamptz=$4::timestamptz AS same_epoch
+   FROM task_events WHERE event_type='managed_pr_update_reserved' AND payload->>'repo'=$1 AND payload->>'pr_number'=$2
+    AND payload->>'old_head'=$3 ORDER BY created_at,id`,[p.base_repo,String(prReport.pr.number),prReport.pr.head,input.claim_epoch]);
+  const priorRows=orderPrUpdateReservations(prior.rows);
+  const matching=priorRows.filter(row=>row.payload.request_sha256===requestHash);if(matching.length>1)fail();
+  let reservation=matching[0]?.payload;
+  if(reservation) {
+   const state=await readPrUpdateActionState(db,reservation);await db.query('COMMIT');
+   if(state.status!=='pending')return state;
+  } else {
+   if(prior.rowCount) {
+    if(!retry_of_action_id||priorRows.at(-1).payload.action_id!==retry_of_action_id)fail();
+    for(const row of priorRows) {
+     const r=row.payload;
+     if(r.task_id!==input.task_id||r.old_run_id!==input.run_id||r.claimed_by!==input.claimer||row.same_epoch!==true
+      ||(await readPrUpdateActionState(db,r)).status!=='rejected')fail();
+    }
+   } else if(retry_of_action_id!==undefined)fail();
    const first=await remote(remoteInput),second=await remote(remoteInput);
    validatePrSnapshot(first,task,prReport.pr);validatePrSnapshot(second,task,prReport.pr);
    if(!isDeepStrictEqual(first,second)||first.main!==expected_main)fail();
    if(first.merge_base===first.main){await db.query('COMMIT');return {status:'up_to_date'};}
    reservation={action_id:randomUUID(),request_sha256:requestHash,request_json:JSON.stringify(input),task_id:input.task_id,old_run_id:input.run_id,
-    claimed_by:input.claimer,claim_epoch:input.claim_epoch,repo:p.base_repo,branch:p.branch,pr_number:first.number,old_head:first.head,observed_main:expected_main};
+    claimed_by:input.claimer,claim_epoch:input.claim_epoch,repo:p.base_repo,branch:p.branch,pr_number:first.number,old_head:first.head,observed_main:expected_main,
+    ...(retry_of_action_id===undefined?{}:{retry_of_action_id})};
    await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_update_reserved',$2)",[input.task_id,reservation]);
    await db.query('COMMIT');
-   try {await submit({repo:p.base_repo,number:first.number,head:first.head});} catch {}
-  } else await db.query('COMMIT');
-  const confirmed=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_verified' AND payload->>'action_id'=$2",[input.task_id,reservation.action_id]);
-  if(confirmed.rowCount>1)fail();if(confirmed.rowCount===1)return {status:'verified',proof:confirmed.rows[0].payload};
+   let response;try {response=await submit({repo:p.base_repo,number:first.number,head:first.head});} catch {}
+   if(response?.status==='rejected'&&[403,422].includes(response.http_status)) {
+    const rejection={schema_version:'managed-pr-update-rejected/v1',action_id:reservation.action_id,task_id:reservation.task_id,
+     old_run_id:reservation.old_run_id,repo:reservation.repo,pr_number:reservation.pr_number,old_head:reservation.old_head,http_status:response.http_status};
+    try {await db.query('BEGIN');await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_update_rejected',$2)",[input.task_id,rejection]);
+     await db.query('COMMIT');return {status:'rejected',action_id:reservation.action_id,http_status:response.http_status};}
+    catch {await db.query('ROLLBACK').catch(()=>{});return {status:'pending',action_id:reservation.action_id};}
+   }
+  }
   let first,second,a,b;
   try {
    first=await remote(remoteInput);second=await remote(remoteInput);

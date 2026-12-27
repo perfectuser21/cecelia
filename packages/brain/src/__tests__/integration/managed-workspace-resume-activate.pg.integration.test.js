@@ -459,7 +459,6 @@ it.each(['v1','pr'])('旧空退出授权后按 %s 续接并验证完整历史',a
   await pool.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_coding_exit_reconciled',$2)",[old.task_id,fourthExit]);
   await pool.query("UPDATE tasks SET status='blocked',blocked_reason='managed_coding_worker_exited' WHERE id=$1",[old.task_id]);
   const report3=JSON.parse(finalInput.report);report3.old_run_id=final.run_id;
-  // The later independently reviewed run may bind a newer PR head and main.
   report3.pr.head='4'.repeat(40);report3.workspace_inspection.head=report3.pr.head;
   const oldRemote=f.options.readPrRemote;f.options.readPrRemote=async x=>({...await oldRemote(x),head:report3.pr.head,main:'5'.repeat(40)});
   const lastInput={...finalInput,run_id:final.run_id,report:JSON.stringify(report3)};

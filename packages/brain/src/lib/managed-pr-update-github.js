@@ -8,7 +8,8 @@ async function request(repo,path,method='GET',body,deps={}) {
  const token=await tokenFn();if(!token)fail();
  const res=await fetchFn(`https://api.github.com/repos/${repo}/${path}`,{method,redirect:'error',signal:AbortSignal.timeout(10000),
   headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token}`,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
- if(!res.ok)fail();return res.json();
+ if(method==='PUT'&&[403,422].includes(res.status)&&res.ok===false)return {status:'rejected',http_status:res.status};
+ if(!res.ok)fail();if(method==='PUT')return {status:'submitted'};return res.json();
 }
 export async function submitManagedPrUpdate({repo,number,head},deps) {
  if(!Number.isSafeInteger(number)||number<1||!sha.test(head??''))fail();

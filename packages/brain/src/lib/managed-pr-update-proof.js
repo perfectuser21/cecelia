@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { validateNoChangeInput } from './no-change-review.js';
 import { validatePrWorkspaceReport } from './managed-workspace-pr-evidence.js';
+import { readPrUpdateActionState } from './managed-pr-update-state.js';
 const fail=()=>{throw Object.assign(Error('MANAGED_WORKSPACE_RESUME_UNCONFIRMED'),{code:'MANAGED_WORKSPACE_RESUME_UNCONFIRMED'});};
 export async function readPrUpdateProof(db,input,task,report) {
  if(report.old_checkout_head===undefined) return [];
@@ -16,13 +17,15 @@ async function walk(db,input,task,report,state) {
   WHERE r.task_id=$1 AND r.event_type='managed_pr_update_reserved' AND r.payload->>'action_id'=$2`,
  [task.id,report.pr_update_action_id,input.claim_epoch]);
  if(rows.length!==1||rows[0].same_epoch!==true)fail();
- const {reservation:r,proof:p}=rows[0];state.bytes+=Buffer.byteLength(JSON.stringify(p))+1;
+ const {reservation:r,proof:p}=rows[0];
+ const verified=await readPrUpdateActionState(db,r);if(verified.status!=='verified'||!isDeepStrictEqual(verified.proof,p))fail();
+ state.bytes+=Buffer.byteLength(JSON.stringify(p))+1;
  if(state.bytes>1024*1024)fail();let action,original;
  try {action=JSON.parse(r.request_json);original=validateNoChangeInput(action);}catch{fail();}
- const {expected_main,...prOriginal}=original;
+ const {expected_main,retry_of_action_id,...prOriginal}=original;
  if(createHash('sha256').update(JSON.stringify(action)).digest('hex')!==r.request_sha256
    ||action.task_id!==input.task_id||action.run_id!==input.run_id||action.claimer!==input.claimer
-   ||action.claim_epoch!==r.claim_epoch||expected_main!==r.observed_main
+   ||action.claim_epoch!==r.claim_epoch||expected_main!==r.observed_main||retry_of_action_id!==r.retry_of_action_id
    ||r.task_id!==input.task_id||r.old_run_id!==input.run_id||r.claimed_by!==input.claimer
    ||r.repo!==task.payload.base_repo||r.branch!==task.payload.branch||r.pr_number!==report.pr.number
    ||prOriginal.pr?.number!==r.pr_number||prOriginal.pr?.head!==r.old_head

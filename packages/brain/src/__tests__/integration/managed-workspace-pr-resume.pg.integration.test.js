@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash,randomUUID } from 'node:crypto';
 import { seedNoChange } from '../helpers/no-change-seed.js';
 import pg from 'pg';
 import { beforeAll,afterAll,it,expect,vi } from 'vitest';
@@ -212,6 +212,13 @@ it('PR 同步预约只发送一次，超时后以双父和 main 祖先只读收�
  expect(activated.status).toBe('accepted');
  const {rows:[saved]}=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved'",[f.input.task_id]);
  expect(saved.payload.manifest).toMatchObject({old_checkout_head:f.snapshot.head,pr_updates:[result.proof],pr:next});
+ const {rows:[verified]}=await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_verified'",[f.input.task_id]);
+ await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[verified.id,{...verified.payload,extra:'forged'}]);
+ const {readManagedWorkspaceResume}=await import('../../lib/managed-workspace-resume-read.js');
+ await expect(readManagedWorkspaceResume(pool,f.input.task_id,activated.run_id,{checkAuthority:async()=>true,readPrRemote:async()=>next})).rejects.toBeTruthy();
+ await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[verified.id,verified.payload]);
+ await pool.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_update_rejected',$2)",[f.input.task_id,{schema_version:'managed-pr-update-rejected/v1',action_id:result.proof.action_id,task_id:f.input.task_id,old_run_id:f.input.run_id,repo:f.snapshot.repo,pr_number:f.snapshot.number,old_head:f.snapshot.head,http_status:403}]);
+ await expect(readManagedWorkspaceResume(pool,f.input.task_id,activated.run_id,{checkAuthority:async()=>true,readPrRemote:async()=>next})).rejects.toBeTruthy();
 });
 
 it.each(['main','head','scope','stop'])('PR 更新前 %s 漂移不发送',async kind=>{
@@ -360,4 +367,137 @@ it.each(['ci_pending','ci_failed','ci_passed'])('PR %s 时受保护同步使用�
  expect((await updateManagedPrBranch({pool,input:f.input},options)).status).toBe('pending');expect(calls).toBe(1);
  const {rows:[task]}=await pool.query('SELECT pr_url,pr_status FROM tasks WHERE id=$1',[f.input.task_id]);
  expect(task).toEqual({pr_url:f.snapshot.url,pr_status:status});
+});
+it.each([403,422])('明确 %s 拒绝可凭新批准重试，同次重放不再发送',async httpStatus=>{
+ const f=await prFixture(),report=JSON.parse(f.input.report);report.expected_main=f.snapshot.main;f.input.report=JSON.stringify(report);
+ const {updateManagedPrBranch,readManagedPrUpdateStatus}=await import('../../lib/managed-pr-update.js');let calls=0;
+ const options={...f.options,checkBlockedProject:async()=>true,submitUpdate:async()=>{calls++;return {status:'rejected',http_status:httpStatus};}};
+ const first=await updateManagedPrBranch({pool,input:f.input},options);expect(first.status).toBe('rejected');
+ expect(first.http_status).toBe(httpStatus);expect((await updateManagedPrBranch({pool,input:f.input},options)).action_id).toBe(first.action_id);expect(calls).toBe(1);
+ expect((await readManagedPrUpdateStatus(pool,{taskId:f.input.task_id,actionId:first.action_id})).status).toBe('rejected');
+ report.retry_of_action_id=first.action_id;const next={...f.input,report:JSON.stringify(report)};
+ const second=await updateManagedPrBranch({pool,input:next},options);expect(second.status).toBe('rejected');expect(second.action_id).not.toBe(first.action_id);expect(calls).toBe(2);
+ const states=await readManagedPrUpdateStatus(pool,{taskId:f.input.task_id,oldHead:f.snapshot.head});
+ expect(states.actions.map(x=>x.action_id)).toEqual([first.action_id,second.action_id]);expect(states.actions.every(x=>x.status==='rejected')).toBe(true);
+});
+it('结果未知的预约阻止任何新批准重发',async()=>{
+ const f=await prFixture(),report=JSON.parse(f.input.report);report.expected_main=f.snapshot.main;f.input.report=JSON.stringify(report);
+ const {updateManagedPrBranch}=await import('../../lib/managed-pr-update.js');let calls=0;
+ const options={...f.options,checkBlockedProject:async()=>true,submitUpdate:async()=>{calls++;throw Error('lost');}};
+ const first=await updateManagedPrBranch({pool,input:f.input},options);expect(first.status).toBe('pending');report.retry_of_action_id=first.action_id;
+ await expect(updateManagedPrBranch({pool,input:{...f.input,report:JSON.stringify(report)}},options)).rejects.toBeTruthy();expect(calls).toBe(1);
+});
+it('拒绝后明确批准同 HEAD 并成功同步，旧拒绝不阻断续接',async()=>{
+ const f=await prFixture(),report=JSON.parse(f.input.report);report.expected_main=f.snapshot.main;f.input.report=JSON.stringify(report);
+ const {updateManagedPrBranch}=await import('../../lib/managed-pr-update.js');let calls=0,updated=false;
+ const next={...f.snapshot,head:'4'.repeat(40),merge_base:f.snapshot.main};
+ const options={...f.options,checkBlockedProject:async()=>true,readPrRemote:async()=>updated?next:f.snapshot,
+  submitUpdate:async()=>{calls++;if(calls===1)return {status:'rejected',http_status:403};updated=true;return {status:'submitted'};},
+  readCommit:async()=>({sha:next.head,parents:[f.snapshot.head,f.snapshot.main]}),isAncestor:async()=>true};
+ const first=await updateManagedPrBranch({pool,input:f.input},options);expect(first.status).toBe('rejected');
+ report.retry_of_action_id=first.action_id;const retry={...f.input,report:JSON.stringify(report)};
+ const second=await updateManagedPrBranch({pool,input:retry},options);expect(second.status).toBe('verified');expect(calls).toBe(2);
+ delete report.expected_main;delete report.retry_of_action_id;report.old_checkout_head=f.snapshot.head;
+ report.pr_update_action_id=second.proof.action_id;report.pr.head=next.head;
+ const outcome=await activateManagedWorkspaceResume({pool,input:{...f.input,report:JSON.stringify(report)}},{...f.options,readPrRemote:options.readPrRemote});
+ expect(outcome.status).toBe('accepted');
+});
+it('已拒绝动作的新批准须匹配旧 HEAD、原任务运行身份并且并发只发送一次',async()=>{
+ const f=await prFixture(),report=JSON.parse(f.input.report);report.expected_main=f.snapshot.main;f.input.report=JSON.stringify(report);
+ const {updateManagedPrBranch}=await import('../../lib/managed-pr-update.js');let calls=0;
+ const options={...f.options,checkBlockedProject:async()=>true,submitUpdate:async()=>{calls++;return {status:'rejected',http_status:422};}};
+ const first=await updateManagedPrBranch({pool,input:f.input},options);report.retry_of_action_id=first.action_id;
+ const bad={...report,pr:{...report.pr,head:'f'.repeat(40)}};bad.workspace_inspection={...bad.workspace_inspection,head:bad.pr.head};
+ await expect(updateManagedPrBranch({pool,input:{...f.input,report:JSON.stringify(bad)}},options)).rejects.toBeTruthy();
+ await expect(updateManagedPrBranch({pool,input:{...f.input,claimer:'forged',report:JSON.stringify(report)}},options)).rejects.toBeTruthy();
+ await expect(updateManagedPrBranch({pool,input:{...f.input,report:JSON.stringify({...report,approved_by:'forged'})}},options)).rejects.toBeTruthy();expect(calls).toBe(1);
+ const retry={...f.input,report:JSON.stringify(report)},r=await Promise.allSettled([updateManagedPrBranch({pool,input:retry},options),updateManagedPrBranch({pool,input:retry},options)]);
+ expect(r.some(x=>x.status==='fulfilled'&&x.value.status==='rejected')).toBe(true);expect(calls).toBe(2);
+});
+it('收到明确拒绝后回执落账失败仍保持 pending 且绝不重发',async()=>{
+ const f=await prFixture(),report=JSON.parse(f.input.report);report.expected_main=f.snapshot.main;f.input.report=JSON.stringify(report);
+ const {updateManagedPrBranch,readManagedPrUpdateStatus}=await import('../../lib/managed-pr-update.js');let calls=0;
+ const flaky={connect:async()=>{const client=await pool.connect();return {query:(sql,args)=>{
+  if(typeof sql==='string'&&sql.includes("INSERT INTO task_events")&&sql.includes('managed_pr_update_rejected'))throw Error('fixture write failure');
+  return client.query(sql,args);},release:()=>client.release()};}};
+ const options={...f.options,checkBlockedProject:async()=>true,submitUpdate:async()=>{calls++;return {status:'rejected',http_status:403};}};
+ const first=await updateManagedPrBranch({pool:flaky,input:f.input},options);expect(first.status).toBe('pending');
+ const again=await updateManagedPrBranch({pool,input:f.input},options);expect(again.status).toBe('pending');expect(calls).toBe(1);
+ expect((await readManagedPrUpdateStatus(pool,{taskId:f.input.task_id,actionId:first.action_id})).status).toBe('pending');
+});
+it('原动作明确拒绝不阻挡续接，但伪造或未知回执不能跳过',async()=>{
+ const f=await prFixture(),report=JSON.parse(f.input.report);report.expected_main=f.snapshot.main;f.input.report=JSON.stringify(report);
+ const {updateManagedPrBranch}=await import('../../lib/managed-pr-update.js');
+ const result=await updateManagedPrBranch({pool,input:f.input},{...f.options,checkBlockedProject:async()=>true,submitUpdate:async()=>({status:'rejected',http_status:403})});
+ const {rows:[event]}=await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_rejected'",[f.input.task_id]);
+ await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[event.id,{...event.payload,http_status:500}]);
+ delete report.expected_main;const resume={...f.input,report:JSON.stringify(report)};
+ await expect(activateManagedWorkspaceResume({pool,input:resume},f.options)).rejects.toBeTruthy();
+ await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[event.id,event.payload]);
+ expect((await activateManagedWorkspaceResume({pool,input:resume},f.options)).status).toBe('accepted');expect(result.status).toBe('rejected');
+});
+it('只读状态路由区分同 HEAD 多次拒绝与后续 pending 且从不发送',async()=>{
+ const express=(await import('express')).default,request=(await import('supertest')).default;
+ const {createCodingMergeGateRouter}=await import('../../routes/coding-merge-gate.js'),{updateManagedPrBranch}=await import('../../lib/managed-pr-update.js');
+ const f=await prFixture(),report=JSON.parse(f.input.report);report.expected_main=f.snapshot.main;f.input.report=JSON.stringify(report);let calls=0;
+ const options={...f.options,checkBlockedProject:async()=>true,submitUpdate:async()=>{calls++;if(calls===1)return {status:'rejected',http_status:422};throw Error('lost');}};
+ const first=await updateManagedPrBranch({pool,input:f.input},options);report.retry_of_action_id=first.action_id;
+ const second=await updateManagedPrBranch({pool,input:{...f.input,report:JSON.stringify(report)}},options);expect(second.status).toBe('pending');
+ const prior=process.env.CECELIA_INTERNAL_TOKEN;process.env.CECELIA_INTERNAL_TOKEN='workspace-token';
+ try{const app=express().use(createCodingMergeGateRouter({pool,managedPrUpdateOptions:options}));
+  const endpoint='/managed-exit/update-pr-branch';expect((await request(app).get(endpoint).query({task_id:f.input.task_id,old_head:f.snapshot.head})).status).toBe(401);
+  const response=await request(app).get(endpoint).set('X-Internal-Token','workspace-token').query({task_id:f.input.task_id,old_head:f.snapshot.head});
+  expect(response.status).toBe(200);expect(response.body.status).toBe('pending');
+  expect(response.body.actions.map(x=>x.status)).toEqual(['rejected','pending']);expect(calls).toBe(2);
+ }finally{if(prior===undefined)delete process.env.CECELIA_INTERNAL_TOKEN;else process.env.CECELIA_INTERNAL_TOKEN=prior;}
+});
+it.each(['reservation_extra','request_bytes','request_hash','retry_link','reservation_actor','rehashed_identity','rehashed_retry','orphan_run','rejection_extra','rejection_identity'])('拒绝记录 %s 畸形时不能新批准或放行续接',async kind=>{
+ const f=await prFixture(),report=JSON.parse(f.input.report);report.expected_main=f.snapshot.main;f.input.report=JSON.stringify(report);
+ const {updateManagedPrBranch}=await import('../../lib/managed-pr-update.js');let calls=0;
+ const options={...f.options,checkBlockedProject:async()=>true,submitUpdate:async()=>{calls++;return {status:'rejected',http_status:403};}};
+ const first=await updateManagedPrBranch({pool,input:f.input},options);expect(first.status).toBe('rejected');
+ const {rows:[reserved]}=await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_reserved'",[f.input.task_id]);
+ const {rows:[rejected]}=await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_rejected'",[f.input.task_id]);
+ const badR=structuredClone(reserved.payload),badE=structuredClone(rejected.payload);
+ if(kind==='reservation_extra')badR.extra='forged';if(kind==='request_bytes')badR.request_json+=' ';
+ if(kind==='request_hash')badR.request_sha256='0'.repeat(64);if(kind==='retry_link')badR.retry_of_action_id=randomUUID();
+ if(kind==='reservation_actor')badR.claimed_by='forged';if(kind==='rejection_extra')badE.extra='forged';
+ if(kind==='rehashed_identity'||kind==='rehashed_retry') {const original=JSON.parse(badR.request_json),review=JSON.parse(original.report);
+  if(kind==='rehashed_identity')review.pr.head='0'.repeat(40);else {review.retry_of_action_id=randomUUID();badR.retry_of_action_id=review.retry_of_action_id;}
+  original.report=JSON.stringify(review);badR.request_json=JSON.stringify(original);badR.request_sha256=createHash('sha256').update(badR.request_json).digest('hex');}
+
+ if(kind==='orphan_run'){const missing=randomUUID(),original=JSON.parse(badR.request_json),review=JSON.parse(original.report);
+  original.run_id=missing;review.old_run_id=missing;original.report=JSON.stringify(review);badR.old_run_id=missing;badE.old_run_id=missing;
+  badR.request_json=JSON.stringify(original);badR.request_sha256=createHash('sha256').update(badR.request_json).digest('hex');}
+ if(kind==='rejection_identity')badE.old_head='0'.repeat(40);
+ await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[reserved.id,badR]);
+ await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[rejected.id,badE]);
+ report.retry_of_action_id=first.action_id;await expect(updateManagedPrBranch({pool,input:{...f.input,report:JSON.stringify(report)}},options)).rejects.toBeTruthy();
+ delete report.retry_of_action_id;delete report.expected_main;
+ await expect(activateManagedWorkspaceResume({pool,input:{...f.input,report:JSON.stringify(report)}},f.options)).rejects.toBeTruthy();expect(calls).toBe(1);
+});
+it.each(['linear','fork','multiple_roots','duplicate_hash','cycle','pending'])('同一 HEAD 的 %s 审批账本严格校验后续接',async kind=>{
+ const f=await prFixture(),report=JSON.parse(f.input.report);report.expected_main=f.snapshot.main;f.input.report=JSON.stringify(report);
+ const {updateManagedPrBranch}=await import('../../lib/managed-pr-update.js');
+ const options={...f.options,checkBlockedProject:async()=>true,submitUpdate:async()=>({status:'rejected',http_status:403})};
+ const first=await updateManagedPrBranch({pool,input:f.input},options);report.retry_of_action_id=first.action_id;
+ const second=await updateManagedPrBranch({pool,input:{...f.input,report:JSON.stringify(report)}},options);
+ const {rows:[child]}=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_reserved' AND payload->>'action_id'=$2",[f.input.task_id,second.action_id]);
+ const {rows:[rejection]}=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_rejected' AND payload->>'action_id'=$2",[f.input.task_id,second.action_id]);
+ if(kind==='pending')await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_rejected' AND payload->>'action_id'=$2",[f.input.task_id,second.action_id]);
+ if(kind==='cycle'){const {rows:[root]}=await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_update_reserved' AND payload->>'action_id'=$2",[f.input.task_id,first.action_id]);
+  const copy=structuredClone(root.payload),original=JSON.parse(copy.request_json),review=JSON.parse(original.report);review.retry_of_action_id=second.action_id;
+  original.report=JSON.stringify(review);copy.retry_of_action_id=second.action_id;copy.request_json=JSON.stringify(original);copy.request_sha256=createHash('sha256').update(copy.request_json).digest('hex');
+  await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[root.id,copy]);}
+ if(['fork','multiple_roots','duplicate_hash'].includes(kind)) {
+  const copy=structuredClone(child.payload),newId=randomUUID();copy.action_id=newId;
+  if(kind!=='duplicate_hash') {const input=JSON.parse(copy.request_json),review=JSON.parse(input.report);
+   review.workspace_inspection.evidence_sha256='9'.repeat(64);
+   if(kind==='multiple_roots'){delete review.retry_of_action_id;delete copy.retry_of_action_id;}
+   input.report=JSON.stringify(review);copy.request_json=JSON.stringify(input);copy.request_sha256=createHash('sha256').update(copy.request_json).digest('hex');}
+  await pool.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_update_reserved',$2),($1,'managed_pr_update_rejected',$3)",[f.input.task_id,copy,{...rejection.payload,action_id:newId}]);
+ }
+ delete report.expected_main;delete report.retry_of_action_id;const input={...f.input,report:JSON.stringify(report)};
+ if(kind==='linear')expect((await activateManagedWorkspaceResume({pool,input},f.options)).status).toBe('accepted');
+ else await expect(activateManagedWorkspaceResume({pool,input},f.options)).rejects.toBeTruthy();
 });

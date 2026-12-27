@@ -20,6 +20,7 @@ import { validateWorkspaceReport } from './managed-workspace-resume-evidence.js'
 import { validatePrWorkspaceReport, validatePrSnapshot } from './managed-workspace-pr-evidence.js';
 import { readManagedPrResumeGithub } from './managed-pr-resume-github.js';
 import { readPrUpdateProof } from './managed-pr-update-proof.js';
+import { readPrUpdateActionState,orderPrUpdateReservations } from './managed-pr-update-state.js';
 import { reserveManagedWorkspaceRun, recordManagedWorkspaceLaunch } from './task-run.js';
 
 const fail=()=>{throw Object.assign(Error('MANAGED_WORKSPACE_RESUME_UNCONFIRMED'),{code:'MANAGED_WORKSPACE_RESUME_UNCONFIRMED'});};
@@ -70,12 +71,19 @@ export async function loadWorkspaceResumeSource(db,input,release,prMode) {
  return {...source,history,prUpdate};
 }
 async function assertNoPendingPrUpdates(db,input) {
- const {rows}=await db.query(`SELECT r.payload->>'action_id' AS action_id,
-   (SELECT count(*)::int FROM task_events v WHERE v.task_id=r.task_id AND v.event_type='managed_pr_update_verified'
-     AND v.payload->>'action_id'=r.payload->>'action_id') AS verified
-  FROM task_events r WHERE r.task_id=$1 AND r.event_type='managed_pr_update_reserved' AND r.payload->>'old_run_id'=$2`,[input.task_id,input.run_id]);
- if(rows.some(row=>row.verified!==1)||new Set(rows.map(row=>row.action_id)).size!==rows.length)fail();
- return rows.map(row=>row.action_id).sort();
+ const {rows}=await db.query(`SELECT e.payload,(e.payload->>'claim_epoch')::timestamptz=$2::timestamptz AS same_epoch,
+  EXISTS(SELECT 1 FROM task_runs r WHERE r.task_id=e.task_id AND r.run_id=e.payload->>'old_run_id') AS run_exists
+  FROM task_events e WHERE e.task_id=$1 AND e.event_type='managed_pr_update_reserved'`,[input.task_id,input.claim_epoch]);
+ const ids=rows.map(row=>row.payload.action_id);if(new Set(ids).size!==ids.length)fail();
+ const hashes=rows.map(row=>row.payload.request_sha256);if(new Set(hashes).size!==hashes.length)fail();
+ const groups=new Map();for(const row of rows){const r=row.payload,key=JSON.stringify([r.repo,r.pr_number,r.old_head]);
+  if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
+ for(const group of groups.values())orderPrUpdateReservations(group);
+ const verified=[];for(const row of rows){if(row.payload.task_id!==input.task_id||row.run_exists!==true)fail();
+  const state=await readPrUpdateActionState(db,row.payload);if(state.status==='pending')fail();
+  if(row.payload.old_run_id===input.run_id){if(row.payload.claimed_by!==input.claimer||row.same_epoch!==true)fail();
+   if(state.status==='verified')verified.push(row.payload.action_id);}}
+ return verified.sort();
 }
 function assertCompletePrUpdates(ids,source) {
  if(!isDeepStrictEqual(ids,source.prUpdate.map(x=>x.action_id).sort()))fail();

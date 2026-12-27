@@ -36,3 +36,16 @@ it('全部续接 GitHub 读取未注入时在凭据和外网前失败',async()=>
  await expect(isManagedPrUpdateAncestor({repo:identity.repo,ancestor:identity.base,head:identity.base})).rejects.toBeTruthy();
  const credentials=await import('../../github-credentials.js');expect(credentials.resolveGitHubToken).not.toHaveBeenCalled();expect(globalThis.fetch).not.toHaveBeenCalled();
 });
+it.each([403,422])('仅明确 HTTP %s 返回拒绝且不读取正文',async status=>{
+ const fetchFn=vi.fn(async()=>({ok:false,status,json:async()=>{throw Error('body must not be read');}}));
+ await expect(submitManagedPrUpdate({repo:'perfectuser21/cecelia',number:7,head:'a'.repeat(40)},{tokenFn:async()=>'fixture',fetchFn}))
+  .resolves.toEqual({status:'rejected',http_status:status});
+});
+it('500 或断线不被误判为确定拒绝',async()=>{
+ for(const fetchFn of [async()=>({ok:false,status:500}),async()=>{throw Error('offline');}])
+  await expect(submitManagedPrUpdate({repo:'perfectuser21/cecelia',number:7,head:'a'.repeat(40)},{tokenFn:async()=>'fixture',fetchFn})).rejects.toBeTruthy();
+});
+it('成功响应正文不能伪造明确拒绝',async()=>{
+ const fetchFn=vi.fn(async()=>({ok:true,status:202,json:async()=>({status:'rejected',http_status:403})}));
+ await expect(submitManagedPrUpdate({repo:'perfectuser21/cecelia',number:7,head:'a'.repeat(40)},{tokenFn:async()=>'fixture',fetchFn})).resolves.toEqual({status:'submitted'});
+});
