@@ -201,3 +201,91 @@ for change in ('标签', '错绑', '根类型', '重复', '缺层', '篡改', '�
     rejects(trial, change)
 `);
 });
+
+const isolatedArchive = `
+import contextlib, signal
+archive = host['archive']
+unit = host['MIB']
+request = dict(tag='cecelia-brain:1.2.3', id='sha256:' + 'a'*64)
+disk = SimpleNamespace(f_frsize=unit, f_blocks=10200, f_bfree=2700, f_bavail=2500)
+tmp = tempfile.TemporaryDirectory()
+root = Path(tmp.name)
+base = root / 'release-v1'
+base.mkdir()
+target = base / ('1.2.3-' + 'a'*64)
+archive.__globals__.update(ROOT=root, inspect=lambda _: 192*unit, check_directory=lambda _: None)
+`;
+
+test('容量不足时明确本轮缺口，同规模下一份不足不阻止已完成的回执', () => {
+  check(isolatedArchive + `
+def saved(path, tag, limit):
+    path.write_bytes(b'image')
+    disk.f_bfree -= 1
+    disk.f_bavail -= 1
+with patch('os.statvfs', return_value=disk), contextlib.redirect_stderr(io.StringIO()) as log:
+    with patch('subprocess.Popen') as launch:
+        try:
+            archive(request)
+        except ValueError as error:
+            assert '归档盘余量不足' in str(error)
+        else:
+            raise AssertionError('容量不足仍继续归档')
+        launch.assert_not_called()
+    assert 'phase=current' in log.getvalue(), log.getvalue()
+    assert 'available_bytes=419430400 required_bytes=420478976 shortfall_bytes=1048576' in log.getvalue(), log.getvalue()
+    assert not list(base.iterdir())
+    disk.f_bfree += 1
+    disk.f_bavail += 1
+    archive.__globals__.update(save=saved, verify=lambda *_: request)
+    with contextlib.redirect_stderr(io.StringIO()) as forecast, contextlib.redirect_stdout(io.StringIO()) as out:
+        assert archive(request) == request
+    assert out.getvalue() == ''
+    assert 'phase=next available_bytes=419430400 required_bytes=420478976 shortfall_bytes=1048576' in forecast.getvalue(), forecast.getvalue()
+    assert (target / 'image.tar.gz').read_bytes() == b'image'
+`);
+});
+
+test('真实中断只清理本轮未提交的 staging，保留其他目录和已提交归档', () => {
+  check(isolatedArchive + `
+disk.f_blocks = 9000
+other = base / '.pending-other'
+other.mkdir()
+(other / 'keep').write_bytes(b'keep')
+def interrupt():
+    (root / 'sent').touch()
+    os.kill(os.getpid(), sig)
+def partial(path, *_):
+    path.write_bytes(b'partial')
+    if not committed:
+        interrupt()
+def sync(fd):
+    if target.exists():
+        interrupt()
+for sig, committed in [(signal.SIGTERM, False), (signal.SIGHUP, False), (signal.SIGINT, False), (signal.SIGTERM, True)]:
+    if os.fork() == 0:
+        try:
+            archive.__globals__.update(save=partial, verify=lambda *_: request)
+            with patch('os.statvfs', return_value=disk), patch('os.fsync', sync):
+                archive(request)
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    _, status = os.wait()
+    assert status != 0 and (root / 'sent').exists()
+    (root / 'sent').unlink()
+    assert (other / 'keep').read_bytes() == b'keep'
+    assert set(base.iterdir()) == ({other, target} if committed else {other}), list(base.iterdir())
+    if committed:
+        assert (target / 'image.tar.gz').read_bytes() == b'partial'
+`);
+});
+
+test('可用块为零时仍拒绝归档并计入补足预留的缺口', () => {
+  check(isolatedArchive + `
+disk.f_blocks, disk.f_bfree, disk.f_bavail = 1000, 200, 0
+with patch('os.statvfs', return_value=disk), contextlib.redirect_stderr(io.StringIO()) as log:
+    rejects(archive, request)
+    assert 'phase=current available_bytes=0 required_bytes=420478976 shortfall_bytes=957349888' in log.getvalue(), log.getvalue()
+    assert not list(base.iterdir())
+`);
+});

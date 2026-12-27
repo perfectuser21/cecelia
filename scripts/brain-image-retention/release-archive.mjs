@@ -54,7 +54,8 @@ function archive(image) {
     '-F', '/dev/null', '-T', '-o', 'UpdateHostKeys=no', '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
     '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10',
     'root@172.17.0.1', '/usr/bin/python3 -I /root/cecelia/scripts/brain-image-retention/archive.py',
-  ], { input: JSON.stringify(image) + '\n', env, timeout: 600000, encoding: 'utf8', maxBuffer: 4096 });
+  ], { input: JSON.stringify(image) + '\n', env, timeout: 600000, encoding: 'utf8', maxBuffer: 4096,
+    stdio: ['pipe', 'pipe', 'inherit'] });
   return JSON.parse(response);
 }
 
