@@ -6,6 +6,7 @@ import stat
 import sys
 import tempfile
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
@@ -179,17 +180,25 @@ def accepted(task, snapshot):
 
 def check_reference_paths(refs, path):
     tree = path.stat()
-    checked = set()
+
+    @lru_cache(maxsize=None)
+    def traverse(entry):
+        if entry == entry.parent:
+            return entry
+        parent = traverse(entry.parent)
+        if entry.name == "..":
+            return parent.parent
+        item = parent / entry.name
+        info = item.lstat()
+        require(not os.path.samestat(tree, info), "外部引用路径经过工作树")
+        if stat.S_ISLNK(info.st_mode):
+            return traverse(parent / os.readlink(item))
+        return item
+
     for link in refs.links:
-        if path in link.parents:
-            continue
-        target = link.parent / os.readlink(link)
-        for parent in target.parents:
-            if parent in checked:
-                break
-            checked.add(parent)
+        if path not in link.parents:
             try:
-                require(not os.path.samestat(tree, parent.stat()), "外部引用路径经过工作树")
+                traverse(link)
             except (FileNotFoundError, NotADirectoryError):
                 continue
 
