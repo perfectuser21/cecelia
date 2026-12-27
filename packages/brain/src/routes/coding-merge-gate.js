@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
-import { hasConfiguredInternalAuth, internalAuthOrLoopback } from '../middleware/internal-auth.js';
+import { requireInternalService, internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { QA_STAGE_SEAL, readIndependentE2E } from '../lib/poteto-independent-e2e.js';
 import { hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
@@ -140,16 +140,12 @@ async function withTaskTransaction(pool,taskId,action){
   }catch(error){await db.query('ROLLBACK');throw error;}
   finally{db.release();}
 }
-function requireInternalService(req, res, next) {
-  if (!hasConfiguredInternalAuth(req)) return res.status(401).json({ code: 'UNAUTHORIZED' });
-  next();
-}
-
 const reply=(status,body)=>({status,body});
 export function createCodingMergeGateRouter({ pool,
   f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
   verifyPull = verifyGitHubCandidate, verifyScopedAuthority = hasScopedManagedCodingAuthority,
-  readScopeReceipt = readLatestDispatchRoutingReceipt, noChangeOptions = {}, reconcileMerge = reconcileVerifiedMerge }) {
+  readScopeReceipt = readLatestDispatchRoutingReceipt, noChangeOptions = {}, managedResumeOptions = {},
+  reconcileMerge = reconcileVerifiedMerge }) {
   const router = Router();
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -352,6 +348,17 @@ export function createCodingMergeGateRouter({ pool,
       const result = await readExitedManagedCoding(pool, req.params.taskId);
       return result ? res.json(result) : res.status(404).json({ code: 'MANAGED_EXIT_NOT_FOUND' });
     } catch { return res.status(503).json({ code: 'MANAGED_EXIT_UNAVAILABLE' }); }
+  });
+  router.post('/managed-exit/activate-resume', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const { activateManagedResume } = await import('../lib/managed-resume.js');
+      return res.json(await activateManagedResume({pool, input:req.body}, managedResumeOptions));
+    } catch (error) {
+      if (['MANAGED_RESUME_UNCONFIRMED','NO_CHANGE_UNCONFIRMED'].includes(error.code))
+        return res.status(409).json({code:'MANAGED_RESUME_UNCONFIRMED'});
+      return res.status(503).json({code:'MANAGED_RESUME_UNAVAILABLE'});
+    }
   });
   router.post('/managed-exit/recover', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');

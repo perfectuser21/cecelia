@@ -24,6 +24,11 @@ export function hasConfiguredInternalAuth(req) {
   return Boolean(expected && requestToken(req) === expected);
 }
 
+export function requireInternalService(req, res, next) {
+  if (!hasConfiguredInternalAuth(req)) return res.status(401).json({ code: 'UNAUTHORIZED' });
+  return next();
+}
+
 export function internalAuth(req, res, next) {
   const expected = process.env.CECELIA_INTERNAL_TOKEN;
 
