@@ -144,6 +144,11 @@ const requestSchema = z.discriminatedUnion('kind', [
   requestFields.extend({ kind: z.literal('clarify') }),
 ]);
 
+const effortConfig = z.strictObject({ codex_dev: z.enum(['medium', 'high', 'xhigh']).optional() });
+function codingEffort(env) {
+  try { return effortConfig.parse(JSON.parse(env.DIRECTOR_CODING_REASONING_BY_TYPE ?? '{}')).codex_dev ?? 'medium'; }
+  catch { throw Object.assign(new Error('director_coding_effort_invalid'), { code: 'director_coding_effort_invalid' }); }
+}
 const unavailable = reason => ({ outcome: 'unavailable', reason });
 const sourceId = ({ area_id, project_id, request_id }) => `director:${area_id}:${project_id}:${request_id}`;
 
@@ -226,8 +231,7 @@ export function directorCodingRoutingRequest(request, grant, context, directorSc
     requested_task_type: 'codex_dev', declared_change_kind: 'capability_change', mutation_intent: 'write',
     repo_hint: 'https://github.com/perfectuser21/cecelia', map_scope_hint: [resolved.map_node],
     metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on,
-      ...(request.model !== undefined ? { model: request.model } : {}),
-      ...(request.reasoning_effort !== undefined ? { reasoning_effort: request.reasoning_effort } : {}),
+      model: request.model ?? 'gpt-6.1-terra', reasoning_effort: request.reasoning_effort ?? context.defaultEffort ?? 'medium',
       director_coding_scope: resolved },
     task: { ...context.task, status: 'queued' },
   };
@@ -326,6 +330,7 @@ export async function directorRequest(pool, raw, env = process.env) {
     if (matches.rowCount) return unavailable('request_conflict');
     const context = {
       sourceId: sourceId(request), goal,
+      ...(request.kind === 'coding' ? { defaultEffort: codingEffort(env) } : {}),
       task: { project_id, area_id, trigger_source: 'manual' },
       metadata: { director_request_id: request_id, director_request_hash: hash },
     };

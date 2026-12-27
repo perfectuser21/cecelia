@@ -337,10 +337,12 @@ it('无规划或无权时不派编码，授权编程沿原地图入队且依赖�
   expect(await send('coding', { ...input, reasoning_effort: 'xhigh' })).toMatchObject({ outcome: 'unavailable', reason: 'request_conflict' });
   const deps = await call('get_task_dependencies', { project_id, task_id: created.task_id });
   expect(deps.items).toContainEqual(expect.objectContaining({ id: local, direction: 'blocked_by' }));
+  fixture.env.DIRECTOR_CODING_REASONING_BY_TYPE = JSON.stringify({ codex_dev: 'xhigh' });
   const separate = await send('coding', { request_id: reservedRequestId, title: '其他项目复用请求号' });
   expect(separate).toMatchObject({ outcome: 'queued' });
   const { rows: [other] } = await pool.query('SELECT payload FROM tasks WHERE id=$1', [separate.task_id]);
   expect(other.payload.director_coding_scope.status).toBe('serial');
+  expect(other.payload).toMatchObject({ model: 'gpt-6.1-terra', reasoning_effort: 'xhigh' });
   expect(tick).toHaveBeenCalledTimes(2);
   await pool.query(`CREATE TABLE allowed_titles (title text PRIMARY KEY);
     ALTER TABLE tasks ADD FOREIGN KEY (title) REFERENCES allowed_titles(title)

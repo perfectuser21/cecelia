@@ -1,4 +1,5 @@
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs, { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -147,6 +148,28 @@ describe('正式 Poteto Launcher',()=>{
       const rows = readFileSync(calls, 'utf8').trim().split('\n');
       expect(rows).toHaveLength(1);
       expect(rows[0]).toContain('--model gpt-6.1-terra');
+    });
+  });
+  it('旧固定启动器加载新 runner 时从绑定原单读取模型和强度', async () => {
+    const filename = join(dirname(fileURLToPath(import.meta.url)), 'coding-poteto.cjs');
+    const source = execFileSync('git', ['show', 'ecbcd50c:packages/brain/scripts/fleet-worker/coding-poteto.cjs'], { encoding: 'utf8' });
+    const legacy = new Module(filename);
+    legacy.filename = filename;
+    legacy.paths = Module._nodeModulePaths(dirname(filename));
+    legacy._compile(source, filename);
+    await fixture(async ({ requestFile, options, modelOutput, getBinding, setBinding, setWorkspaceShipping }) => {
+      setWorkspaceShipping({ model: 'gpt-6.1-terra' });
+      setBinding({ ...getBinding(), model: 'gpt-6.1-terra', reasoning_effort: 'xhigh' });
+      await legacy.exports.launchPoteto(requestFile, options);
+      const args = JSON.parse(readFileSync(modelOutput, 'utf8')).args;
+      expect(args[args.indexOf('--model') + 1]).toBe('gpt-6.1-terra');
+      expect(args).toContain('model_reasoning_effort="xhigh"');
+    });
+    await fixture(async ({ requestFile, options, modelOutput, getBinding, setBinding, setWorkspaceShipping }) => {
+      setWorkspaceShipping({ model: 'gpt-6.1-terra' });
+      setBinding({ ...getBinding(), model: 'unapproved-fixture' });
+      expect(await legacy.exports.launchPoteto(requestFile, options)).toBe(1);
+      expect(existsSync(modelOutput)).toBe(false);
     });
   });
   registeredProductCases(fixture, launchPoteto);

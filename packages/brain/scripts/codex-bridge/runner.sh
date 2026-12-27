@@ -321,6 +321,7 @@ echo "   ProjectRoot: $PROJECT_ROOT"
 
 RETRY_COUNT=0
 KNOWN_PR=false
+BOUND_MODEL_SELECTION=""
 if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
     finish_verified_task
 fi
@@ -330,7 +331,22 @@ while true; do
         TASK_SNAPSHOT=$(read_task || true)
         finish_verified_task
     fi
-    if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then require_runner_binding; fi
+    if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
+        require_runner_binding
+        if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+            selection=$(jq -er --arg model "$CODEX_MODEL" --arg effort "$CODEX_REASONING_EFFORT" '
+              [(.payload.model // $model), (.payload.reasoning_effort // $effort)] |
+              select(.[0] == "gpt-6.1-terra" and (.[1] | IN("medium", "high", "xhigh"))) | @tsv
+            ' <<< "$TASK_SNAPSHOT") || { echo "coding_managed_model_selection_invalid" >&2; exit 1; }
+            if [[ -n "$BOUND_MODEL_SELECTION" && "$selection" != "$BOUND_MODEL_SELECTION" ]]; then
+                echo "coding_managed_model_selection_changed" >&2
+                exit 1
+            fi
+            BOUND_MODEL_SELECTION="$selection"
+            IFS=$'\t' read -r CODEX_MODEL CODEX_REASONING_EFFORT <<< "$selection"
+            export CODEX_REASONING_EFFORT
+        fi
+    fi
     RETRY_COUNT=$((RETRY_COUNT + 1))
 
     if [[ $RETRY_COUNT -gt $CODEX_MAX_RETRIES ]]; then
