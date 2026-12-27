@@ -309,6 +309,14 @@ fi
     mkdirSync(join(cwd, '.cache'));
     writeFileSync(join(cwd, '.cache/private'), '保留');
   },
+  树外中转链接穿过投影: ({ cwd, home, repo }) => {
+    symlinkSync(join(cwd, 'node_modules'), join(home, 'alias'));
+    symlinkSync(join(home, 'alias', 'demo'), join(repo, 'consumer'));
+  },
+  树外最终链接穿过投影: ({ dependency, home, repo }) => {
+    symlinkSync(dependency, join(home, 'alias'));
+    symlinkSync(join(home, 'alias'), join(repo, 'consumer'));
+  },
   外部引用穿过投影: ({ dependency, repo }) => symlinkSync(dependency, join(repo, 'consumer')),
   相对引用穿过投影: ({ dependency, repo }) =>
     symlinkSync(relative(repo, join(dependency, 'entry')), join(repo, 'consumer')),
