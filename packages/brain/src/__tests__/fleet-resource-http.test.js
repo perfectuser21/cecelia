@@ -7,7 +7,7 @@ const endpoint = vi.hoisted(() => ({ url: '' }));
 vi.mock('../routes/infra-status.js', () => ({
   SERVERS: [{ id: 'us-mac-m4', role: 'worker' }], COMPUTE_SERVERS: ['us-mac-m4'],
 }));
-vi.mock('../machine-registry.js', () => ({ workerBridgeUrlFor: () => endpoint.url }));
+vi.mock('../machine-registry.js', async original => ({ ...await original(), workerBridgeUrlFor: () => endpoint.url }));
 // 保留真实fetch、资源解析、物理容量公式及缓存读取。
 import { getFleetStatus, getTotalEffectiveSlots, startFleetRefresh, stopFleetRefresh } from '../fleet-resource-cache.js';
 

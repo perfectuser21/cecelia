@@ -12,10 +12,6 @@ vi.mock('../../fleet-resource-cache.js', () => ({
   getFleetStatus: vi.fn().mockReturnValue([]),
 }));
 
-vi.mock('../../capacity.js', () => ({
-  getMaxStreams: vi.fn().mockReturnValue(8),
-}));
-
 describe('capacity-budget route', () => {
   let router;
 
@@ -79,8 +75,8 @@ describe('capacity-budget route', () => {
       rows: [{ completed_prs: '80', avg_duration_min: '35', earliest: new Date(), latest: new Date() }],
     });
 
-    const { getMaxStreams } = await import('../../capacity.js');
-    getMaxStreams.mockReturnValue(8);
+    const { getTotalEffectiveSlots } = await import('../../fleet-resource-cache.js');
+    getTotalEffectiveSlots.mockReturnValueOnce(8);
 
     const getRoute = router.stack.find(
       (layer) => layer.route?.path === '/capacity-budget'

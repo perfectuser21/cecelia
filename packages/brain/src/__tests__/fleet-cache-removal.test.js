@@ -9,10 +9,13 @@ vi.mock('../execution-directory/directory.js', async original => ({
     return io.directory.current();
   },
 }));
-vi.mock('../machine-registry.js', () => ({ workerBridgeUrlFor: id => {
-  if (!['owned-a', 'owned-b'].includes(id)) { io.forbidden('worker-url'); throw Error('未知测试worker'); }
-  return `http://${id}.owned.invalid:5231`;
-} }));
+vi.mock('../machine-registry.js', () => ({
+  canProvideCodingSlots: id => io.directory.current()?.nodes.some(node => node.canonical_id === id),
+  workerBridgeUrlFor: id => {
+    if (!['owned-a', 'owned-b'].includes(id)) { io.forbidden('worker-url'); throw Error('未知测试worker'); }
+    return `http://${id}.owned.invalid:5231`;
+  },
+}));
 vi.mock('../db.js', () => ({ default: { query: (...args) => {
   io.forbidden('db', ...args); return Promise.reject(Error('禁止真实DB'));
 } } }));
@@ -108,8 +111,8 @@ describe('实际目录发布进入Fleet缓存成员关系', () => {
     vi.setSystemTime(new Date(NOW.getTime() + 20));
     expect(io.directory.current()).toBeNull();
     await io.refresh();
-    expect(cache.getTotalEffectiveSlots()).toBe(8);
-    expect(cache.getFleetStatus()).toHaveLength(1);
+    expect(cache.getTotalEffectiveSlots()).toBe(0);
+    expect(cache.getFleetStatus()).toMatchObject([{ effectiveSlots: 8 }]);
     expect(io.fetch).toHaveBeenCalledTimes(1);
   });
 

@@ -27,18 +27,25 @@ describe('资源看板真实HTTP必须按Worker身份采用统一缓存',()=>{
  it('MMV虽isLocal也不得标成Brain宿主2核3.8GB',async()=>{
   const response=await request(app).get('/servers');const m=response.body.servers.find(x=>x.id==='us-mac-m4');
   expect(m.cpu.cores).toBe(10);expect(m.memory.totalGB).toBe(16);expect(m.cpu.model).not.toBe('DO-Regular');
+  expect(m.disk.usagePercent).toBe(95);expect(m.disk.freeBytes).toBe(10*1024**3);
   expect(localProbe).not.toHaveBeenCalled();
  });
- it('M1磁盘采用执行数据路径最差95%，不采用SSH根卷65%',async()=>{
+ it('M1即使有旧Worker缓存也只用SSH主机采样',async()=>{
   const response=await request(app).get('/servers');const m=response.body.servers.find(x=>x.id==='xian-mac-m1');
-  expect(m.disk.usagePercent).toBe(95);expect(m.disk.freeBytes).toBe(10*1024**3);
-  expect(ssh.mock.calls.some(([command])=>command.includes('100.64.0.2'))).toBe(false);
+  expect(m.disk.usagePercent).toBe(65);expect(m.hostname).toBe('ssh-host');
+  expect(ssh.mock.calls.some(([command])=>command.includes('100.64.0.2'))).toBe(true);
+ });
+ it('SSH 不可达时，健康的旧 Worker 不能把西安机器标成在线',async()=>{
+  ssh.mockImplementation((_command,_options,callback)=>callback(new Error('SSH connection failed')));
+  const response=await request(app).get('/servers');
+  expect(response.body.servers.find(x=>x.id==='xian-mac-m1')).toMatchObject({status:'offline',cpu:null,memory:null,disk:null});
  });
  it.each(['missing','stale'])('Worker %s不能回退到本机或SSH伪装在线',async mode=>{
   fleet.mockReturnValue(mode==='missing'?[]:[{...row('us-mac-m4'),online:false,admission_reason:'worker_health_stale'}]);
   const response=await request(app).get('/servers');
-  for(const m of response.body.servers.filter(x=>x.id!=='us-vps')){expect(m.status).not.toBe('online');expect(m.cpu).toBeNull();expect(m.memory).toBeNull();expect(m.disk).toBeNull();}
-  expect(localProbe).not.toHaveBeenCalled();expect(ssh).toHaveBeenCalledTimes(1);
+  expect(response.body.servers.find(x=>x.id==='us-mac-m4')).toMatchObject({status:'offline',cpu:null,memory:null,disk:null});
+  expect(response.body.servers.find(x=>x.id==='xian-mac-m1').status).toBe('online');
+  expect(localProbe).not.toHaveBeenCalled();expect(ssh).toHaveBeenCalledTimes(2);
  });
  it('非Worker US VPS保留原SSH数据源',async()=>{
   const response=await request(app).get('/servers');const m=response.body.servers.find(x=>x.id==='us-vps');
