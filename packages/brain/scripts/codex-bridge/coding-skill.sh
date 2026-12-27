@@ -239,3 +239,46 @@ f1_scope_permission_override() {
       process.stdout.write(`permissions=${toml({commander_activity:{extends:":read-only",filesystem:access,network:{enabled:true}}})}`);
     ' "$PROJECT_ROOT" "$CODEX_MANAGED_ARGS_FILE" <<< "$TASK_SNAPSHOT"
 }
+
+prepare_f1_scope_policy() {
+    local origin scope_now scope_policy
+    if [[ "$SKILL" == dev && -n "$BOUND_RUN" ]]; then
+        origin=$(git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)
+        if [[ "$origin" == 'https://github.com/perfectuser21/cecelia.git' || "$origin" == 'https://github.com/perfectuser21/cecelia' || "$origin" == 'git@github.com:perfectuser21/cecelia.git' ]]; then
+            if ! TASK_SNAPSHOT=$(curl -fsS --max-time 10 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}?director_scope_run=${BOUND_RUN}"); then
+                echo "coding_f1_scope_authority_unavailable" >&2
+                return 1
+            fi
+            require_runner_binding
+            scope_now=$(jq -cS --arg run "$BOUND_RUN" '
+              if .director_scope_authority.run_id == $run and (.director_scope_authority | has("scope")) then .director_scope_authority.scope else error("scope unavailable") end' <<< "$TASK_SNAPSHOT") || {
+                echo "coding_f1_scope_authority_unavailable" >&2; return 1;
+            }
+            if [[ -n "$F1_SCOPE_FIXED" && "$F1_SCOPE_FIXED" != "$scope_now" ]]; then
+                echo "coding_f1_scope_changed" >&2
+                return 1
+            fi
+            F1_SCOPE_FIXED="$scope_now"
+            if [[ "$scope_now" != null && -z "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+                echo "coding_f1_scope_permission_unavailable" >&2
+                return 1
+            fi
+        fi
+    fi
+    if [[ "$SKILL" == dev ]] && jq -e '.payload.director_coding_scope.domain_version != null' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
+        if [[ -z "$BOUND_RUN" || -z "${CODEX_MANAGED_ARGS_FILE:-}" || "$F1_SCOPE_FIXED" == "" || "$F1_SCOPE_FIXED" == null ]]; then
+            echo "coding_f1_scope_permission_unavailable" >&2
+            return 1
+        fi
+    fi
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && "$SKILL" == dev ]]; then
+        if ! scope_policy=$(f1_scope_permission_override); then
+            echo "coding_f1_scope_permission_unavailable" >&2
+            return 1
+        fi
+        if [[ -n "$scope_policy" ]]; then
+            export TMPDIR="${WORKTREE_BASE%/}/.scope-tmp"
+            CODEX_TURN_ARGS+=(-c "$scope_policy")
+        fi
+    fi
+}

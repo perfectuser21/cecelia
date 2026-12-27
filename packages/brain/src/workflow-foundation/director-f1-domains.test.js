@@ -88,5 +88,7 @@ describe('冻结写集核验', () => {
     expect(f1WriteSetContains(scope, ['scripts/ci/a.mjs', 'scripts/dev/worktree/x'])).toBe(false);
     expect(f1WriteSetContains(scope, ['scripts/ci/../dev/worktree/x'])).toBe(false);
     expect(f1WriteSetContains(scope, [])).toBe(false);
+    expect(f1WriteSetContains(scope, ['scripts/ci/__tests__/director-ci/new.test.mjs'])).toBe(true);
+    expect(f1WriteSetContains(scope, ['scripts/ci/__tests__/director-ci/uncollected.js'])).toBe(false);
   });
 });

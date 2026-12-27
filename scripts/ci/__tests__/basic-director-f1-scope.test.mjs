@@ -39,6 +39,12 @@ test('必需检查按真实 Git 差异拒绝越域新增及重命名', t => {
   assert.equal(run(branch,renameHead).status,1);
   assert.equal(run('cp-f1scope-v1-unknown-0123456789abcdef',allowedHead).status,1);
   assert.equal(run('cp-ordinary',outsideHead).status,0);
+  git('reset','--hard',base);
+  const added = 'scripts/ci/__tests__/director-ci/new.test.mjs';
+  mkdirSync(dirname(join(repo,added)),{recursive:true}); writeFileSync(join(repo,added),'test');
+  assert.equal(run(branch,commit(base)).status,0);
+  writeFileSync(join(repo,'scripts/ci/__tests__/director-ci/uncollected.js'),'test');
+  assert.equal(run(branch,commit(base)).status,1);
 });
 
 test('必需工作流从基线读取规则，候选篡改守卫不能放行越域变更', t => {

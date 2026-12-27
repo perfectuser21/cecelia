@@ -140,5 +140,6 @@ export function f1WriteSetContains(scope, paths) {
     || !Array.isArray(scope?.path_prefixes)) return false;
   return paths.every(path => typeof path === 'string' && path.length > 0
     && !/[\\\p{Cc}]/u.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..')
+    && (!['scripts/ci/__tests__/director-ci/', 'scripts/dev/__tests__/worktree/'].some(prefix => path.startsWith(prefix)) || path.endsWith('.test.mjs'))
     && (scope.exact_paths.includes(path) || scope.path_prefixes.some(prefix => path.startsWith(prefix))));
 }
