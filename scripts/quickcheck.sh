@@ -13,8 +13,6 @@ command -v node >/dev/null || { echo '[QuickCheck] 缺少 node，push 被阻止'
 
 _GIT_DIR=$(git rev-parse --absolute-git-dir) || exit 1
 _GIT_COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
-MAIN_REPO_ROOT=$(dirname "$_GIT_COMMON")
-ROOT_NM="$MAIN_REPO_ROOT/node_modules"
 
 # shellcheck source=scripts/lib/quickcheck-lock.sh
 source "$REPO_ROOT/scripts/lib/quickcheck-lock.sh" || exit 1
@@ -26,8 +24,6 @@ acquire_lock_at() {
 }
 
 acquire_lock_at "$_GIT_DIR/quickcheck-worktree"
-# shellcheck source=scripts/lib/worktree-node-modules.sh
-source "$REPO_ROOT/scripts/lib/worktree-node-modules.sh" || exit 1
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; RESET='\033[0m'
 
@@ -68,8 +64,8 @@ run_preflight() {
   local directory="$1"
   shift
   echo -e "${BOLD}▶ ${directory}：$*${RESET}"
-  if (cd "$REPO_ROOT/$directory" && unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE && \
-      PATH="$REPO_ROOT/$directory/node_modules/.bin:$ROOT_NM/.bin:$PATH" "$@"); then
+  if (cd "$REPO_ROOT/$directory" && \
+      PATH="$REPO_ROOT/$directory/node_modules/.bin:$REPO_ROOT/node_modules/.bin:$PATH" "$@"); then
     echo -e "  ${GREEN}✅ 准备检查通过${RESET}\n"
   else
     local check_exit=$?
@@ -108,7 +104,7 @@ while IFS= read -r path; do
       if [[ -e "$path" || -L "$path" ]]; then full=true; else select_test basic-n8n-retirement; fi ;;
     packages/workflows/scripts/health-check.sh|scripts/ci/__tests__/basic-workflow-health.test.mjs)
       select_test basic-workflow-health ;;
-    scripts/quickcheck.sh|scripts/lib/quickcheck-lock.sh|scripts/dev/__tests__/quickcheck-*.test.ts)
+    scripts/quickcheck.sh|scripts/lib/quickcheck-lock.sh|scripts/lib/quickcheck-deps.mjs|scripts/dev/__tests__/quickcheck-*.test.ts)
       quickcheck=true ;;
     scripts/ci/brain-deploy-preflight.mjs|scripts/ci/run-brain-deploy.sh)
       isolated=false
@@ -130,16 +126,16 @@ while IFS= read -r path; do
 done <<< "$CHANGED_FILES"
 
 (
-  if $full || $brain || $dashboard || $quickcheck || ! $isolated; then
-    acquire_lock_at "$_GIT_COMMON/quickcheck"
-    if [[ "$REPO_ROOT" != "$MAIN_REPO_ROOT" ]]; then
-      link_missing_node_modules "$ROOT_NM" "$REPO_ROOT/node_modules"
-      for package_dir in packages/brain apps/api apps/dashboard; do
-        link_missing_node_modules \
-          "$MAIN_REPO_ROOT/$package_dir/node_modules" \
-          "$REPO_ROOT/$package_dir/node_modules"
-      done
-    fi
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE NODE_PATH
+  if { $full || $brain || $dashboard || $quickcheck || ! $isolated; } &&
+     { [[ -f package.json && -f package-lock.json ]] || git cat-file -e "$BASE_REF:package-lock.json" 2>/dev/null; }; then
+    [[ -f package.json && -f package-lock.json ]] || { echo '[QuickCheck] 缺少依赖清单或锁文件' >&2; exit 1; }
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/quickcheck.XXXXXXXX") || exit 1
+    trap 'rm -rf -- "$scratch"' EXIT
+    trap 'exit 1' INT TERM
+    REPO_ROOT=$(node scripts/lib/quickcheck-deps.mjs "$scratch" "$_GIT_DIR" "$_GIT_COMMON" "$BASE_REF") || exit 1
+    export MANUAL_UI_REPORT="${MANUAL_UI_REPORT:-$scratch/playwright.json}"
+    export MANUAL_UI_OUTPUT="${MANUAL_UI_OUTPUT:-$scratch/artifacts}"
   fi
   if $dashboard; then run_preflight apps/dashboard npm run build; fi
   if $full; then
