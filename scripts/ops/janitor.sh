@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # =============================================================================
 # Janitor（小扫）- 系统清扫员（Cecelia DevOps 版 v5.0）
-# 两种模式：
+#   cecelia-worktrees - 仅预览开发工作树，CECELIA_WORKTREE_APPLY=1 启用回收
 #   daily    - 磁盘清理（每天 4am）
 #   frequent - 僵尸/孤儿进程清理（每 15 分钟）
 #
 # v5.0 变更（janitor-devops-homecoming，task 61f7a4dd）：
 #   - 从 zenithjoy-skills 迁入 cecelia scripts/ops/janitor.sh
 #   - 步骤8：内联孤儿分支清理（外部 gc 脚本调用已移除，改为直接 git branch -d）
-#   - 步骤9：扫描 ~/worktrees/{cecelia,zenithjoy}，Guard A 三查
 #   - FAIL 显式化：N>0 但 M=0 时记 FAILED_STEPS，退出码非零
 #   - Brain 告警 description 非空且含磁盘水位
 #   - 水位台账：~/logs/janitor-ledger.csv 每次追加一行
@@ -23,6 +22,8 @@
 #     （WARN/ALERT/CRITICAL），复用同一条 Brain 告警通道，不新建独立监控权威
 # =============================================================================
 
+janitor_worktree_path="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin"
+janitor_worktree_preview="${DRY_RUN:-0}"
 MODE="daily"
 DRY_RUN=false
 
@@ -49,6 +50,21 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 SCRIPT_PATH="$0"
 [[ -L "$SCRIPT_PATH" ]] && SCRIPT_PATH="$(readlink -f "$SCRIPT_PATH" 2>/dev/null || echo "$SCRIPT_PATH")"
 CECELIA_REPO="$(cd "$(dirname "$SCRIPT_PATH")/../.." && pwd)"
+cecelia_worktrees() (
+  [[ "$HOME" = /* && "$HOME" != "/" && -d "$HOME/perfect21/cecelia/.git" ]] || return 1
+  export PATH="$janitor_worktree_path" DRY_RUN=1
+  unset CLEANUP_TASK_ID
+  if [[ "${CECELIA_WORKTREE_APPLY:-}" == 1 && "$janitor_worktree_preview" == 0 && "$1" == false ]]; then
+    export DRY_RUN=0
+  fi
+  exec python3 -I "$CECELIA_REPO/scripts/dev/worktree/accepted_cleanup.py" "$HOME/perfect21/cecelia"
+)
+
+if [[ "$MODE" == cecelia-worktrees ]]; then
+  cecelia_worktrees "$DRY_RUN"
+  exit $?
+fi
+
 source "$(dirname "$SCRIPT_PATH")/janitor-effects.sh" || exit 1
 BRAIN_URL="${BRAIN_URL:-http://localhost:5221}"
 TOTAL_STEPS=10
@@ -840,12 +856,15 @@ else
   step_fail "8" "git 仓库不存在（CECELIA_REPO=${CECELIA_REPO} 解析失败，疑软链/路径问题）"
 fi
 
-# 9. 残留 worktree 清理（扫描 ~/worktrees/{cecelia,zenithjoy}，Guard A 三查）
 log "[9/$TOTAL_STEPS] 残留 worktree..."
 wt_detected=0
 wt_cleaned=0
 
-for scan_dir in "$HOME/worktrees/cecelia" "$HOME/worktrees/zenithjoy"; do
+if [[ -d "$HOME/worktrees/cecelia" ]]; then
+  cecelia_worktrees "$DRY_RUN" || step_fail "9" "Cecelia 工作树回收无法确认，保留现场"
+fi
+
+for scan_dir in "$HOME/worktrees/zenithjoy"; do
   [ -d "$scan_dir" ] || continue
 
   for wt_path in "$scan_dir"/*/; do

@@ -129,26 +129,6 @@ def no_users(path, admin):
                 require(name != root and not name.startswith(f"{root}/"), "存在活动进程")
 
 
-def check_ancestors(link, target):
-    for ancestor in (link, *link.parents):
-        try:
-            same = os.path.samestat(ancestor.stat(), target)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        require(not same, "存在其他工作区引用")
-
-
-def no_links(directory, target, identity):
-    with os.scandir(directory) as entries:
-        for entry in entries:
-            if entry.path == str(target):
-                continue
-            if entry.is_symlink():
-                check_ancestors(Path(entry.path).resolve(), identity)
-            elif entry.name != ".git" and entry.is_dir(follow_symlinks=False):
-                no_links(entry.path, target, identity)
-
-
 def check_saved_heads(path, item):
     commits = set()
     for line in item.read_text().splitlines():
@@ -235,18 +215,103 @@ def validate(main, trees, path, record):
     return admin
 
 
-def check_workspace_references(trees, path):
-    identity = path.stat()
-    no_links(path.parent, path, identity)
-    for other in trees:
-        if other != path and os.path.lexists(other):
-            check_ancestors(other.resolve(strict=True), identity)
-            check_ancestors(path, other.stat())
-            if path.parent not in other.parents:
-                no_links(other, path, identity)
+def stamp(directory):
+    info = os.lstat(directory)
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
 
 
-def process(main, initial, path, record):
+def destinations(link):
+    target = link.resolve()
+    for parent in (target, *target.parents):
+        try:
+            info = parent.stat()
+            yield info.st_dev, info.st_ino
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+
+
+class ReferenceIndex:
+    def __init__(self, trees):
+        self.trees = trees.copy()
+        self.root = Path.home() / "worktrees" / "cecelia"
+        self.directories = {}
+        self.links = {}
+        self.sources = {}
+        self.missing = set()
+        self.registered_ids = set()
+        self.nested = set()
+        self.scans = 0
+        self.ready = False
+
+    def scan(self, directory):
+        name = str(directory)
+        if name in self.directories:
+            return
+        self.directories[name] = stamp(name)
+        with os.scandir(name) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    link = Path(entry.path)
+                    targets = tuple(destinations(link))
+                    self.links[link] = targets
+                    for target in targets:
+                        self.sources.setdefault(target, set()).add(link)
+                elif entry.name != ".git" and entry.is_dir(follow_symlinks=False):
+                    self.scan(entry.path)
+
+    def build(self):
+        self.scans += 1
+        self.scan(self.root)
+        for other in self.trees:
+            try:
+                resolved = other.resolve(strict=True)
+            except FileNotFoundError:
+                require(not os.path.lexists(other), "工作树登记路径失效")
+                self.missing.add(other)
+                continue
+            require(resolved == other, "工作树登记路径含别名")
+            self.scan(other)
+            trail = tuple(destinations(other))
+            require(trail and trail[0] not in self.registered_ids, "工作树登记别名")
+            self.registered_ids.add(trail[0])
+            self.nested.update(trail[1:])
+        self.ready = True
+
+    def check(self, path):
+        require(self.ready, "批次引用扫描失败")
+        target = stamp(path)[:2]
+        require(all(path in link.parents for link in self.sources.get(target, ())),
+                "存在其他工作区引用")
+        require(target not in self.nested and self.registered_ids.isdisjoint(tuple(destinations(path))[1:]),
+                "工作树登记重叠")
+        require(all(not os.path.lexists(other) for other in self.missing), "失效工作树已恢复")
+        require(all(tuple(destinations(link)) == ids for link, ids in self.links.items()),
+                "符号链接指向已变化")
+        require(all(stamp(name) == state for name, state in self.directories.items()),
+                "引用扫描后目录已变化")
+
+    def removed(self, path):
+        del self.trees[path]
+        prefix = str(path) + "/"
+        self.directories = {name: state for name, state in self.directories.items()
+                            if name != str(path) and not name.startswith(prefix)}
+        self.links = {link: ids for link, ids in self.links.items() if path not in link.parents}
+        # 回收会改变父目录。只接纳本次移除，不能顺带接纳新出现的引用。
+        root = str(self.root)
+        before = stamp(root)
+        require(before[:2] == self.directories[root][:2], "工作树父目录变化")
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    require(Path(entry.path) in self.links, "新增工作树引用")
+                elif entry.name != ".git" and entry.is_dir(follow_symlinks=False):
+                    require(entry.path in self.directories, "新增工作树目录")
+        self.directories[root] = before
+        self.ready = True
+
+
+def process(main, refs, path, record):
+    initial = refs.trees
     admin = validate(main, initial, path, record)
     record["pr_url"] = accepted(record["task_id"], record["branch"], initial[path]["HEAD"])
     dry = os.getenv("DRY_RUN", "0")
@@ -254,26 +319,30 @@ def process(main, initial, path, record):
     lock = Path(os.getenv("CLEANUP_LOCK_DIR", "/tmp/cecelia-cleanup.lock"))
     require(not os.path.lexists(lock), "回收锁已存在")
     trees = registered(main)
-    require(trees[path] == initial[path], "候选已变化")
-    check_workspace_references(trees, path)
+    require(trees == initial, "工作树登记已变化")
     try:
         lock.mkdir(mode=0o700)
     except FileExistsError:
         raise Protect("回收锁已存在")
     held = lock.stat()
     try:
+        if not refs.scans:
+            refs.build()
         no_users(path, admin)
         with quickcheck_guard(admin):
+            refs.check(path)
             require(registered(main) == trees and validate(main, trees, path, record) == admin
                     and os.path.samestat(held, lock.stat()), "移除前复核不符")
             if dry == "1":
                 record.update(action="would-remove", reason="验收通过，预览")
                 return
             before = shutil.disk_usage(path.parent).free
+            refs.ready = False
             git(main, "worktree", "remove", str(path))
             require(not os.path.lexists(path) and path not in registered(main), "移除结果未确认")
             record.update(action="removed", reason="已合并且验收通过",
                           free_bytes_delta=shutil.disk_usage(path.parent).free - before)
+            refs.removed(path)
     finally:
         if os.path.samestat(held, lock.stat()):
             lock.rmdir()
@@ -282,13 +351,14 @@ def process(main, initial, path, record):
 def main(root):
     trees = registered(root)
     primary = next(iter(trees))
+    refs = ReferenceIndex(trees)
     removed = 0
     for path, info in list(trees.items())[1:]:
         branch = info.get("branch", "").removeprefix("refs/heads/")
         record = dict(path=str(path), branch=branch, head=info.get("HEAD"),
                       task_id=None, action="skip", free_bytes_delta=0)
         try:
-            process(primary, trees, path, record)
+            process(primary, refs, path, record)
         except Protect as error:
             record["reason"] = str(error)
         except (OSError, ValueError, KeyError, TypeError, AttributeError,
@@ -297,7 +367,7 @@ def main(root):
         removed += record["action"] == "removed"
         print(json.dumps(record, ensure_ascii=False), flush=True)
     skipped = len(trees) - 1 - removed
-    print(json.dumps(dict(action="summary", message=f"清理完成：移除 {removed} 个，跳过 {skipped} 个"),
+    print(json.dumps(dict(action="summary", reference_scans=refs.scans, message=f"清理完成：移除 {removed} 个，跳过 {skipped} 个"),
                      ensure_ascii=False))
 
 
