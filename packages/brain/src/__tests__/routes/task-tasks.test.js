@@ -10,6 +10,7 @@ const { mockPool, mockClient, ownerRead } = vi.hoisted(() => {
   const mockPool = { query: vi.fn(), connect: vi.fn() };
   const mockClient = { query: vi.fn(async (sql, params) => {
     if (/^(BEGIN|COMMIT|ROLLBACK|SAVEPOINT completion_check)$/.test(sql)) return { rows: [] };
+    if (sql === "SELECT pg_advisory_xact_lock_shared(hashtextextended('headed_task_owner:'||$1::text,0))") return { rows: [{}] };
     if (sql === 'SELECT id FROM tasks WHERE id=$1 FOR UPDATE') return { rows: [{ id: params[0] }] };
     if (/ AS native_owned$/.test(sql)) return { rows: [{ native_owned: false }] };
     if (sql === "SELECT payload->'headed_takeover' AS headed_takeover FROM tasks WHERE id=$1") return ownerRead(sql, params);
@@ -388,7 +389,8 @@ describe('task-tasks routes', () => {
       mockUnownedPatch([]);
       const res = await request(app).patch('/tasks/missing').send({ title: 'x' });
       expect(res.status).toBe(404);
-      expect(mockPool.connect).not.toHaveBeenCalled();
+      expect(mockPool.connect).toHaveBeenCalledOnce();
+      expect(mockClient.query.mock.calls.some(([sql])=>sql.includes('pg_advisory_xact_lock_shared'))).toBe(true);
       expect(mockPool.query.mock.calls.filter(([sql])=>/^UPDATE tasks/.test(sql))).toHaveLength(1);
     });
 

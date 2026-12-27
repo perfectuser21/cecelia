@@ -1,3 +1,4 @@
+import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js';
 import { isDeepStrictEqual } from 'node:util';
 import { recheckLegacyExit, legacyExitStillMatches } from './legacy-managed-delivery.js';
 import { MANAGED_CONFLICT_SQL, reserveManagedDelivery, checkManagedReservation, confirmManagedExit, recoveryIdentity } from './managed-delivery-recovery.js';
@@ -53,6 +54,7 @@ async function verifyManagedDelivery(pool, task, { lock = false, inspect, legacy
   const { rows } = await pool.query(`
     SELECT t.claimed_at::text AS claim_epoch, r.context->'coding_launch' AS launch,
       r.result->'managed_coding_exit' AS receipt, t.pr_url,
+      ${workspaceInspectLaunchSql('t','r',"(r.context->'coding_launch')")} AS workspace_resume_inspect,
       EXISTS(SELECT 1 FROM task_events WHERE task_id=t.id AND event_type IN
         ('managed_delivery_deferred','managed_delivery_rejected','managed_delivery_recovery_attempt')) AS prior_delivery,
       ${MANAGED_CONFLICT_SQL}
@@ -67,8 +69,9 @@ async function verifyManagedDelivery(pool, task, { lock = false, inspect, legacy
     callback_pending: callbackPending, stopped, lease_conflict: leaseConflict } = rows[0];
   const expected = { task_id: task.id, run_id: runId, repo: launch?.repo, branch: task.payload?.branch,
     machine_id: launch?.machine_id, account_id: launch?.account_id };
-  const launchValid = launch?.schema_version === 'fleet-coding-start/v1'
-    && ['accepted', 'already_accepted'].includes(launch.status)
+  const launchValid = ((launch?.schema_version === 'fleet-coding-start/v1'
+    && ['accepted', 'already_accepted'].includes(launch.status)) || (rows[0].workspace_resume_inspect === true
+      && launch?.schema_version==='fleet-coding-inspect/v1' && ['submitted','running','exited'].includes(launch.status)))
     && Object.entries(expected).every(([key, value]) => typeof value === 'string' && value && launch[key] === value)
     && [launch.repo, `https://github.com/${launch.repo}`].includes(task.payload?.base_repo);
   const legacy = receipt != null && !Object.hasOwn(receipt, 'schema_version') && !Object.hasOwn(receipt, 'status');

@@ -1,3 +1,4 @@
+import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js';
 import { isDeepStrictEqual } from 'node:util';
 import { identityFields, launchIdentity } from './managed-coding-exit-identity.js';
 import { TERMINAL_STATUSES } from './task-status-transitions.js';
@@ -7,7 +8,9 @@ import { finishRun } from './task-run.js';
 const candidates = `
   SELECT t.id,t.status,t.payload,t.result,t.claimed_by,t.claimed_at::text,
     r.run_id,r.context->'coding_launch' AS launch,r.result AS evidence,
-    c.run_id AS current_id,c.context->'coding_launch' AS current_launch
+    c.run_id AS current_id,c.context->'coding_launch' AS current_launch,
+    ${workspaceInspectLaunchSql('t','r',"(r.context->'coding_launch')",{historical:true})} AS workspace_resume_inspect,
+    ${workspaceInspectLaunchSql('t','c',"(c.context->'coding_launch')",{historical:true})} AS current_workspace_resume_inspect
   FROM task_runs r JOIN tasks t ON t.id=r.task_id
   JOIN task_runs c ON c.task_id=t.id AND c.run_id=t.payload->>'current_run_id'
   WHERE t.task_type='codex_dev' AND t.executor_kind='external-worker'
@@ -17,8 +20,8 @@ const candidates = `
         OR t.result#>>'{ship_candidate,current_run_id}'=c.run_id)))`;
 
 async function settle(pool, row, inspect, emit) {
-  const identity = launchIdentity(row, row.run_id, row.launch);
-  if (!identity || !launchIdentity(row, row.current_id, row.current_launch)) return;
+  const identity = launchIdentity(row, row.run_id, row.launch,{allowWorkspaceInspect:row.workspace_resume_inspect===true});
+  if (!identity || !launchIdentity(row, row.current_id, row.current_launch,{allowWorkspaceInspect:row.current_workspace_resume_inspect===true})) return;
   const inspectRun = inspect ?? (await import('../execution-directory/coding-worker.js')).inspectManagedCodingRun;
   const receipt = await inspectRun({ pool, ...identity });
   if (receipt?.schema_version !== 'fleet-coding-inspect/v1' || receipt.status !== 'exited'

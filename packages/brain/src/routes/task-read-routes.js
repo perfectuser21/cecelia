@@ -4,11 +4,39 @@ import { hasScopedManagedCodingAuthority } from '../lib/managed-project-dispatch
 import { queueLaneSql } from '../task-queue-lanes.js';
 import { parseTaskListQuery } from '../lib/task-list-query.js';
 import { attachManagedDelivery } from '../lib/managed-delivery-status.js';
+import { verifiedDirectorManagedExit } from '../lib/director-managed-exit-read.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
 
-export function registerTaskReadRoutes(router, pool) {
+export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOptions = {}, managedPrCandidateOptions = {} } = {}) {
+  router.get('/:id/managed-pr-candidate', async (req, res) => {
+    res.set('Cache-Control','no-store');
+    if (!UUID_RE.test(req.params.id) || Object.keys(req.query).join(',') !== 'run_id'
+      || typeof req.query.run_id !== 'string' || !UUID_RE.test(req.query.run_id)) return res.status(400).json({error:'managed_pr_candidate_invalid'});
+    try {
+      const read = managedPrCandidateOptions.readProof ?? (await import('../lib/managed-pr-candidate-proof.js')).readManagedPrCandidate;
+      return res.json(await read(pool,req.params.id,req.query.run_id,managedPrCandidateOptions));
+    } catch(error) {
+      return ['MANAGED_PR_CANDIDATE_UNCONFIRMED','MANAGED_WORKSPACE_RESUME_UNCONFIRMED'].includes(error.code)
+        ? res.status(409).json({error:'managed_pr_candidate_unconfirmed'})
+        : res.status(503).json({error:'managed_pr_candidate_unavailable'});
+    }
+  });
+  router.get('/:id/managed-workspace-resume', async (req, res) => {
+    res.set('Cache-Control','no-store');
+    if (!UUID_RE.test(req.params.id) || Object.keys(req.query).join(',') !== 'run_id'
+      || typeof req.query.run_id !== 'string' || !UUID_RE.test(req.query.run_id)) return res.status(400).json({error:'managed_workspace_resume_invalid'});
+    try {
+      const {readManagedWorkspaceResume}=await import('../lib/managed-workspace-resume-read.js');
+      const manifest=await readManagedWorkspaceResume(pool,req.params.id,req.query.run_id,managedWorkspaceResumeOptions);
+      return manifest ? res.json(manifest) : res.status(204).end();
+    } catch(error) {
+      return error.code==='MANAGED_WORKSPACE_RESUME_UNCONFIRMED'
+        ? res.status(409).json({error:'managed_workspace_resume_unconfirmed'})
+        : res.status(503).json({error:'managed_workspace_resume_unavailable'});
+    }
+  });
   // GET /tasks — 列出任务
   router.get('/', async (req, res) => {
     const parsed = parseTaskListQuery(req.query, { defaultLimit: 200 });
@@ -95,6 +123,10 @@ export function registerTaskReadRoutes(router, pool) {
         task.director_scope_authority = { run_id: run, scope: restricted ? bound : null };
       }
       await attachManagedDelivery(pool, [task], { inspect: true });
+      if (task.project_id && req.query?.director_project === task.project_id) {
+        const exit = await verifiedDirectorManagedExit(pool, task, task.project_id);
+        if (exit) task.managed_coding_exit = exit;
+      }
       if (task.project_id && req.query?.director_project === task.project_id && task.result?.ship_candidate) {
         const { directorMerge } = await import('../lib/director-delivery.js');
         const { readCompletionPr } = await import('../lib/task-completion-pr.js');

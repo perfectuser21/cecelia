@@ -77,6 +77,12 @@ const deliveryProtocolConflicts = [
 ];
 
 function blockedDiagnostic(row) {
+  if (row.status === 'blocked' && row.task_type === 'codex_dev'
+    && row.blocked_reason === 'managed_coding_worker_exited' && row.managed_coding_exit?.state === 'verified_exited') {
+    return { reason: 'managed_coding_worker_exited', diagnostic: {
+      stage: 'worker_execution', next_step: 'review_execution_evidence', evidence_missing: [],
+    } };
+  }
   const matched = deliveryProtocolConflicts.some(([reason, receipt, code]) =>
     row.blocked_reason === reason && row.result?.[receipt]?.code === code);
   if (matched) return {

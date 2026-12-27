@@ -32,7 +32,7 @@ target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes((root / entry['source']).read_bytes())
 `;
 
-export async function fixture(run, { workspace = false, toonflow = false, registered = null } = {}) {
+export async function fixture(run, { workspace = false, toonflow = false, registered = null, scoped = false, realRunner = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-production-launcher-')));
   const release = join(root,'release'), repo = join(root,'implementation'), worktrees = join(root,'worktrees');
   const account = join(root,'auth'), skills = join(root,'skills'), home = join(root,'home'), config = join(root,'authority');
@@ -44,11 +44,18 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
   const cecelia = job.repo === 'perfectuser21/cecelia';
   const modelOutput = join(runDir,'model.json');
   const done = () => existsSync(modelOutput);
-  let currentRunId=job.run_id;
-  let scopeAuthority = true;
+  let currentRunId=job.run_id, workspaceResume=null, resumeReads=0;
+  let scopeAuthority = true, scopedAuthority = null;
   let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: 'brain-tick-7' };
   let binding = { base_repo: job.repo, branch: job.branch };
-  const brain = createServer((_req,res)=>{
+  const brain = createServer((req,res)=>{
+    if (req.url===`/api/brain/tasks/${job.task_id}/managed-workspace-resume?run_id=${job.run_id}`) {
+      resumeReads++;
+      if(currentRunId!==job.run_id){res.writeHead(409);res.end();return;}
+      if(workspaceResume){res.setHeader('content-type','application/json');res.end(JSON.stringify(workspaceResume));return;}
+      res.writeHead(204); res.end(); return;
+    }
+    if (req.url.includes('/managed-workspace-resume')) { res.writeHead(404); res.end(); return; }
     res.setHeader('content-type','application/json');
     const result = codingReceipt(job.task_id);
     result.coding_pathway_selection.actor = task.claimed_by;
@@ -63,14 +70,14 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
       result.ship_terminal = { ...identity, pr_state: 'MERGED', merge_sha: 'd'.repeat(40), pending_criteria: [] };
     }
     res.end(JSON.stringify({id:job.task_id, status:done()?'completed':'in_progress', ...task,
-      ...(scopeAuthority ? {director_scope_authority:{run_id:currentRunId,scope:null}} : {}),
+      ...(scopeAuthority ? {director_scope_authority:{run_id:currentRunId,scope:scopedAuthority}} : {}),
       payload:{current_run_id:currentRunId,...binding}, description:'保留原任务执行',
       result}));
   });
   try {
     for (const folder of [release,repo,worktrees,account,skills,home,config,runDir]) mkdirSync(folder,{mode:0o700,recursive:true});
     const files = {
-      [shellRunner]:readFileSync(join(source,shellRunner), 'utf8').replace(
+      [shellRunner]:realRunner ? readFileSync(join(source,shellRunner), 'utf8') : readFileSync(join(source,shellRunner), 'utf8').replace(
         'if ! require_managed_model_hook; then', 'if false; then'), [authModule]:readFileSync(join(source,authModule)),
       '.skills-source.json':'{}',
       'scripts/skills-source.py':'# launcher fixture\n',
@@ -78,6 +85,33 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
     };
     for (const file of RECEIPT_FILES) files['packages/brain/' + file] = readFileSync(join(source,'packages/brain',file));
     const git = (cwd,args) => execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-C',cwd,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+    if (cecelia) {
+      const upstream = join(home, '.local/share/pstack-upstream-20261108');
+      mkdirSync(upstream,{recursive:true}); git(upstream,['init','-q','-b','main']);
+      for (const file of ['pstack/skills/poteto-mode/SKILL.md','pstack/skills/poteto-mode/worker.md','pstack/skills/poteto-mode/playbooks/bug-fix.md','cursor-team-kit/skills/deslop/SKILL.md']) {
+        mkdirSync(dirname(join(upstream,file)),{recursive:true}); writeFileSync(join(upstream,file),'fixture original');
+      }
+      git(upstream,['add','.']); git(upstream,['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','pstack fixture']);
+      const revision = git(upstream,['rev-parse','HEAD']);
+      const pstackLock = JSON.stringify({repository:'cursor/plugins',revision});
+      files['scripts/ensure-skills-source.sh'] += `printf '%s' '${pstackLock}' > "$1/.claude/skills/dev/pstack.lock.json"\n`;
+      const payloads = {'.claude/skills/dev/SKILL.md':'固定开发方法\n', '.claude/skills/dev/pstack.lock.json':pstackLock};
+      git(skills,['init','-q','-b','main']); mkdirSync(join(skills,'distribution'));
+      const entries = Object.entries(payloads).map(([path, content]) => ({path,sha256:sum(content),mode:'100644'}));
+      writeFileSync(join(skills,'distribution/catalog.json'),JSON.stringify({profiles:{cecelia:{files:entries}}}));
+      git(skills,['add','.']); git(skills,['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','skills fixture']);
+      const skillsRevision = git(skills,['rev-parse','HEAD']);
+      files['.skills-source.json'] = JSON.stringify({revision:skillsRevision,profile:'cecelia'});
+      const state = JSON.stringify({revision:skillsRevision,files:Object.fromEntries(entries.map(({path,sha256}) => [path,sha256]))});
+      files['scripts/ensure-skills-source.sh'] += `printf '%s' '${state}' > "$1/.skills-source-state.json"\n`;
+    }
+    if (scoped) {
+      task = {...task,area_id:'bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358',project_id:'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1'};
+      const requestId = randomUUID();
+      scopedAuthority = {resolver:'director-cecelia-f1-v1',status:'frozen',domain:'ci_tests',domain_version:1,request_id:requestId,
+        exact_paths:['scripts/ci/__tests__/basic-workflow.test.mjs','scripts/ci/__tests__/basic-concurrency.test.mjs'],path_prefixes:['scripts/ci/__tests__/director-ci/']};
+      binding = {...binding,director_request_id:requestId,director_coding_scope:scopedAuthority,depends_on:[]};
+    }
     const skillFiles = ['dev/SKILL.md', 'engine-ship/SKILL.md', 'engine-pr-watchdog/SKILL.md'];
     let toonflowPin;
     if (toonflow || registered) {
@@ -139,6 +173,10 @@ else:
     const commit=git(release,['rev-parse','HEAD']);
     git(repo,['init','-q','-b', registered ? 'release/active' : toonflow ? 'master' : 'main']);
     let skillsRevision;
+    if (scoped) {
+      for (const file of scopedAuthority.exact_paths) { mkdirSync(dirname(join(repo,file)),{recursive:true}); writeFileSync(join(repo,file),'fixture'); }
+      writeFileSync(join(repo,'.gitignore'),'node_modules/\n'); git(repo,['add','.']);
+    }
     if (registered) {
       mkdirSync(join(repo,'.claude/skills/dev'),{recursive:true});
       writeFileSync(join(repo,'.claude/skills/dev/SKILL.md'),'product-controlled dev');
@@ -199,6 +237,7 @@ else:
     const cli=join(config,'codex-fixture');
     writeFileSync(cli, `#!${process.execPath}
 const args = process.argv.slice(2);
+if (${realRunner} && args[0] === 'app-server') process.exit(1);
 const shellPolicy = args.find(arg=>arg.startsWith('shell_environment_policy='));
 const keys = shellPolicy ? JSON.parse(shellPolicy.match(/"include_only"=(\\[.*?\\])/)[1]) : [];
 const env = Object.fromEntries(keys.filter(key=>process.env[key]!==undefined).map(key=>[key,process.env[key]]));
@@ -235,7 +274,8 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
       ...(registered ? {registered_products:{[job.repo]:{base_branch:'release/active',github_credential_file:credential}}} : {}),
       ...(toonflow ? {toonflow_coding:true,toonflow_skills_repo:toonflowSkills} : {}),
       repositories:{[job.repo]:repo},accounts:{[job.account_id]:{mode:'api-only',home:account}}}),{mode:0o600});
-    await run({requestFile,repo,options:{profileFile,...options},modelOutput,worktrees,job,skills,skillsRevision,skillFiles,
+    await run({requestFile,repo,release,options:{profileFile,...options},modelOutput,worktrees,job,skills,skillsRevision,skillFiles,
+      setWorkspaceResume(value) { workspaceResume=value; }, getResumeReads() { return resumeReads; },
       setScopeAuthority(value) { scopeAuthority = value; },
       setPilot(value) {
         const profile = JSON.parse(readFileSync(profileFile, 'utf8'));

@@ -1,3 +1,4 @@
+import { seedWorkspaceInspect } from '../helpers/workspace-inspect-delivery.js';
 import { randomUUID } from 'node:crypto';
 import { seedNoChange } from '../helpers/no-change-seed.js';
 import pg from 'pg';
@@ -78,6 +79,22 @@ it.each(['report','authority','stopped','changed_main','authorization','checks',
  if(kind==='stopped')await pool.query("INSERT INTO task_events(task_id,event_type) VALUES($1,'owner_stop')",[input.task_id]);
  await expect(completeNoChange({pool,input},{readMain:async()=>kind==='changed_main'?'c'.repeat(40):main,terminalHook:async()=>{},readOwners:async()=>({ok:true,ids:new Set(kind==='runtime'?[input.task_id]:[]),runs:new Set()}),inspect:async()=>({...identity,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:kind==='worker'?2:1,signal:null})})).rejects.toMatchObject({code:'NO_CHANGE_UNCONFIRMED'});
  expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[input.task_id])).rows[0].status).toBe('blocked');
+});
+it.each([true,false])('受保护预约 %s 决定验签 inspect 能否无改动结单',async reserved=>{
+ const {input,main,identity}=await fixture(); const {inspected}=await seedWorkspaceInspect(pool,input.task_id);
+ if(!reserved)await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved'",[input.task_id]);
+ const deps={readMain:async()=>main,terminalHook:async()=>{},readOwners:async()=>({ok:true,ids:new Set(),runs:new Set()}),
+  inspect:async()=>({...identity,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:1,signal:null})};
+ if(reserved){
+  expect(await completeNoChange({pool,input},deps)).toMatchObject({status:'completed'});
+  expect(await completeNoChange({pool,input},deps)).toMatchObject({status:'completed',replay:true});
+  const row=(await pool.query('SELECT context FROM task_runs WHERE task_id=$1 AND run_id=$2',[input.task_id,input.run_id])).rows[0];
+  expect(row.context.coding_launch).toEqual(inspected);
+  expect((await pool.query("SELECT count(*)::int AS n FROM task_events WHERE task_id=$1 AND event_type='coding_no_change_verified'",[input.task_id])).rows[0].n).toBe(1);
+ }else{
+  await expect(completeNoChange({pool,input},deps)).rejects.toMatchObject({code:'NO_CHANGE_UNCONFIRMED'});
+  expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[input.task_id])).rows[0].status).toBe('blocked');
+ }
 });
 it('重放只读回同一个回执，改动报告不能替换',async()=>{
  const {input,main,identity}=await fixture();const deps={readMain:async()=>main,terminalHook:async()=>{},readOwners:async()=>({ok:true,ids:new Set(),runs:new Set()}),inspect:async()=>({...identity,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:1,signal:null})};

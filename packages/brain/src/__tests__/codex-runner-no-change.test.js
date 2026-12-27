@@ -18,7 +18,8 @@ describe('受管无改动提议只停止重试',()=>{
     ['失败退出且身份匹配',true,1,2,false],['失败退出且运行不匹配',false,1,2,false]])('%s 时不改变交付门禁',async (_name,valid,exitCode,expectedCalls,pending)=>{
     const root=mkdtempSync('/tmp/pstack-nochange-runner-'),id=randomUUID(),run=randomUUID(),base='a'.repeat(40),calls=join(root,'calls');
     const actor='brain-tick-7',branch='cp-no-change';
-    const server=createServer((_req,res)=>{
+    const server=createServer((req,res)=>{
+      if(req.url===`/api/brain/tasks/${id}/managed-workspace-resume?run_id=${run}`){res.writeHead(204);res.end();return;}
       const proposal={schema_version:'pstack-no-change-proposal/v1',task_id:id,run_id:valid?run:randomUUID(),
         actor,base_sha:base,verdict:'review_requested',evidence:'调查记录'};
       res.setHeader('Content-Type','application/json');res.end(JSON.stringify({id,title:'调查',description:'无问题不造改动',
