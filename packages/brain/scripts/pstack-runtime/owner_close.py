@@ -256,8 +256,7 @@ def run(request):
     trees = checkout(path, main, admin, branch, head)
     outputs = projections.verify(path, snapshot["projections"])
     inventory(path, branch, outputs)
-    refs = references.snapshot(trees, path)
-    require(references.snapshot(trees, path) == refs, "引用扫描后已变化")
+    references.check(trees, path, Path.cwd())
     require(accepted(task, snapshot) == delivery, "引用扫描后交付发生变化")
     cleanup.no_users(path, admin)
     with cleanup.quickcheck_guard(admin) as held:
