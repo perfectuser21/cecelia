@@ -11,6 +11,7 @@ const { mockQuery, mockDb } = vi.hoisted(() => {
   const mockQuery = vi.fn();
   const query = vi.fn(async (sql, params) => {
     if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { rows: [] };
+    if (sql === "SELECT pg_advisory_xact_lock_shared(hashtextextended('headed_task_owner:'||$1::text,0))") return { rows: [{}] };
     if (sql === 'SELECT id FROM tasks WHERE id=$1 FOR UPDATE') return { rows: [{ id: params[0] }] };
     if (/ AS native_owned$/.test(sql)) return { rows: [{ native_owned: false }] };
     if (sql === "SELECT payload->'headed_takeover' AS headed_takeover FROM tasks WHERE id=$1") return { rows: [{ headed_takeover: null }] };

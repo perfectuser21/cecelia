@@ -166,6 +166,7 @@ it('离线验收快照不安装外部依赖也能载入真实对账入口', asyn
     const file = join(dir, 'entry.mjs');
     await writeFile(join(dir, 'package.json'), '{"type":"module"}');
     await writeFile(join(dir, 'managed-coding-exit-identity.js'), await readFile(new URL('../managed-coding-exit-identity.js', import.meta.url)));
+    await writeFile(join(dir, 'workspace-resume-launch-evidence.js'), await readFile(new URL('../workspace-resume-launch-evidence.js', import.meta.url)));
     await writeFile(file, await readFile(new URL('../managed-coding-exit-reconcile.js', import.meta.url)));
     // 让原生 Node 在快照目录解析依赖，避免 Vitest 的工作区加载器代替离线环境。
     const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
