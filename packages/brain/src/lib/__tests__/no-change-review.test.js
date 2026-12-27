@@ -30,3 +30,9 @@ it('无配置内服凭据或本机匿名请求均不可调用无改动结单入�
   expect((await request(app).post('/no-change/complete').set('X-Internal-Token','test-token').send({})).status).toBe(409);
  }finally{if(previous===undefined)delete process.env.CECELIA_INTERNAL_TOKEN;else process.env.CECELIA_INTERNAL_TOKEN=previous;}
 });
+it.each(['example.com/other','../cecelia','perfectuser21/../other','perfectuser21/cecelia?redirect=bad'])('拒绝非授权仓库且不发请求 %s',async bad=>{
+ let calls=0;
+ await expect(verifyNoChangeGithub(bad,sha,async()=>{calls++;},'cp-fixture','b'.repeat(40)))
+  .rejects.toMatchObject({code:'NO_CHANGE_UNCONFIRMED'});
+ expect(calls).toBe(0);
+});

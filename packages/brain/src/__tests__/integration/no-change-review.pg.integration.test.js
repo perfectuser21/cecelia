@@ -98,6 +98,8 @@ it('内服认证入口执行真实 GitHub 读取器与 PG 终态，匿名请求�
  const {input,main,identity}=await fixture();const previousToken=process.env.CECELIA_INTERNAL_TOKEN;
  const fetchFn=async (url,options)=>{
   expect(options.headers.Authorization).toBe('Bearer fixture-token');
+  expect(new URL(url).origin).toBe('https://api.github.com');
+  url=String(url);
   let data;
   if(url.endsWith('/branches/main'))data={commit:{sha:main}};
   else if(url.endsWith('/required_status_checks'))data={contexts:['required'],checks:[{context:'required',app_id:123}]};

@@ -166,7 +166,7 @@ export function consumeNoChangeGrant(taskId, grant) {
 }
 
 export async function verifyNoChangeGithub(repo, expected, read, branch, originalBase) {
-  if (!/^[-A-Za-z0-9_.]+\/[-A-Za-z0-9_.]+$/.test(repo) || !sha.test(expected ?? '')
+  if (repo !== 'perfectuser21/cecelia' || !sha.test(expected ?? '')
     || !sha.test(originalBase ?? '') || !/^cp-[A-Za-z0-9_-]{1,120}$/.test(branch ?? '')) deny();
   const owner=repo.split('/')[0];
   const [main,required,checks,statuses,ref,pulls]=await Promise.all([
@@ -195,7 +195,11 @@ export async function verifyNoChangeGithub(repo, expected, read, branch, origina
 async function githubMain(repo,expected,branch,originalBase,token,fetchFn=globalThis.fetch) {
   const signal=AbortSignal.timeout(3000);
   return verifyNoChangeGithub(repo,expected,async endpoint=>{
-    const response=await fetchFn(`https://api.github.com/${endpoint}`,{method:'GET',redirect:'error',
+    const target=new URL('https://api.github.com');
+    const [pathname,search='']=endpoint.split('?');
+    target.pathname='/'+pathname; target.search=search;
+    if(target.origin!=='https://api.github.com' || target.protocol!=='https:') deny();
+    const response=await fetchFn(target,{method:'GET',redirect:'error',
       headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token}`},signal});
     if(response.status===404 && /\/git\/ref\/heads\//.test(endpoint))return null;
     if(!response.ok)throw Error('github_no_change_unavailable');
