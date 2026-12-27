@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import httpRequest from 'supertest';
 import { registerTaskReadRoutes } from '../../routes/task-read-routes.js';
+import { readLatestDispatchRoutingReceipt } from '../../lib/dispatch-receipt-authority.js';
 import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
 import { claimDispatchCandidate } from '../../lib/project-dispatch.js';
 import { expect, it, vi } from 'vitest';
@@ -264,6 +265,9 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   const dependency = await submit('含依赖的 CI 检查', '补充 CI 测试。', [candidate.id]);
   expect(dependency.payload.director_coding_scope.status).toBe('serial');
   expect(tasks[0].payload.director_coding_scope.exact_paths).not.toContain('.github/workflows/ci.yml');
+  const latest = await readLatestDispatchRoutingReceipt(pool, {...candidate, payload:{}}, {lock:true});
+  expect(latest.id).toBe(candidate.payload.routing_receipt_id);
+  expect(latest.evidence.director_coding_scope).toEqual(candidate.payload.director_coding_scope);
   const run = randomUUID();
   await pool.query(`UPDATE tasks SET status='in_progress', payload=jsonb_set(payload,'{current_run_id}',to_jsonb($2::text)) WHERE id=$1`, [candidate.id, run]);
   const app = express(), routes = express.Router();

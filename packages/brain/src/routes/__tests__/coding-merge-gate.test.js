@@ -682,6 +682,22 @@ describe('F1 路由与事务单元边界',()=>{
     } finally { rmSync(directory,{recursive:true,force:true}); }
   });
 
+  it('普通历史编码候选没有范围收据时保持原有交付路径', async () => {
+    const f = fixture({readScopeReceipt:async()=>null});
+    f.row.task_type = 'codex_dev';
+    const response = await request(f.app).get('/candidate/authority').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(200);
+  });
+
+  it('受限分支缺少收据时拒绝合并', async () => {
+    const f = fixture({readScopeReceipt:async()=>null});
+    f.row.task_type = 'codex_dev';
+    f.row.payload.branch = 'cp-f1scope-v1-ci_tests-0123456789abcdef';
+    const response = await request(f.app).get('/candidate/authority').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  });
+
   it('已冻结的测试域被从任务中删除时不能绕过候选检查', async () => {
     const scope = { resolver:'director-cecelia-f1-v1', domain_version:1, status:'frozen',
       exact_paths:['scripts/ci/__tests__/basic-workflow.test.mjs'], path_prefixes:['scripts/ci/__tests__/director-ci/'] };

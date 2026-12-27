@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { readDispatchRoutingReceipt, assertDispatchRoutingReceipt } from '../lib/dispatch-receipt-authority.js';
+import { readLatestDispatchRoutingReceipt, assertDispatchRoutingReceipt } from '../lib/dispatch-receipt-authority.js';
 import { hasScopedManagedCodingAuthority } from '../lib/managed-project-dispatch.js';
 import { queueLaneSql } from '../task-queue-lanes.js';
 import { parseTaskListQuery } from '../lib/task-list-query.js';
@@ -79,12 +79,14 @@ export function registerTaskReadRoutes(router, pool) {
           || task.status !== 'in_progress' || task.payload?.current_run_id !== run) {
           return res.status(409).json({ error: 'director_scope_identity_invalid' });
         }
-        const route = await readDispatchRoutingReceipt(pool, task, { latest: true });
-        if (!route) return res.status(409).json({ error: 'director_scope_route_missing' });
-        const bound = route.evidence?.director_coding_scope, current = task.payload?.director_coding_scope;
-        const restricted = bound?.domain_version != null || current?.domain_version != null;
+        const route = await readLatestDispatchRoutingReceipt(pool, task);
+        const bound = route?.evidence?.director_coding_scope, current = task.payload?.director_coding_scope;
+        const restricted = bound?.domain_version != null || current?.domain_version != null
+          || task.payload?.branch?.startsWith('cp-f1scope-');
         if (restricted) {
-          assertDispatchRoutingReceipt(task, route);
+          if (!route) return res.status(409).json({ error: 'director_scope_route_missing' });
+          try { assertDispatchRoutingReceipt(task, route); }
+          catch { return res.status(409).json({ error: 'director_scope_route_invalid' }); }
           if (!isDeepStrictEqual(bound, current) || bound?.domain_version !== 1
             || !await hasScopedManagedCodingAuthority(pool, task)) {
             return res.status(409).json({ error: 'director_scope_unavailable' });

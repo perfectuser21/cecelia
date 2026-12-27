@@ -1,6 +1,6 @@
 import { F1_RESOLVER } from '../workflow-foundation/director-scope.js';
 import { f1WriteSetContains } from '../workflow-foundation/director-f1-domains.js';
-import { readDispatchRoutingReceipt } from '../lib/dispatch-receipt-authority.js';
+import { readLatestDispatchRoutingReceipt } from '../lib/dispatch-receipt-authority.js';
 import { hasScopedManagedCodingAuthority } from '../lib/managed-project-dispatch.js';
 import { readShippingEvidence } from '../lib/coding-pathway-completion.js';
 import { usesShippingEvidence } from '../lib/shipping-evidence.js';
@@ -148,7 +148,7 @@ const reply=(status,body)=>({status,body});
 export function createCodingMergeGateRouter({ pool,
   f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
   verifyPull = verifyGitHubCandidate, verifyScopedAuthority = hasScopedManagedCodingAuthority,
-  readScopeReceipt = readDispatchRoutingReceipt, reconcileMerge = reconcileVerifiedMerge }) {
+  readScopeReceipt = readLatestDispatchRoutingReceipt, reconcileMerge = reconcileVerifiedMerge }) {
   const router = Router();
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -233,11 +233,13 @@ export function createCodingMergeGateRouter({ pool,
           const scope = current[0].payload?.director_coding_scope;
           if (current[0].task_type === 'codex_dev' || scope?.domain_version != null) {
             const route = await readScopeReceipt(db, current[0], { latest: true, lock: true });
-            if (!route || route.superseded === true) {
+            const frozen = route?.evidence?.director_coding_scope;
+            const restricted = scope?.domain_version != null || frozen?.domain_version != null
+              || current[0].payload?.branch?.startsWith('cp-f1scope-');
+            if (restricted && (!route || route.superseded === true)) {
               return reply(409, { verdict: 'blocked', code: 'DIRECTOR_F1_SCOPE_UNAVAILABLE' });
             }
-            const frozen = route.evidence?.director_coding_scope;
-            if (scope?.domain_version != null || frozen?.domain_version != null) {
+            if (restricted) {
               const evidence = impact.provenance;
               if (frozen?.resolver !== F1_RESOLVER || frozen.domain_version !== 1
                 || !isDeepStrictEqual(scope, frozen) || !await verifyScopedAuthority(db, current[0])) {
