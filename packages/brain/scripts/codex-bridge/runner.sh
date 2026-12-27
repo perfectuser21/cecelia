@@ -156,9 +156,6 @@ provider: codex
 started: $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)
 retry_count: 0
 EOF
-            if [[ -n "$TASK_ID" ]] && { [[ "$SKILL" != dev || "$DRY_RUN" == true ]] || ! uses_native_shipping; }; then
-                printf 'step_4_ship: pending\n' >> "$DEV_MODE_FILE"
-            fi
             if [[ ! -e "$DEV_LOCK_FILE" && ! -L "$DEV_LOCK_FILE" ]]; then cp "$DEV_MODE_FILE" "$DEV_LOCK_FILE"; fi
             echo "✅ 初始化 .dev-mode 和 .dev-lock for branch: $BRANCH"
         else
@@ -189,9 +186,8 @@ coding_pathway_context() {
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '通过 /dev 读取固定版 P-Stack，由 Poteto Mode 选择研发方法。以 BRAIN_API_URL 读回原单和授权范围。'
         echo '首次登记 coding_pathway_selection.actor 必须原样使用原单 claimed_by，不得填 codex:<current_run_id>。领取者为空、与本次派工或已冻结的身份不一致时停止写入并报告。'
-        echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。受保护分阶段运行仅限本轮授权。'
+        echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。'
         echo '用户叫停、失权、授权不足或需产品决策时停机。'
-        echo '交付须有未参与实现者的独立评审和最新基线与候选完整 HEAD 的双版实测证据（ship_candidate.evidence、dod_evidence），不得代验。缺证、CI 或审批未通过不得合并。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。PR 目标为该默认分支。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
         fi
@@ -219,7 +215,7 @@ coding_pathway_context() {
             ' "$SCRIPT_DIR/../../src/lib/toonflow-preparation.js" <<< "$TASK_SNAPSHOT"
         fi
         if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
-            printf '受保护合并只能向宿主请求。仅在原单授权合并、你明确交付此候选且已读回原单当前候选的独立验证证据时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"%s","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并保留待验收项目。本轮不等待合并。\n' \
+            printf '受保护合并只能向宿主请求。按原版 Shipping 确认可合并且原单已授权时，用最终消息提交 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"%s","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并保留待验收项目。\n' \
                 "$TASK_ID" "${SHIPPING_RUN_ROOT##*/}" "$SHIPPING_REPO" "$SHIPPING_BASE"
         fi
     fi
@@ -274,53 +270,6 @@ managed_pr_context() {
         return
     fi
     printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原单与原候选的关联，勿重复开 PR。\n' "$url" "$head" "$state"
-}
-
-read_managed_shipping_request() {
-    local output="$1" declaration
-    [[ -f "$output" && ! -L "$output" ]] || return 1
-    declaration=$(head -c 1025 "$output") || return 1
-    [[ "${#declaration}" -le 1024 ]] || return 1
-    node --input-type=module -e '
-      import { readFileSync } from "node:fs";
-      import { pathToFileURL } from "node:url";
-      const { readShippingEvidence } = await import(pathToFileURL(process.argv[1]));
-      if (!readShippingEvidence(JSON.parse(readFileSync(0, "utf8")))) process.exitCode = 1;
-    ' "$SCRIPT_DIR/../../src/lib/coding-pathway-completion.js" <<< "$TASK_SNAPSHOT" || return 1
-    jq -ces --arg id "$TASK_ID" --arg branch "$BRANCH" \
-        --arg run "${SHIPPING_RUN_ROOT##*/}" --arg base "$SHIPPING_BASE" \
-        --arg repo "$SHIPPING_REPO" --arg base_ref "$SHIPPING_BASE_REF" --argjson task "$TASK_SNAPSHOT" '
-        select(length == 1) | .[0] | . as $request |
-        $task.result.ship_candidate as $candidate |
-        select((keys | join(",")) == "action,base,head,pr,repo,run_id,task_id"
-          and .action == "request_merge" and .task_id == $id and .run_id == $run and .base == $base
-          and .repo == $repo and .repo == $candidate.repo
-          and .pr == $candidate.pr_number and .head == $candidate.head_sha
-          and $task.id == $id and $task.status == "in_progress"
-          and $task.payload.current_run_id == $run and $task.payload.branch == $branch
-          and $task.payload.base_sha == $base
-          and ($task.payload.base_ref == $base_ref
-            or ($repo == "perfectuser21/zenithjoy-workspace" and $task.payload.base_ref == null))
-          and $candidate.task_id == $id and $candidate.actor == $task.claimed_by
-          and $candidate.pr_state == "OPEN" and $candidate.merged == false)
-        | $request' <<< "$declaration" 2>/dev/null
-}
-
-record_managed_shipping() {
-    local turn="$1" output="$2" declaration state step
-    declaration=$(read_managed_shipping_request "$output") || return 0
-    state=$(managed_pr_context OPEN state) && [[ "$state" == OPEN ]] || return 0
-    (umask 077; printf '%s\n' "$declaration" > "$turn/approved.json") || return 1
-    mv -f "$turn/approved.json" "$SHIPPING_RUN_ROOT/shipping-request.json" || return 1
-
-    for ((step=0; step<120; step++)); do
-        sleep 5
-        TASK_SNAPSHOT=$(read_task || true)
-        [[ -n "$TASK_SNAPSHOT" ]] || continue
-        if ! read_managed_shipping_request "$output" >/dev/null; then break; fi
-        if state=$(managed_pr_context "" state) && [[ "$state" == MERGED || "$state" == CLOSED ]]; then break; fi
-    done
-    rm -f "$SHIPPING_RUN_ROOT/shipping-request.json"
 }
 
 finish_verified_task() {
@@ -397,23 +346,23 @@ while true; do
     echo "  [Codex Runner: 第 $RETRY_COUNT/$CODEX_MAX_RETRIES 轮 | 账号 $((CURRENT_ACCOUNT_IDX+1))/${#CODEX_ACCOUNT_LIST[@]}]"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-    DEVLOOP_ACTION=""
+    PR_CONTEXT=""
     if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
         recover_pr_context
     fi
-    if [[ "$KNOWN_PR" == true && -z "$DEVLOOP_ACTION" ]]; then
+    if [[ "$KNOWN_PR" == true && -z "$PR_CONTEXT" ]]; then
         echo 'coding_pr_resume_unconfirmed: 原任务候选与 GitHub PR 身份无法确认' >&2
         exit 1
     fi
-    if [[ -n "$DEVLOOP_ACTION" ]]; then
+    if [[ -n "$PR_CONTEXT" ]]; then
         KNOWN_PR=true
         CODEX_PROMPT="$(build_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
-            '已登记交付候选' "$DEVLOOP_ACTION" "$RETRY_COUNT")"
+            '已登记交付候选' "$PR_CONTEXT" "$RETRY_COUNT")"
     elif [[ $RETRY_COUNT -eq 1 ]]; then
         CODEX_PROMPT="$(build_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT")"
     else
         CODEX_PROMPT="$(build_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
-            '上轮未读回交付结果' "$DEVLOOP_ACTION" "$RETRY_COUNT")"
+            '上轮未读回交付结果' "$PR_CONTEXT" "$RETRY_COUNT")"
     fi
 
     if [[ "$DRY_RUN" == "true" ]]; then
@@ -461,6 +410,11 @@ while true; do
     fi
     finish_verified_task
 
+    if [[ $CODEX_EXIT_CODE -eq 0 && "$SKILL" == dev && -n "$TASK_ID" ]]; then
+        echo 'coding_delivery_unconfirmed: Codex 已退出，原单尚未确认交付，保留现场' >&2
+        exit 1
+    fi
+
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|failed to authenticate' <<< "$CODEX_OUTPUT"; then
         echo "coding_managed_model_or_account_unavailable" >&2
         exit 1
@@ -488,10 +442,6 @@ while true; do
         fi
     fi
 
-    if [[ $CODEX_EXIT_CODE -eq 0 && "$SKILL" == dev && -n "$TASK_ID" && -z "$SHIPPING_RUN_ROOT" ]] && uses_native_shipping; then
-        echo 'coding_delivery_unconfirmed: Codex 已退出，原单尚未确认交付，保留现场' >&2
-        exit 1
-    fi
     if [[ $CODEX_EXIT_CODE -ne 0 ]]; then
         echo "  ⚠️  codex-bin exec 返回非零 (exit=$CODEX_EXIT_CODE)，继续检查完成条件..." >&2
     fi

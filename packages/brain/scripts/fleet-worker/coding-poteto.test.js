@@ -102,8 +102,8 @@ describe('正式 Poteto Launcher',()=>{
       expect(model.skillsSource).toBe(join(dirname(requestFile),'.poteto-adapter','toonflow-coding-skills'));
       expect(model.bootstrapStatus).toBe(0);
       expect(model.args.join(' ')).toContain(skills);
-      expect(model.args.at(-1)).toContain('双版实测');
-      expect(model.args.at(-1)).toContain('dod_evidence');
+      expect(model.args.at(-1)).toContain('Poteto Mode');
+      expect(model.args.at(-1)).not.toMatch(/双版实测|独立评审|dod_evidence/);
       expect(model.args.at(-1)).not.toMatch(/独立签名|independent_e2e/);
       expect(model.workspaceManaged).toBeUndefined();
     },{toonflow:true});

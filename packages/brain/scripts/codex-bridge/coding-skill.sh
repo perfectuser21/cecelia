@@ -11,33 +11,6 @@ prepare_coding_skill() (
     } 200>"$source_root/.runner-install.lock"
 )
 
-uses_native_shipping() {
-    [[ -n "$BRANCH" && -z "${POTETO_WORKSPACE_MANAGED:-}${POTETO_WORKSPACE_SHIPPING_RUN_ROOT:-}"
-        && -z "${POTETO_TOONFLOW_MANAGED_BASE:-}${POTETO_TOONFLOW_SHIPPING_RUN_ROOT:-}" ]] || return 1
-    [[ "$(git -C "$PROJECT_ROOT" branch --show-current)" == "$BRANCH" ]] || return 1
-    case "$(git -C "$PROJECT_ROOT" remote get-url origin)" in
-        https://github.com/perfectuser21/cecelia|https://github.com/perfectuser21/cecelia.git|git@github.com:perfectuser21/cecelia.git|ssh://git@github.com/perfectuser21/cecelia.git) ;;
-        *) return 1 ;;
-    esac
-    jq -es --slurpfile release "$REPO_ROOT/.skills-source.json" '
-        length == 1 and . == $release and (.[0] |
-          .version == 1 and .repository == "perfectuser21/zenithjoy-skills" and .profile == "cecelia"
-          and .loader_sha256 == "cdaa1161d4f90f6453ff910e87009f389141afd21b62dc92ed101819bda4541c"
-          and (.revision | IN("3904b6d123e075bd0b38067b1a41a2eb98d8d0dd",
-                              "91f5920e79a11b5b6da2054dd47cb89866032487",
-                              "ce0ea7e19ac91122a30ac802e5311bcbf8424006")))
-    ' "$PROJECT_ROOT/.skills-source.json" >/dev/null 2>&1 || return 1
-    jq -es --arg id "$TASK_ID" --arg branch "$BRANCH" --arg run "${POTETO_EXPECTED_RUN:-}" \
-        --arg owner "${POTETO_EXPECTED_OWNER:-}" '
-        length == 1 and (.[0] | .id == $id and .payload.branch == $branch
-          and (.payload.repo | IN("cecelia", "perfectuser21/cecelia"))
-          and (.payload.base_repo == null or .payload.base_repo == "perfectuser21/cecelia")
-          and (.status | IN("in_progress", "dispatched"))
-          and (.claimed_by | strings | test("[^[:space:]]"))
-          and ($run == "" or (.payload.current_run_id == $run and .claimed_by == $owner)))
-    ' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1
-}
-
 require_runner_binding() {
     BOUND_CLAIM=$(node -e '
         const [id, branch, run, owner, previous] = process.argv.slice(1);
@@ -66,7 +39,7 @@ require_runner_binding() {
 recover_pr_context() {
     local attempt prior code
     for attempt in 1 2 3; do
-        if DEVLOOP_ACTION=$(managed_pr_context); then return 0; else code=$?; fi
+        if PR_CONTEXT=$(managed_pr_context); then return 0; else code=$?; fi
         if [[ "$code" != 75 || -z "$BOUND_RUN" || "$attempt" == 3 ]]; then break; fi
         prior=$(jq -cS '.result.ship_candidate' <<< "$TASK_SNAPSHOT")
         sleep "$attempt"
@@ -77,4 +50,56 @@ recover_pr_context() {
     done
     echo 'coding_pr_resume_unconfirmed: 原任务候选与 GitHub PR 身份无法确认' >&2
     exit 1
+}
+
+read_managed_shipping_request() {
+    local output="$1" declaration
+    [[ -f "$output" && ! -L "$output" ]] || return 1
+    declaration=$(head -c 1025 "$output") || return 1
+    [[ "${#declaration}" -le 1024 ]] || return 1
+    node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      import { pathToFileURL } from "node:url";
+      const { readShippingEvidence } = await import(pathToFileURL(process.argv[1]));
+      if (!readShippingEvidence(JSON.parse(readFileSync(0, "utf8")))) process.exitCode = 1;
+    ' "$SCRIPT_DIR/../../src/lib/coding-pathway-completion.js" <<< "$TASK_SNAPSHOT" || return 1
+    jq -ces --arg id "$TASK_ID" --arg branch "$BRANCH" \
+        --arg run "${SHIPPING_RUN_ROOT##*/}" --arg base "$SHIPPING_BASE" \
+        --arg repo "$SHIPPING_REPO" --arg base_ref "$SHIPPING_BASE_REF" --argjson task "$TASK_SNAPSHOT" '
+        select(length == 1) | .[0] | . as $request |
+        $task.result.ship_candidate as $candidate |
+        select((keys | join(",")) == "action,base,head,pr,repo,run_id,task_id"
+          and .action == "request_merge" and .task_id == $id and .run_id == $run and .base == $base
+          and .repo == $repo and .repo == $candidate.repo
+          and .pr == $candidate.pr_number and .head == $candidate.head_sha
+          and $task.id == $id and $task.status == "in_progress"
+          and $task.payload.current_run_id == $run and $task.payload.branch == $branch
+          and $task.payload.base_sha == $base
+          and ($task.payload.base_ref == $base_ref
+            or ($repo == "perfectuser21/zenithjoy-workspace" and $task.payload.base_ref == null))
+          and $candidate.task_id == $id and $candidate.actor == $task.claimed_by
+          and $candidate.pr_state == "OPEN" and $candidate.merged == false)
+        | $request' <<< "$declaration" 2>/dev/null
+}
+
+record_managed_shipping() {
+    local turn="$1" output="$2" declaration state step
+    declaration=$(read_managed_shipping_request "$output") || return 0
+    state=$(managed_pr_context OPEN state) && [[ "$state" == OPEN ]] || return 0
+    (umask 077; printf '%s\n' "$declaration" > "$turn/approved.json") || return 1
+    mv -f "$turn/approved.json" "$SHIPPING_RUN_ROOT/shipping-request.json" || return 1
+
+    for ((step=0; step<120; step++)); do
+        sleep 5
+        TASK_SNAPSHOT=$(read_task || true)
+        [[ -n "$TASK_SNAPSHOT" ]] || break
+        if ! read_managed_shipping_request "$output" >/dev/null; then break; fi
+        (require_runner_binding) || break
+        if state=$(managed_pr_context "" state) && [[ "$state" == MERGED || "$state" == CLOSED ]]; then
+            rm -f "$SHIPPING_RUN_ROOT/shipping-request.json"
+            TASK_SNAPSHOT=$(read_task || true)
+            return
+        fi
+    done
+    rm -f "$SHIPPING_RUN_ROOT/shipping-request.json"
 }
