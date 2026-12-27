@@ -565,6 +565,7 @@ function createFleetWorkerRuntime({
     orbstackHome:env.CECELIA_ORBSTACK_HOME??null,scriptProfiles,appServerProfiles,workflowProfiles,workflowRoot,...(codingLauncher?{codingLauncher}:{})};
   const baselineProbe=createBaselineProbe({root:path.join(dataRoot,'baseline-maintenance'),gate:launchAdmission,machineId:workerId,repoRoot:env.CECELIA_REPO_ROOT??'/var/lib/cecelia/repository',workspaceBase:roots.runtime,getConfigDigest:()=>runtimeConfigDigest(config),...(runCommand?{runCommand}:{}),assertLocalResources:createLocalResourceAdmission({workerId,diskPaths:healthDiskPaths,...(runCommand?{runCommand}:{})})});
   return Object.freeze({
+    studioRoots: {dataRoot, worktrees: roots.worktrees, runtime: roots.runtime},
     baselineProbe,
     attemptAbsenceProbe:createAttemptAbsenceProbe({roots,...(runCommand?{runCommand}:{})}),
     codingRunner,
@@ -683,6 +684,14 @@ function createFleetWorkerServer(options = {}) {
     : null;
   const attemptToken = options.attemptToken;
   const machineId = safeString(options.machineId, 'us-mac-m4');
+  const sampleDisk = machineId === PRIMARY_CODING_WORKER && options.studioRoots
+    && (options.platform ?? process.platform) === 'darwin'
+    ? require('./studio-disk.cjs').createStudioSampler(options.studioRoots, options.studioVolume) : null;
+  function healthResponse(raw) {
+    const report = projectHealth(raw);
+    if (sampleDisk && report.machine_id === machineId) report.studio_disk = sampleDisk();
+    return report;
+  }
   const maximumRequestBytes = Number.isInteger(options.maxRequestBytes)
     && options.maxRequestBytes > 0
     ? options.maxRequestBytes
@@ -875,7 +884,7 @@ function createFleetWorkerServer(options = {}) {
       }
       if (healthCache && nowFn() < healthCache.expiresAt) {
         const entry = healthCache;
-        const report = projectHealth(entry.report);
+        const report = healthResponse(entry.report);
         const resources = report.resources;
         if (request.headers?.['x-cecelia-script-pressure'] === '1'
             && (options.platform ?? process.platform) === 'darwin'
@@ -926,7 +935,7 @@ function createFleetWorkerServer(options = {}) {
       const joined = probeInFlight;
       try {
         const health = await joined;
-        writeJson(response, 200, projectHealth(health));
+        writeJson(response, 200, healthResponse(health));
       } catch {
         writeJson(response, 503, { error: 'health_probe_failed' });
       }
@@ -1098,6 +1107,7 @@ function main(env = process.env) {
   const runtime = createFleetWorkerRuntime({ env });
   const server = createFleetWorkerServer({
     env,
+    studioRoots: runtime.studioRoots,
     baselineProbe: runtime.baselineProbe,
     getRuntimeConfigDigest: runtime.getRuntimeConfigDigest,
     appServerRunner: runtime.appServerRunner,

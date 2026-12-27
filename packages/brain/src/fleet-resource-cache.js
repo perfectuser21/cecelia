@@ -1,4 +1,5 @@
 import {projectGpuObservation} from './fleet-gpu-observation.js';
+import studio from '../scripts/fleet-worker/studio-disk.cjs';
 import resourcePolicy from '../scripts/fleet-worker/attempt-resource-policy.cjs';
 /**
  * Fleet Resource Cache — 全局多机器资源感知
@@ -141,6 +142,9 @@ async function refreshServer(server, snapshot, generation) {
 
   function publish(entry) {
     const next = { ...entry, id: server.id, role: server.role };
+    if (server.id === studio.STUDIO) {
+      next.studioDisk = entry.online ? studio.projectStudioDisk(probe.health?.studio_disk) : previous?.studioDisk;
+    }
     const high = previous?.scriptHigh ?? previous;
     if (high?.pressure >= SCRIPT_PRESSURE_LIMIT && !cachedResourceReason(high)
         && (!entry.online || entry.stats.observedAt <= high.stats.observedAt)) {
@@ -314,6 +318,7 @@ function hostStatus(cached, entry = cached) {
     : (entry.offline_reason || (stale ? 'no_ping_grace_exceeded' : null));
 
   return {
+    ...(cached.id === studio.STUDIO ? { studioDisk: studio.projectStudioDisk(cached.studioDisk) } : {}),
     id: cached.id,
     role: cached.role,
     online,
