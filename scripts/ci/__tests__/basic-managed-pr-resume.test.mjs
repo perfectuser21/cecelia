@@ -10,6 +10,7 @@ import { RECEIPT_FILES } from '../../../packages/brain/scripts/fleet-worker/codi
 
 const runner = fileURLToPath(new URL('../../../packages/brain/scripts/codex-bridge/runner.sh', import.meta.url));
 const taskId = 'd00dbb8a-2b1c-41d5-8ec9-01aa26016b31';
+const runId = 'd00dbb8a-2b1c-41d5-8ec9-01aa26016b32';
 const repo = 'perfectuser21/cecelia';
 const branch = 'cp-existing';
 const url = `https://github.com/${repo}/pull/71`;
@@ -98,6 +99,13 @@ console.log(process.env.GITHUB_PR);
   const methods = [];
   const server = createServer((req, res) => {
     const address = new URL(req.url, 'http://fixture');
+    if (address.pathname.endsWith('/managed-workspace-resume')) {
+      const valid = req.method === 'GET' && address.pathname === `/api/brain/tasks/${taskId}/managed-workspace-resume`
+        && address.searchParams.size === 1 && address.searchParams.get('run_id') === runId
+        && lastTask?.id === taskId && lastTask?.payload?.current_run_id === runId
+        && lastTask?.claimed_by === 'worker' && lastTask?.status === 'in_progress';
+      res.writeHead(valid ? 204 : 403); return res.end();
+    }
     assert.equal(address.pathname, `/api/brain/tasks/${taskId}`);
     methods.push(req.method);
     if (address.searchParams.has('director_scope_run')) {
@@ -116,7 +124,7 @@ console.log(process.env.GITHUB_PR);
     if (reads === 1 || first.offline) res.statusCode = first.http ?? 200;
     if (reads === 1 && first.raw !== undefined) return res.end(first.raw);
     lastTask = { id: taskId, title: '原任务', description: '原验收', status, result,
-      claimed_by: "worker", payload: { branch, current_run_id: "original", repo: "cecelia", ...native?.payload }, ...(reads === 1 ? first.task : second) };
+      claimed_by: "worker", payload: { branch, current_run_id: runId, repo: "cecelia", ...native?.payload }, ...(reads === 1 ? first.task : second) };
     res.end(JSON.stringify(lastTask));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -131,7 +139,7 @@ console.log(process.env.GITHUB_PR);
           POTETO_REGISTERED_BASE_REF: 'refs/heads/main', POTETO_REGISTERED_BASE_SHA: head,
           POTETO_WORKSPACE_SHIPPING_RUN_ROOT: root, POTETO_WORKSPACE_SHIPPING_BASE: head,
         }),
-        POTETO_EXPECTED_RUN: legacy || omitExpected ? '' : 'original', POTETO_EXPECTED_OWNER: legacy || omitExpected ? '' : 'worker',
+        POTETO_EXPECTED_RUN: legacy || omitExpected ? '' : runId, POTETO_EXPECTED_OWNER: legacy || omitExpected ? '' : 'worker',
         CODEX_MAX_RETRIES: '2', BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`,
         CALLS: calls, HOOK_CALLS: hookCalls, GITHUB_CALLS: github, REJECT_REMOTE: String(rejectRemote),
         GITHUB_PR: JSON.stringify({ number: 71, url, headRefName: branch, headRefOid: head, state: 'OPEN',
@@ -227,7 +235,7 @@ for (const [label, task, second] of [
   ['同人换领', { claimed_at: '2026-12-24T12:30:00.000Z' }, { claimed_at: '2026-12-24T12:31:00.000Z' }],
   ['认领批次改变', { claim_epoch: 'epoch-1' }, { claim_epoch: 'epoch-2' }],
   ['租期消失', { lease_until: '2099-12-24T12:30:00.000Z' }, {}],
-  ['分支消失', {}, { payload: { current_run_id: 'original', repo: 'cecelia' } }],
+  ['分支消失', {}, { payload: { current_run_id: runId, repo: 'cecelia' } }],
 ]) {
   test(`受管 Runner 遇到 GitHub 503 后发现${label}，不再查询 PR 或启动模型`, async t => {
     const result = await run(t, { rejectRemote: 'once', stopAt: 3, first: { task }, second });
@@ -298,7 +306,7 @@ test('首次 Brain 503 后只有确认原运行才可恢复', async t => {
 });
 
 test('首次原单未确认不执行，已终态直接收尾', async t => {
-  for (const first of [{ http: 503, offline: true, task: { result: {} } }, { raw: ' \n' }, { task: { id: 'other', result: {} } }]) {
+  for (const first of [{ http: 503, offline: true, task: { result: {} } }, { raw: ' \n' }, { task: { id: 'other', result: {} } }, { task: { lease_until: '2020-01-01T00:00:00.000Z', result: {} } }]) {
     const result = await run(t, { first });
     assert.notEqual(result.status, 0);
     assert.equal(result.prompts.length, 0);
@@ -308,6 +316,14 @@ test('首次原单未确认不执行，已终态直接收尾', async t => {
   assert.equal(terminal.status, 0);
   assert.equal(terminal.prompts.length, 0);
   assert.equal(terminal.github.length, 0);
+});
+
+test('前置终态读回保留同任务其他运行的标记', async t => {
+  const otherRun='d00dbb8a-2b1c-41d5-8ec9-01aa26016b33';
+  const marker=`dev\nbranch: ${branch}\nsession_id: CODEX_${taskId}\ntask_id: ${taskId}\nrun_id: ${otherRun}\n`;
+  const result=await run(t,{native:{marker,existingLock:marker},first:{task:{status:'cancelled'}}});
+  assert.equal(result.status,0,result.stderr);assert.equal(result.prompts.length,0);
+  assert.equal(readFileSync(result.original,'utf8'),marker);assert.equal(readFileSync(result.lockPath,'utf8'),marker);
 });
 
 test('受管恢复前暂停、改派或换运行批次均停止，不再发起第二轮', async t => {

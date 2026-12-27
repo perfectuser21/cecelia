@@ -125,14 +125,6 @@ if [[ ! -x "$CODEX_BIN" && "$DRY_RUN" == "false" ]]; then
     exit 1
 fi
 
-
-if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false && -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
-    require_runner_binding
-    export MANAGED_RESUME_TASK_SNAPSHOT="$TASK_SNAPSHOT"
-    MANAGED_RESUME_REVIEW=$(source "$SCRIPT_DIR/managed-usage.sh" --workspace-restore) || exit 1
-    unset MANAGED_RESUME_TASK_SNAPSHOT
-fi
-
 CODEX_SESSION_ID="CODEX_${TASK_ID:-$(date +%s)}"
 
 DEV_MODE_FILE="$PROJECT_ROOT/.dev-mode.${BRANCH}"
@@ -144,6 +136,36 @@ clear_runner_marker() {
         if grep -Fxq "session_id: $CODEX_SESSION_ID" "$file" 2>/dev/null; then rm -f "$file"; fi
     done
 }
+confirm_coding_terminal() {
+    [[ "$SKILL" == dev && -n "$TASK_ID" ]] || return 1
+    node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      import { pathToFileURL } from "node:url";
+      const [, source, taskId] = process.argv;
+      const { codingPathwayReadbackTerminalStatus } = await import(pathToFileURL(source));
+      const status = codingPathwayReadbackTerminalStatus(JSON.parse(readFileSync(0, "utf8")), taskId);
+      if (status) console.log(status);
+      else process.exitCode = 1;
+    ' "$SCRIPT_DIR/../../src/lib/coding-pathway-completion.js" "$TASK_ID" <<< "$TASK_SNAPSHOT"
+}
+
+finish_verified_task() {
+    local status
+    if [[ -n "$TASK_SNAPSHOT" ]] && status=$(confirm_coding_terminal) && [[ -n "$status" ]]; then
+        echo "Poteto 原任务终态已读回：$status"
+        [[ "${1:-}" == preserve ]] || clear_runner_marker
+        exit 0
+    fi
+}
+
+if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false && -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+    finish_verified_task preserve
+    require_runner_binding
+    export MANAGED_RESUME_TASK_SNAPSHOT="$TASK_SNAPSHOT"
+    MANAGED_RESUME_REVIEW=$(source "$SCRIPT_DIR/managed-usage.sh" --workspace-restore) || exit 1
+    unset MANAGED_RESUME_TASK_SNAPSHOT
+fi
+
 if [[ ! -f "$DEV_MODE_FILE" ]]; then
     {
         flock -x 200
@@ -225,19 +247,6 @@ coding_pathway_context() {
     fi
 }
 
-confirm_coding_terminal() {
-    [[ "$SKILL" == dev && -n "$TASK_ID" ]] || return 1
-    node --input-type=module -e '
-      import { readFileSync } from "node:fs";
-      import { pathToFileURL } from "node:url";
-      const [, source, taskId] = process.argv;
-      const { codingPathwayReadbackTerminalStatus } = await import(pathToFileURL(source));
-      const status = codingPathwayReadbackTerminalStatus(JSON.parse(readFileSync(0, "utf8")), taskId);
-      if (status) console.log(status);
-      else process.exitCode = 1;
-    ' "$SCRIPT_DIR/../../src/lib/coding-pathway-completion.js" "$TASK_ID" <<< "$TASK_SNAPSHOT"
-}
-
 managed_pr_context() {
     [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] || return 0
     jq -es --arg id "$TASK_ID" 'length == 1 and .[0].id == $id' <<< "$TASK_SNAPSHOT" >/dev/null || return 1
@@ -274,15 +283,6 @@ managed_pr_context() {
         return
     fi
     printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原单与原候选的关联，勿重复开 PR。\n' "$url" "$head" "$state"
-}
-
-finish_verified_task() {
-    local status
-    if [[ -n "$TASK_SNAPSHOT" ]] && status=$(confirm_coding_terminal) && [[ -n "$status" ]]; then
-        echo "Poteto 原任务终态已读回：$status"
-        clear_runner_marker
-        exit 0
-    fi
 }
 
 build_prompt() {
