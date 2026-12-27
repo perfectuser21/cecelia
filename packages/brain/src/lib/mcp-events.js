@@ -196,11 +196,25 @@ export function createMcpEventService({ pool, secretBox, decryptSecret, deliver 
   }
   async function recordEvent({ name, project_id, task_id, data, source_revision }) {
     if (!EVENT_NAMES.includes(name)) throw Error('event_name_invalid');
-    const digest = createHash('sha256').update(canonical([name, task_id, data, source_revision])).digest('hex');
-    const eventId = 'evt_' + digest.slice(0, 40);
-    await pool.query(`INSERT INTO mcp_events(id,event_name,project_id,task_id,data,source_revision) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING`, [eventId, name, project_id, task_id, data, source_revision]);
+    const isResult = name === 'task.result_ready';
+    const existing = isResult ? (await pool.query(`SELECT id FROM mcp_events
+      WHERE event_name=$1 AND project_id=$2 AND task_id=$3 AND data=$4::jsonb
+      ORDER BY created_at,id`, [name, project_id, task_id, data])).rows : [];
+    let eventId = existing[0]?.id;
+    if (!eventId) {
+      const identity = isResult ? [name, project_id, task_id, data] : [name, task_id, data, source_revision];
+      eventId = 'evt_' + createHash('sha256').update(canonical(identity)).digest('hex').slice(0, 40);
+      await pool.query(`INSERT INTO mcp_events(id,event_name,project_id,task_id,data,source_revision)
+        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING`, [eventId, name, project_id, task_id, data, source_revision]);
+    }
+    const otherIds = existing.slice(1).map(row => row.id);
     await pool.query(`INSERT INTO mcp_event_delivery_attempts(subscription_id,event_id,status,next_attempt_at)
-      SELECT id,$1,'pending',NOW() FROM mcp_event_subscriptions WHERE event_name=$2 AND project_id=$3 AND (task_id IS NULL OR task_id=$4) AND revoked_at IS NULL AND expires_at>NOW() ON CONFLICT DO NOTHING`, [eventId, name, project_id, task_id]);
+      SELECT s.id,$1,'pending',NOW() FROM mcp_event_subscriptions s
+      WHERE s.event_name=$2 AND s.project_id=$3 AND (s.task_id IS NULL OR s.task_id=$4)
+        AND s.revoked_at IS NULL AND s.expires_at>NOW()
+        AND NOT EXISTS (SELECT 1 FROM mcp_event_delivery_attempts a
+          WHERE a.subscription_id=s.id AND a.event_id=ANY($5::text[]))
+      ON CONFLICT DO NOTHING`, [eventId, name, project_id, task_id, otherIds]);
     await pool.query(`SELECT pg_notify('mcp_event_ready',$1)`, [eventId]);
     return { eventId };
   }
@@ -209,9 +223,12 @@ export function createMcpEventService({ pool, secretBox, decryptSecret, deliver 
     const { rows } = await pool.query(`SELECT id,project_id,status,pr_merged_at,result FROM tasks WHERE id=$1 AND project_id=$2`, [task_id, project_id]);
     const task = rows[0];
     if (!task || !isReadableTaskResult(task)) throw Error('task_result_not_readable');
-    const acceptance = resultAcceptance(task);
-    return recordEvent({ name: 'task.result_ready', project_id, task_id,
-      data: { project_id, task_id, result_state: task.status === 'completed' ? 'completed' : 'readable', acceptance }, source_revision });
+    const data = {
+      project_id: task.project_id, task_id: task.id,
+      result_state: TERMINAL_TASK_STATUSES.has(task.status) ? 'completed' : 'readable',
+      acceptance: resultAcceptance(task),
+    };
+    return recordEvent({ name: 'task.result_ready', project_id: task.project_id, task_id: task.id, data, source_revision });
   }
   async function deliverPending(subscriptionId, eventId) {
     const { rows } = await pool.query(`UPDATE mcp_event_delivery_attempts a SET status='delivering',lease_until=NOW()+INTERVAL '30 seconds',updated_at=NOW()
