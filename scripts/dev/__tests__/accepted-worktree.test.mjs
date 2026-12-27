@@ -197,7 +197,7 @@ function dailyFixture(t) {
   const {base, bin, git, home} = f;
   git('remote', 'add', 'origin', 'https://github.com/' + repo + '.git');
   const root = join(home, 'worktrees', 'cecelia');
-  const janitor = resolve(WORKTREE_MANAGE, '../../../ops/janitor.sh');
+  const entry = resolve(WORKTREE_MANAGE, '../../../ops/cecelia-worktrees.sh');
   for (const command of ['curl', 'gh']) {
     writeFileSync(join(bin, command), `#!/bin/sh
 for arg do :; done
@@ -227,16 +227,25 @@ cat "$TMPDIR/${command}-\${arg##*/}"
     return {path, lock, head, name, marker};
   }
   function daily(overrides = {}, ...args) {
-    assert.ok(readFileSync(janitor, 'utf8').includes('cecelia-worktrees'), '禁止运行旧版全量清扫');
-    const result = f.run('bash', [janitor, '--mode', 'cecelia-worktrees', ...args],
+    const result = f.run('bash', [entry, ...args],
       {CLEANUP_LOCK_DIR: join(base, 'cleanup.lock'), ...overrides});
     assert.equal(result.status, 0, result.stdout + result.stderr + result.error);
     return result.stdout;
   }
-  return {...f, root, add, daily};
+  return {...f, root, add, daily, entry};
 }
 
 const apply = {CECELIA_WORKTREE_APPLY: '1'};
+
+test('每日入口拒绝未知参数，显式启用也不回收', t => {
+  const f = dailyFixture(t);
+  const {path} = f.add(818);
+  for (const args of [['--dryrun'], ['--dry-run', '--apply']]) {
+    const result = f.run('bash', [f.entry, ...args], apply);
+    assert.equal(result.status, 2);
+    assert.ok(existsSync(path));
+  }
+});
 
 test('每日入口保留跨仓、其他项目工作树和独立开发目录的引用', t => {
   const f = dailyFixture(t);
