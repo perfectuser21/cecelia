@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {test} from 'node:test';
 import {nativeWorktreeFixture, WORKTREE_MANAGE} from './fixtures/native-worktree-fixture.mjs';
@@ -10,6 +10,21 @@ const brain = resolve(WORKTREE_MANAGE, '../../../../packages/brain/scripts/clean
 const repo = 'perfectuser21/cecelia';
 const branch = 'cp-accepted';
 const id = '23deac75-d0a4-4e65-8399-869726d70a90';
+
+function receipts(branch, id, head, number) {
+  const url = 'https://github.com/' + repo + '/pull/' + number;
+  const receipt = {task_id: id, repo, pr_number: number, pr_url: url, head_sha: head};
+  const task = {id, status: 'completed', payload: {repo: 'cecelia', branch}, result: {
+    merged: true, pr_url: url, pr_state: 'MERGED',
+    ship_candidate: {...receipt, branch, pr_state: 'OPEN', merged: false},
+    ship_terminal: {...receipt, merge_sha: head, pr_state: 'MERGED', pending_criteria: []},
+    handoff: {task_id: id, verdict: 'PASS', not_done: []},
+  }};
+  const pr = {number, html_url: url, merged: true, merged_at: '2020-01-01T00:00:00Z',
+    merge_commit_sha: head, head: {ref: branch, sha: head, repo: {full_name: repo}},
+    base: {ref: 'main', repo: {full_name: repo}}};
+  return {task, pr};
+}
 
 function setup(t) {
   const f = nativeWorktreeFixture();
@@ -21,17 +36,7 @@ function setup(t) {
   git('worktree', 'add', '-qb', branch, wt);
   git('-C', wt, 'commit', '--allow-empty', '-qm', 'accepted');
   const head = git('-C', wt, 'rev-parse', 'HEAD');
-  const url = 'https://github.com/' + repo + '/pull/42';
-  const receipt = {task_id: id, repo, pr_number: 42, pr_url: url, head_sha: head};
-  const task = {id, status: 'completed', payload: {repo: 'cecelia', branch}, result: {
-    merged: true, pr_url: url, pr_state: 'MERGED',
-    ship_candidate: {...receipt, branch, pr_state: 'OPEN', merged: false},
-    ship_terminal: {...receipt, merge_sha: head, pr_state: 'MERGED', pending_criteria: []},
-    handoff: {task_id: id, verdict: 'PASS', not_done: []},
-  }};
-  const pr = {number: 42, html_url: url, merged: true, merged_at: '2020-01-01T00:00:00Z',
-    merge_commit_sha: head, head: {ref: branch, sha: head, repo: {full_name: repo}},
-    base: {ref: 'main', repo: {full_name: repo}}};
+  const {task, pr} = receipts(branch, id, head, 42);
   writeFileSync(marker, 'dev\nbranch: ' + branch + '\ntask_id: ' + id + '\n');
   writeFileSync(join(bin, 'curl'), `#!/bin/sh
 case "$*" in *"/tasks/${id}"*) echo "$TASK";; *) exit 1;; esac
@@ -184,4 +189,202 @@ with open(os.environ["LOCK"], "w") as lock:
   } finally {
     child.kill();
   }
+});
+
+function dailyFixture(t) {
+  const f = nativeWorktreeFixture({cecelia: true});
+  t.after(f.dispose);
+  const {base, bin, git, home} = f;
+  git('remote', 'add', 'origin', 'https://github.com/' + repo + '.git');
+  const root = join(home, 'worktrees', 'cecelia');
+  const entry = resolve(WORKTREE_MANAGE, '../../../ops/cecelia-worktrees.sh');
+  for (const command of ['curl', 'gh']) {
+    writeFileSync(join(bin, command), `#!/bin/sh
+for arg do :; done
+cat "$TMPDIR/${command}-\${arg##*/}"
+`, {mode: 0o755});
+  }
+  function add(number, locked = false) {
+    const owner = '23deac75-d0a4-4e65-8399-' + String(number).padStart(12, '0');
+    const name = 'cp-daily-' + number;
+    const path = join(root, name);
+    git('worktree', 'add', '-qb', name, path);
+    const init = f.shell('cd "$1" && bash "$2" init-or-check daily', [path, WORKTREE_MANAGE],
+      {CECELIA_REPO: 'cecelia', CECELIA_TASK_ID: owner});
+    assert.equal(init.status, 0, init.stdout + init.stderr);
+    const lock = join(path, '.dev-lock.' + name);
+    assert.equal(JSON.parse(readFileSync(lock)).task_id, owner);
+    const marker = join(path, '.dev-mode.' + name);
+    assert.ok(existsSync(marker), 'init-or-check 未保留锁释放后所需的归属证据');
+    assert.ok(readFileSync(marker, 'utf8').split('\n').includes('task_id: ' + owner));
+    if (!locked) renameSync(lock, join(base, 'released-' + name));
+    git('-C', path, 'commit', '--allow-empty', '-qm', name);
+    git('merge', '--ff-only', name);
+    const head = git('rev-parse', name);
+    const {task, pr} = receipts(name, owner, head, number);
+    writeFileSync(join(f.env.TMPDIR, 'curl-' + owner), JSON.stringify(task));
+    writeFileSync(join(f.env.TMPDIR, 'gh-' + number), JSON.stringify(pr));
+    return {path, lock, head, name, marker};
+  }
+  function daily(overrides = {}, ...args) {
+    const result = f.run('bash', [entry, ...args],
+      {CLEANUP_LOCK_DIR: join(base, 'cleanup.lock'), ...overrides});
+    assert.equal(result.status, 0, result.stdout + result.stderr + result.error);
+    return result.stdout;
+  }
+  return {...f, root, add, daily, entry};
+}
+
+const apply = {CECELIA_WORKTREE_APPLY: '1'};
+
+test('每日入口拒绝未知参数，显式启用也不回收', t => {
+  const f = dailyFixture(t);
+  const {path} = f.add(818);
+  for (const args of [['--dryrun'], ['--dry-run', '--apply']]) {
+    const result = f.run('bash', [f.entry, ...args], apply);
+    assert.equal(result.status, 2);
+    assert.ok(existsSync(path));
+  }
+});
+
+test('每日入口保留跨仓、其他项目工作树和独立开发目录的引用', t => {
+  const f = dailyFixture(t);
+  const roots = [join(f.home, 'perfect21'), join(f.home, 'worktrees'), f.worktrees];
+  const links = roots.map((root, i) => {
+    const {path} = f.add(819 + i);
+    const project = join(root, 'zenithjoy');
+    mkdirSync(project, {recursive: true});
+    const link = join(project, 'consumer');
+    symlinkSync(path, link);
+    return link;
+  });
+  const extra = {CECELIA_REFERENCE_ROOTS: f.worktrees + ':' + f.repo};
+  assert.doesNotMatch(f.daily(extra, '--dry-run'), /would-remove/);
+  const output = f.daily({...apply, ...extra});
+  assert.equal(output.match(/存在其他工作区引用/g)?.length, links.length, output);
+  for (const link of links) assert.ok(existsSync(link), output);
+});
+
+test('每日入口无法扫描独立工作区时整批保留', t => {
+  const f = dailyFixture(t);
+  const candidates = [f.add(819), f.add(820)];
+  const invalid = join(f.base, 'not-a-directory');
+  writeFileSync(invalid, '未知');
+  for (const root of [invalid, join(f.base, 'missing'), 'relative']) {
+    const output = f.daily({...apply, CECELIA_REFERENCE_ROOTS: root});
+    for (const {path} of candidates) assert.ok(existsSync(path), output);
+  }
+});
+
+test('每日入口从 init-or-check 读取不同原单，单次扫描，显式回收后重跑安全', t => {
+  const f = dailyFixture(t);
+  const candidates = [f.add(41), f.add(42)];
+  const before = f.git('show-ref', '--heads');
+  const unknown = join(f.root, 'cp-unknown');
+  mkdirSync(unknown);
+  const draft = join(unknown, 'draft');
+  writeFileSync(draft, '原稿');
+  for (const output of [f.daily(), f.daily(apply, '--dry-run'), f.daily({...apply, DRY_RUN: '1'})]) {
+    assert.equal(output.match(/would-remove/g)?.length, 2, output);
+    for (const {path} of candidates) assert.ok(existsSync(path));
+  }
+  const probe = join(f.repo, 'shared', 'deep');
+  mkdirSync(probe, {recursive: true});
+  const python = f.shell('command -v python3').stdout.trim();
+  writeFileSync(join(f.bin, 'python3'), `#!/bin/sh
+case "$*" in
+  *accepted_cleanup.py*) exec "$PY" -I "$TMPDIR/audit.py" "$@" ;;
+  *) exec "$PY" "$@" ;;
+esac
+`, {mode: 0o755});
+  writeFileSync(join(f.env.TMPDIR, 'audit.py'), `
+import os, runpy, sys
+def trace(event, args):
+    if event in ("os.scandir", "os.listdir") and args[0] == os.environ["PROBE"]:
+        with open(os.environ["VISITS"], "a") as log:
+            log.write("1")
+sys.addaudithook(trace)
+sys.argv = sys.argv[next(i for i, arg in enumerate(sys.argv) if arg.endswith("accepted_cleanup.py")):]
+runpy.run_path(sys.argv[0], run_name="__main__")
+`);
+  const visits = join(f.base, 'visits');
+  const output = f.daily({...apply, PY: python, PROBE: probe, VISITS: visits});
+  for (const {name, path, head} of candidates) {
+    assert.ok(!existsSync(path), output);
+    assert.equal(f.git('rev-parse', name), head);
+  }
+  assert.equal(readFileSync(visits, 'utf8'), '1');
+  rmSync(join(f.bin, 'python3'));
+  assert.doesNotMatch(f.daily(apply), /"removed"/);
+  assert.equal(f.git('show-ref', '--heads'), before);
+  assert.equal(readFileSync(draft, 'utf8'), '原稿');
+});
+
+test('每日入口保留未释放锁、旧标记、未知归属和查询失败的工作树', t => {
+  const f = dailyFixture(t);
+  const locked = f.add(41, true);
+  const legacy = f.add(42);
+  const missing = f.add(43);
+  const failed = f.add(44);
+  writeFileSync(legacy.marker, 'step_4_ship: done\n', {flag: 'a'});
+  rmSync(missing.marker);
+  rmSync(join(f.env.TMPDIR, 'gh-44'));
+  const output = f.daily(apply);
+  for (const file of [locked.lock, legacy.marker, missing.path, failed.path]) {
+    assert.ok(existsSync(file), output);
+  }
+});
+
+for (const command of ['lsof', 'git']) {
+  test('每日入口保留在最终 ' + command + ' 检查时被深层引用的工作树', t => {
+    const f = dailyFixture(t);
+    const {path} = f.add(41);
+    const dir = join(f.repo, 'other', 'nested');
+    mkdirSync(dir, {recursive: true});
+    const link = join(dir, 'late');
+    const real = f.shell('command -v "$1"', [command]).stdout.trim();
+    writeFileSync(join(f.bin, command), `#!/bin/sh
+case "$*" in
+  *" status --porcelain"*)
+    if [ -f "$TMPDIR/first" ]; then ln -s "$TARGET" "$LINK"; else touch "$TMPDIR/first"; fi ;;
+  *"-F0pfn"*) ln -s "$TARGET" "$LINK" ;;
+esac
+exec "$REAL" "$@"
+`, {mode: 0o755});
+    const output = f.daily({...apply, REAL: real, LINK: link, TARGET: path});
+    assert.ok(existsSync(link), output);
+    assert.ok(existsSync(path), output);
+  });
+}
+
+test('每日入口识别主仓 init-or-check 默认创建的工作树，锁和心跳释放后回收', t => {
+  const f = dailyFixture(t);
+  const local = join(f.base, 'origin.git');
+  f.git('clone', '--bare', '--local', f.repo, local);
+  f.git('remote', 'set-url', 'origin', local);
+  const created = f.run('bash', [WORKTREE_MANAGE, 'init-or-check', 'from-main'], {
+    CECELIA_REPO: 'cecelia', CECELIA_TASK_ID: id, GIT_ALLOW_PROTOCOL: 'file', WORKTREE_BASE: undefined,
+  });
+  assert.equal(created.status, 0, created.stdout + created.stderr);
+  const [light] = f.guardians();
+  const {branch: name, worktree_path: path} = light;
+  assert.equal(path, join(f.root, name));
+  const lock = join(path, '.dev-lock.' + name);
+  assert.equal(JSON.parse(readFileSync(lock)).task_id, id);
+  f.git('remote', 'set-url', 'origin', 'https://github.com/' + repo + '.git');
+  f.git('-C', path, 'commit', '--allow-empty', '-qm', name);
+  f.git('merge', '--ff-only', name);
+  const head = f.git('rev-parse', name);
+  const {task, pr} = receipts(name, id, head, 45);
+  writeFileSync(join(f.env.TMPDIR, 'curl-' + id), JSON.stringify(task));
+  writeFileSync(join(f.env.TMPDIR, 'gh-45'), JSON.stringify(pr));
+  f.daily(apply);
+  assert.ok(existsSync(lock));
+  renameSync(lock, join(f.base, 'released'));
+  f.daily(apply);
+  assert.ok(existsSync(path));
+  renameSync(light.file, join(f.base, 'retired'));
+  const output = f.daily(apply);
+  assert.ok(!existsSync(path), output);
+  assert.equal(f.git('rev-parse', name), head);
 });

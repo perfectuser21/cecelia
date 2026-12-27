@@ -7,10 +7,12 @@ import { fileURLToPath } from 'node:url';
 export const WORKTREE_MANAGE = resolve(dirname(fileURLToPath(import.meta.url)), '../../worktree/worktree-manage.sh');
 export const worktreePathFromOutput = (stdout) => stdout.trim().split('\n').at(-1) || '';
 
-export function nativeWorktreeFixture() {
+export function nativeWorktreeFixture({cecelia = false} = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'native-worktree-')));
-  const repo = join(base, 'repo'), home = join(base, 'home'), worktrees = join(base, 'worktrees'), bin = join(base, 'bin');
-  for (const dir of [repo, home, bin, join(base, 'tmp')]) mkdirSync(dir);
+  const home = join(base, 'home'), worktrees = join(base, 'worktrees'), bin = join(base, 'bin');
+  const repo = cecelia ? join(home, 'perfect21', 'cecelia') : join(base, 'repo');
+  for (const dir of [home, bin, join(base, 'tmp')]) mkdirSync(dir);
+  mkdirSync(repo, {recursive: true});
   // 外部 PR 查询为离线边界；其余 Git/worktree/flock/jq/guardian 均运行真实工具。
   writeFileSync(join(bin, 'gh'), '#!/bin/sh\nprintf "[]\\n"\n');
   chmodSync(join(bin, 'gh'), 0o755);
