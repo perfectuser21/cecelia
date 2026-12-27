@@ -164,7 +164,38 @@ f1_scope_permission_override() {
     node -e '
       const fs = require("node:fs"), path = require("node:path"), {execFileSync} = require("node:child_process");
       const task = JSON.parse(fs.readFileSync(0,"utf8")), payload = task.payload ?? {}, scope = payload.director_coding_scope;
-      if (scope?.domain_version == null) process.exit(0);
+      if (scope?.domain_version == null) {
+        if (scope && scope.status !== "serial") throw Error("serial_scope_invalid");
+        const repo = fs.realpathSync(process.argv[1]), args = JSON.parse(fs.readFileSync(process.argv[2],"utf8"));
+        const raw = args.find(value => typeof value === "string" && value.startsWith("permissions="));
+        if (!raw || !raw.includes("\"extends\"=\":workspace\"") || !raw.includes("\"network\"={\"enabled\"=true}")) throw Error("policy_invalid");
+        const entries = [...raw.matchAll(/("(?:\\\\.|[^"\\\\])*")="(read|write|deny)"/g)];
+        const access = Object.fromEntries(entries.map(entry => [JSON.parse(entry[1]), entry[2]]));
+        const root = fs.realpathSync(process.env.WORKTREE_BASE);
+        if (access[repo] !== "write" || access[root] !== "write" || !repo.startsWith(root + path.sep)) throw Error("worktree_policy_invalid");
+        if (Object.entries(access).some(([key,mode]) => mode === "write" && key !== repo && key !== root)) throw Error("unexpected_write_root");
+        const common = fs.realpathSync(path.resolve(repo,execFileSync("git", ["-C",repo,"rev-parse","--git-common-dir"], {encoding:"utf8"}).trim()));
+        if (!common.startsWith(root + path.sep) || !common.endsWith(path.sep + "source" + path.sep + ".git")) throw Error("gitdir_invalid");
+        if (Object.entries(access).some(([key,mode]) => mode === "deny" && (common === key || common.startsWith(key + path.sep) || key.startsWith(common + path.sep)))) throw Error("scope_private_overlap");
+        const temp = path.join(root,".scope-tmp");
+        if (Object.entries(access).some(([key,mode]) => mode === "deny" && (temp === key || temp.startsWith(key + path.sep) || key.startsWith(temp + path.sep)))) throw Error("scope_private_overlap");
+        try { fs.mkdirSync(temp,{mode:0o700}); } catch (error) { if (error.code !== "EEXIST") throw error; }
+        if (!fs.lstatSync(temp).isDirectory() || fs.realpathSync(temp) !== temp) throw Error("temp_invalid");
+        access[root] = "read";
+        access[temp] = "write";
+        access[common] = "write";
+        const admin = fs.realpathSync(execFileSync("git", ["-C",repo,"rev-parse","--absolute-git-dir"], {encoding:"utf8"}).trim());
+        if (!admin.startsWith(path.join(common,"worktrees") + path.sep)) throw Error("git_worktree_invalid");
+        access[admin] = "write";
+        for (const parent of [repo,root]) for (const name of [".git", ".agents", ".codex"]) {
+          const target = path.join(parent,name);
+          if (target !== common && !Object.hasOwn(access,target)) access[target] = "read";
+        }
+        const toml = value => typeof value === "object" && value !== null && !Array.isArray(value)
+          ? `{${Object.entries(value).map(([key,entry]) => `${JSON.stringify(key)}=${toml(entry)}`).join(",")}}` : JSON.stringify(value);
+        process.stdout.write(`permissions=${toml({commander_activity:{extends:":read-only",filesystem:access,network:{enabled:true}}})}`);
+        process.exit(0);
+      }
       const domains = {
         ci: {exact_paths:["scripts/ci/run-basic-check.mjs"],path_prefixes:["scripts/ci/"]},
         ci_tests: {exact_paths:["scripts/ci/__tests__/basic-workflow.test.mjs","scripts/ci/__tests__/basic-concurrency.test.mjs"],path_prefixes:["scripts/ci/__tests__/director-ci/"]},
@@ -242,11 +273,54 @@ f1_scope_permission_override() {
     ' "$PROJECT_ROOT" "$CODEX_MANAGED_ARGS_FILE" <<< "$TASK_SNAPSHOT"
 }
 
+prepare_managed_pstack_source() {
+    local lock revision source destination transport
+    lock="$(dirname "$DEV_SKILL_PATH")/pstack.lock.json"
+    revision=$(node - "$lock" <<'NODE'
+const fs = require('node:fs');
+const lock = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+if (lock.repository !== 'cursor/plugins' || !/^[a-f0-9]{40}$/.test(lock.revision)) process.exit(1);
+process.stdout.write(lock.revision);
+NODE
+    ) || return 1
+    source="${PSTACK_UPSTREAM_LOCAL:-$HOME/.local/share/pstack-upstream-20261108}"
+    if [[ ! -d "$source/.git" && -z "${PSTACK_UPSTREAM_LOCAL:-}" ]]; then
+        source="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')/.local/share/pstack-upstream-20261108"
+    fi
+    destination="$REPO_ROOT/.pstack-home/.local/share/pstack-upstream-20261108"
+    if [[ "${PSTACK_MIRROR_READY:-}" == "$revision" ]]; then
+        [[ -d "$destination" && ! -L "$destination" ]] || return 1
+        return 0
+    fi
+    [[ ! -e "$REPO_ROOT/.pstack-home" && ! -L "$REPO_ROOT/.pstack-home" ]] || return 1
+    if [[ -d "$source/.git" ]]; then
+        transport=file
+    elif [[ -n "${PSTACK_UPSTREAM_LOCAL:-}" ]]; then
+        return 1
+    else
+        source=https://github.com/cursor/plugins.git; transport=https
+    fi
+    mkdir -p -m 700 "$destination/.git" || return 1
+    git -C "$destination/.git" init --bare -q || return 1
+    if ! GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_ALLOW_PROTOCOL="$transport" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+        git -C "$destination" fetch --no-tags --depth=1 "$source" "$revision" >/dev/null 2>&1; then
+        [[ "$transport" == file && -z "${PSTACK_UPSTREAM_LOCAL:-}" ]] || return 1
+        GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+            git -C "$destination" fetch --no-tags --depth=1 https://github.com/cursor/plugins.git "$revision" >/dev/null 2>&1 || return 1
+    fi
+    local item
+    for item in pstack/skills/poteto-mode/SKILL.md pstack/skills/poteto-mode/worker.md cursor-team-kit/skills/deslop/SKILL.md; do
+        [[ "$(GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 git -C "$destination" cat-file -t "$revision:$item" 2>/dev/null)" == blob ]] || return 1
+    done
+    PSTACK_MIRROR_READY="$revision"
+}
+
 prepare_f1_scope_policy() {
-    local origin scope_now scope_policy
+    local origin scope_now scope_policy shell_path candidate cecelia_managed=false
     if [[ "$SKILL" == dev && -n "$BOUND_RUN" ]]; then
         origin=$(git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)
         if [[ "$origin" == 'https://github.com/perfectuser21/cecelia.git' || "$origin" == 'https://github.com/perfectuser21/cecelia' || "$origin" == 'git@github.com:perfectuser21/cecelia.git' ]]; then
+            cecelia_managed=true
             if ! TASK_SNAPSHOT=$(curl -fsS --max-time 10 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}?director_scope_run=${BOUND_RUN}"); then
                 echo "coding_f1_scope_authority_unavailable" >&2
                 return 1
@@ -274,24 +348,47 @@ prepare_f1_scope_policy() {
         fi
     fi
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && "$SKILL" == dev ]]; then
-        if ! scope_policy=$(f1_scope_permission_override); then
-            echo "coding_f1_scope_permission_unavailable" >&2
-            return 1
+        scope_policy=''
+        if [[ "$cecelia_managed" == true ]] || jq -e '.payload.director_coding_scope.domain_version != null' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
+            if ! scope_policy=$(f1_scope_permission_override); then
+                echo "coding_f1_scope_permission_unavailable" >&2
+                return 1
+            fi
         fi
-        if [[ -n "$scope_policy" ]]; then
+        if [[ "$cecelia_managed" == true ]]; then
             export TMPDIR="${WORKTREE_BASE%/}/.scope-tmp"
-            CODEX_TURN_ARGS+=(-c "$scope_policy")
+            if [[ ! -d "$TMPDIR" ]]; then mkdir -m 700 "$TMPDIR" || return 1; fi
+            [[ ! -L "$TMPDIR" && "$(cd "$TMPDIR" && pwd -P)" == "$TMPDIR" ]] || return 1
+            if ! prepare_managed_pstack_source; then
+                echo "coding_pstack_source_unavailable" >&2
+                return 1
+            fi
+            shell_path=''
+            for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash /usr/bin/bash /bin/bash; do
+                if [[ -x "$candidate" ]] && "$candidate" -c '(( BASH_VERSINFO[0] >= 4 ))'; then shell_path="$candidate"; break; fi
+            done
+            [[ -n "$shell_path" ]] || return 1
+            export SHELL="$shell_path" PSTACK_HOME="$REPO_ROOT/.pstack-home"
+            CODEX_TURN_ARGS+=(-c "shell_environment_policy.set.TMPDIR=$(node -p 'JSON.stringify(process.argv[1])' "$TMPDIR")"
+                -c "shell_environment_policy.set.PATH=$(node -p 'JSON.stringify(process.argv[1])' "$(dirname "$shell_path"):$PATH")"
+                -c "shell_environment_policy.set.SHELL=$(node -p 'JSON.stringify(process.argv[1])' "$SHELL")"
+                -c "shell_environment_policy.set.PSTACK_HOME=$(node -p 'JSON.stringify(process.argv[1])' "$PSTACK_HOME")")
         fi
+        [[ -z "$scope_policy" ]] || CODEX_TURN_ARGS+=(-c "$scope_policy")
     fi
 }
 
 coding_task_scope_context() {
+        if [[ -n "$BOUND_RUN" ]] && jq -e '.payload.base_repo == "perfectuser21/cecelia" or .payload.base_repo == "https://github.com/perfectuser21/cecelia"' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
+            echo '固定原稿镜像只读，使用 PATH 中的新版 bash，外层系统 /bin/bash 不使用 heredoc。使用 HOME="$PSTACK_HOME" bash <dev目录>/scripts/read-poteto-play.sh 读取固定模式和剧本；仅此命令更换 HOME，Git 与 PR 命令沿用原 HOME。'
+            echo '/deslop 原稿位于 cursor-team-kit/skills/deslop/SKILL.md；使用 GIT_NO_LAZY_FETCH=1 git -C "$PSTACK_HOME/.local/share/pstack-upstream-20261108" show "<固定版本>:cursor-team-kit/skills/deslop/SKILL.md"。'
+        fi
         if jq -e '.payload.director_coding_scope.domain_version == 1' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
             echo '本单使用服务端冻结的受限写域。只可变更下列精确文件或目录内的文件；公共版本声明不在本单写域。若任务需要域外变更，停止并报告范围不足。'
             echo '专属新增测试目录只允许 .test.mjs 文件，必需 CI 会递归收集；其他写入会被拒绝。'
             echo '依赖安装只允许写各工作区的 node_modules；如需 npm ci，请将 npm_config_cache 和 npm_config_logs_dir 指向当前仓库 node_modules 下的缓存目录，并使用 --ignore-scripts。'
             if [[ $(jq -r '.payload.director_coding_scope.domain' <<< "$TASK_SNAPSHOT") == worktree_tests ]]; then
-                echo '受管 Mac 沙箱限制系统 ps；工作树测试先运行本次新增用例，完整文件由必需 CI 执行，不得放宽权限。'
+                echo '受管 Mac 沙箱限制系统 ps；开关验证可在隔离夹具中使用 scripts/dev/__tests__/fixtures/scoped-process-fixture.mjs 的 useIsolatedProcessSnapshot，真实进程保护仍由必需 CI 验证。'
             fi
             jq -r '.payload.director_coding_scope | (.exact_paths[] | "文件: " + .), (.path_prefixes[] | "目录: " + .)' <<< "$TASK_SNAPSHOT"
         fi
