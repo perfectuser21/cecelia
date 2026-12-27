@@ -19,14 +19,18 @@ const previous = { ...lock, revision: '3904b6d123e075bd0b38067b1a41a2eb98d8d0dd'
 
 async function run(t, { candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false,
   first = {}, second = {}, readErrors = [], stopAt = 4, legacy = false, omitExpected = false, authorityScope = null, quota = false, interrupted = false, output = '' } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'poteto-managed-pr-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-managed-pr-')));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const root = join(sandbox, 'repository');
+  const common = join(sandbox, 'source/.git');
+  mkdirSync(root); mkdirSync(dirname(common));
+  if (!native) execFileSync('git', ['init', '--bare', '-q', common]);
   const release = native ? join(root, 'release') : root;
   const controller = join(release, 'packages/brain/scripts/codex-bridge/runner.sh');
   const scripts = join(release, 'scripts');
   const bin = join(root, 'bin');
   for (const path of [dirname(controller), scripts, bin]) mkdirSync(path, { recursive: true });
-  const worktreeBase = realpathSync(root);
+  const worktreeBase = sandbox;
   const upstream = join(root, 'pstack-source');
   mkdirSync(upstream);
   execFileSync('git', ['init', '-q', '-b', 'cp-fixture', upstream]);
@@ -49,7 +53,7 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
   if (native) {
     writeFileSync(join(release, '.skills-source.json'), JSON.stringify(native.release ?? lock));
     const git = (...args) => execFileSync('git', args, { cwd: root });
-    git('init', '-q', '-b', native.branch ?? branch);
+    git('init', '-q', '-b', native.branch ?? branch, '--separate-git-dir', common);
     git('remote', 'add', 'origin', native.origin ?? 'https://github.com/perfectuser21/cecelia.git');
     if (native.marker) writeFileSync(join(root, '.dev-mode.' + branch), native.marker);
     if (native.existingLock) writeFileSync(join(root, '.dev-lock.' + branch), native.existingLock);
@@ -57,7 +61,8 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
   writeFileSync(join(scripts, 'ensure-skills-source.sh'),
     `mkdir -p "$1/.claude/skills/dev"; printf fixture > "$1/.claude/skills/dev/SKILL.md"; printf '%s' '${JSON.stringify({repository:'cursor/plugins',revision:pstackRevision})}' > "$1/.claude/skills/dev/pstack.lock.json"\n`);
   const managedArgs = join(root, 'managed.json');
-  writeFileSync(managedArgs, JSON.stringify(['-c', 'default_permissions="fixture"', '-c', 'permissions={}']));
+  writeFileSync(managedArgs, JSON.stringify(['-c', 'default_permissions="commander_activity"', '-c',
+    `permissions={"commander_activity"={"extends"=":workspace","filesystem"={${JSON.stringify(root)}="write",${JSON.stringify(worktreeBase)}="write"},"network"={"enabled"=true}}}`]));
   const calls = join(root, 'prompts');
   const hookCalls = join(root, 'hook-calls');
   writeFileSync(hookCalls, '');
@@ -84,7 +89,9 @@ if (process.env.REJECT_REMOTE === 'once' && require('node:fs').readFileSync(proc
 }
 console.log(process.env.GITHUB_PR);
 `, { mode: 0o700 });
-  if (!native) writeFileSync(join(bin, 'git'), '#!/bin/sh\ncase "$*" in *pstack-source*|*.pstack-home*) exec /usr/bin/git "$@";; *) printf "%s\\n" "https://github.com/perfectuser21/cecelia.git";; esac\n', { mode: 0o700 });
+  const admin = join(common, 'worktrees/repository');
+  mkdirSync(admin, {recursive:true});
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *pstack-source*|*.pstack-home*) exec /usr/bin/git "$@";; *'rev-parse --absolute-git-dir'*) printf '%s\\n' '${admin}';; *'rev-parse --git-common-dir'*) printf '%s\\n' '${common}';; *) ${native ? 'exec /usr/bin/git "$@"' : "printf '%s\\n' 'https://github.com/perfectuser21/cecelia.git'"};; esac\n`, { mode: 0o700 });
   writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
 
   let reads = 0, lastTask;

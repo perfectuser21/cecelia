@@ -164,7 +164,38 @@ f1_scope_permission_override() {
     node -e '
       const fs = require("node:fs"), path = require("node:path"), {execFileSync} = require("node:child_process");
       const task = JSON.parse(fs.readFileSync(0,"utf8")), payload = task.payload ?? {}, scope = payload.director_coding_scope;
-      if (scope?.domain_version == null) process.exit(0);
+      if (scope?.domain_version == null) {
+        if (scope && scope.status !== "serial") throw Error("serial_scope_invalid");
+        const repo = fs.realpathSync(process.argv[1]), args = JSON.parse(fs.readFileSync(process.argv[2],"utf8"));
+        const raw = args.find(value => typeof value === "string" && value.startsWith("permissions="));
+        if (!raw || !raw.includes("\"extends\"=\":workspace\"") || !raw.includes("\"network\"={\"enabled\"=true}")) throw Error("policy_invalid");
+        const entries = [...raw.matchAll(/("(?:\\\\.|[^"\\\\])*")="(read|write|deny)"/g)];
+        const access = Object.fromEntries(entries.map(entry => [JSON.parse(entry[1]), entry[2]]));
+        const root = fs.realpathSync(process.env.WORKTREE_BASE);
+        if (access[repo] !== "write" || access[root] !== "write" || !repo.startsWith(root + path.sep)) throw Error("worktree_policy_invalid");
+        if (Object.entries(access).some(([key,mode]) => mode === "write" && key !== repo && key !== root)) throw Error("unexpected_write_root");
+        const common = fs.realpathSync(path.resolve(repo,execFileSync("git", ["-C",repo,"rev-parse","--git-common-dir"], {encoding:"utf8"}).trim()));
+        if (!common.startsWith(root + path.sep) || !common.endsWith(path.sep + "source" + path.sep + ".git")) throw Error("gitdir_invalid");
+        if (Object.entries(access).some(([key,mode]) => mode === "deny" && (common === key || common.startsWith(key + path.sep) || key.startsWith(common + path.sep)))) throw Error("scope_private_overlap");
+        const temp = path.join(root,".scope-tmp");
+        if (Object.entries(access).some(([key,mode]) => mode === "deny" && (temp === key || temp.startsWith(key + path.sep) || key.startsWith(temp + path.sep)))) throw Error("scope_private_overlap");
+        try { fs.mkdirSync(temp,{mode:0o700}); } catch (error) { if (error.code !== "EEXIST") throw error; }
+        if (!fs.lstatSync(temp).isDirectory() || fs.realpathSync(temp) !== temp) throw Error("temp_invalid");
+        access[root] = "read";
+        access[temp] = "write";
+        access[common] = "write";
+        const admin = fs.realpathSync(execFileSync("git", ["-C",repo,"rev-parse","--absolute-git-dir"], {encoding:"utf8"}).trim());
+        if (!admin.startsWith(path.join(common,"worktrees") + path.sep)) throw Error("git_worktree_invalid");
+        access[admin] = "write";
+        for (const parent of [repo,root]) for (const name of [".git", ".agents", ".codex"]) {
+          const target = path.join(parent,name);
+          if (target !== common && !Object.hasOwn(access,target)) access[target] = "read";
+        }
+        const toml = value => typeof value === "object" && value !== null && !Array.isArray(value)
+          ? `{${Object.entries(value).map(([key,entry]) => `${JSON.stringify(key)}=${toml(entry)}`).join(",")}}` : JSON.stringify(value);
+        process.stdout.write(`permissions=${toml({commander_activity:{extends:":read-only",filesystem:access,network:{enabled:true}}})}`);
+        process.exit(0);
+      }
       const domains = {
         ci: {exact_paths:["scripts/ci/run-basic-check.mjs"],path_prefixes:["scripts/ci/"]},
         ci_tests: {exact_paths:["scripts/ci/__tests__/basic-workflow.test.mjs","scripts/ci/__tests__/basic-concurrency.test.mjs"],path_prefixes:["scripts/ci/__tests__/director-ci/"]},
@@ -317,9 +348,12 @@ prepare_f1_scope_policy() {
         fi
     fi
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && "$SKILL" == dev ]]; then
-        if ! scope_policy=$(f1_scope_permission_override); then
-            echo "coding_f1_scope_permission_unavailable" >&2
-            return 1
+        scope_policy=''
+        if [[ "$cecelia_managed" == true ]] || jq -e '.payload.director_coding_scope.domain_version != null' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
+            if ! scope_policy=$(f1_scope_permission_override); then
+                echo "coding_f1_scope_permission_unavailable" >&2
+                return 1
+            fi
         fi
         if [[ "$cecelia_managed" == true ]]; then
             export TMPDIR="${WORKTREE_BASE%/}/.scope-tmp"

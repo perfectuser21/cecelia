@@ -60,6 +60,20 @@ it.each([
     expect(execFileSync('git',['-C',mirror,'show',`${revision}:${file}`],{encoding:'utf8'})).toBe(`fixed original ${file}\n`);
   }
   const policy = run(task);
+  if (domain === 'ci' && process.platform === 'darwin') {
+    mkdirSync(join(repo,'.agents'));
+    mkdirSync(join(repo,'.codex'));
+    const serial = run({...task,payload:{...task.payload,director_coding_scope:{status:'serial'}}});
+    expect(serial).toContain(`${JSON.stringify(repo)}="write"`);
+    expect(serial).toContain(`${JSON.stringify(root)}="read"`);
+    execFileSync('codex',['sandbox','-c',serial,'-P','commander_activity','--','/bin/sh','-c',
+      `if printf denied > .agents/denied 2>/dev/null; then exit 1; fi
+       if printf denied > .codex/denied 2>/dev/null; then exit 1; fi
+       if printf denied > "$1/denied" 2>/dev/null; then exit 1; fi
+       printf allowed > serial-fixture
+       git -c core.hooksPath=/dev/null add serial-fixture
+       git -c core.hooksPath=/dev/null commit -m serial >/dev/null`, 'scope-test',adapter],{cwd:repo,stdio:'pipe'});
+  }
   expect(policy).toContain('"extends"=":read-only"');
   expect(policy).toContain(`${JSON.stringify(repo)}="read"`);
   expect(policy).toContain(`${JSON.stringify(join(repo, scope.exact_paths[0]))}="write"`);

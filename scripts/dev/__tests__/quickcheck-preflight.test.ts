@@ -10,7 +10,7 @@ const packages = [
   ['apps/dashboard', 'build'],
 ] as const;
 
-function fixture(changes: string[], options: { directorFailure?: boolean; missingScript?: boolean; failure?: number; missingTool?: boolean; missingRunner?: boolean; noBase?: boolean; ownershipUnitFailure?: boolean; ownershipScannerFailure?: boolean; emptyOwnershipSuite?: boolean; scopedWorktree?: boolean; invalidSyntax?: boolean; scopeSmokeFailure?: boolean } = {}) {
+function fixture(changes: string[], options: { directorFailure?: boolean; missingScript?: boolean; failure?: number; missingTool?: boolean; missingRunner?: boolean; noBase?: boolean; ownershipUnitFailure?: boolean; ownershipScannerFailure?: boolean; emptyOwnershipSuite?: boolean; scopedWorktree?: boolean; serialWorktree?: boolean; invalidSyntax?: boolean; scopeSmokeFailure?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'qc-preflight-'));
   const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete env[key];
@@ -80,12 +80,13 @@ def load_tests(loader, tests, pattern):
     marker.write('scripts:ownership-scan\\n')
 raise SystemExit(${options.ownershipScannerFailure ? 19 : 0})
 `);
-    if (options.scopedWorktree) {
+    if (options.scopedWorktree || options.serialWorktree) {
       for (const path of ['scripts/ci/check-director-f1-scope.mjs','packages/brain/src/workflow-foundation/director-f1-domains.js']) {
         mkdirSync(dirname(join(root,path)),{recursive:true}); copyFileSync(join(source,path),join(root,path));
       }
       const brain = JSON.parse(readFileSync(join(root,'packages/brain/package.json'),'utf8')); brain.type = 'module';
       put('packages/brain/package.json',JSON.stringify(brain));
+      put('scripts/dev/__tests__/accepted-worktree.test.mjs', 'import "node:test";');
       put('scripts/dev/__tests__/scoped-process-fixture.test.mjs', `import {appendFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(join(root,'marker.log'))}, 'scoped-worktree-check\\n'); process.exitCode = ${options.scopeSmokeFailure ? 1 : 0};`);
     }
     git('init', '-q', '-b', 'main'); git('config', 'core.hooksPath', '/dev/null');
@@ -93,13 +94,14 @@ raise SystemExit(${options.ownershipScannerFailure ? 19 : 0})
     git('add', '.'); git('commit', '-qm', 'base');
     if (!options.noBase) git('update-ref', 'refs/remotes/origin/main', 'HEAD');
     if (options.scopedWorktree) git('checkout','-qb','cp-f1scope-v1-worktree_tests-0123456789abcdef');
+    if (options.serialWorktree) git('checkout','-qb','cp-serial-worktree');
     for (const path of changes) {
       if (path.endsWith('.test.mjs')) {
         if (options.invalidSyntax) { put(path, 'this is invalid javascript !'); continue; }
         put(path, `import {appendFileSync} from 'node:fs';
           appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, 'changed-test\\n');
           process.exitCode = ${options.failure || 0};`);
-      } else put(path, path.endsWith('.json') ? '{}\n' : 'changed\n');
+      } else put(path, path.endsWith('.json') ? '{}\n' : options.invalidSyntax && path.endsWith('.sh') ? 'if then\n' : 'changed\n');
     }
     git('add', '.'); git('commit', '-qm', 'change');
     if (options.missingRunner) rmSync(join(root, 'scripts/ci/run-basic-check.mjs'));
@@ -114,8 +116,19 @@ describe('quickcheck 快速准备检查，完整单测由GitHub必需检查负�
   it('受限工作树测试校验冻结域、语法并运行隔离入口', () => {
     const result=fixture(['scripts/dev/__tests__/accepted-worktree.test.mjs'],{scopedWorktree:true});
     expect(result.status,result.stdout+result.stderr).toBe(0);
-    expect(result.markers).toEqual(['scoped-worktree-check']);
+    expect(result.markers).toEqual(['changed-test','scoped-worktree-check']);
     expect(result.stdout).toContain('完整测试由必需 CI 验证');
+  });
+  it('旧串行工作树治理只对专属文件运行隔离入口', () => {
+    const result=fixture(['scripts/ops/cecelia-worktrees.sh','scripts/dev/__tests__/accepted-worktree.test.mjs'],{serialWorktree:true});
+    expect(result.status,result.stdout+result.stderr).toBe(0);
+    expect(result.markers).toEqual(['changed-test','scoped-worktree-check']);
+    const failure=fixture(['scripts/ops/cecelia-worktrees.sh'],{serialWorktree:true,scopeSmokeFailure:true});
+    expect(failure.status).not.toBe(0);
+    const invalid=fixture(['scripts/ops/cecelia-worktrees.sh'],{serialWorktree:true,invalidSyntax:true});
+    expect(invalid.status).not.toBe(0);
+    const mixed=fixture(['scripts/ops/cecelia-worktrees.sh','scripts/other.js'],{serialWorktree:true});
+    expect(mixed.markers).not.toContain('scoped-worktree-check');
   });
   it('受限路径、语法或隔离入口出错时阻止交付', () => {
     for (const [paths,options] of [
