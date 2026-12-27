@@ -40,7 +40,7 @@ function fixture(changes: string[], options: { directorFailure?: boolean; missin
     put('apps/dashboard/runner-panel.cjs', `require('node:assert/strict').deepEqual(process.argv.slice(2), ['src/pages/live-monitor/RunnerSlotPanel.test.tsx']);
       require('node:fs').appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, 'scripts:runner-panel\\n');`);
     put('apps/api/package.json', JSON.stringify({ private: true, scripts: { test: 'node check.cjs' } }));
-    put('apps/api/check.cjs', `require('node:assert/strict').deepEqual(process.argv.slice(2), ['features/navigation.test.ts']);
+    put('apps/api/check.cjs', `require('node:assert/strict').deepEqual(process.argv.slice(2), ['features/navigation.test.ts', 'features/system/pages/FleetMonitor.test.tsx']);
       require('node:fs').appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, 'scripts:navigation\\n');`);
     // 真正执行 production runner 的 scripts 分支；边界命令只写隔离目录里的标记。
     put('packages/mcp-readonly/package.json', JSON.stringify({ scripts: { test: 'node check.cjs' } }));
