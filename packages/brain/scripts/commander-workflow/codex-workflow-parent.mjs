@@ -100,6 +100,29 @@ const count=value=>Number.isSafeInteger(value)&&value>=0?value:null;
 const timestamp=seconds=>count(seconds)!==null&&seconds<=253402300799
   ?new Date(seconds*1000).toISOString():null;
 
+function restoreSession(sessions,parent,keys,children,event) {
+  const row=event.session;
+  const id=row?.thread_id;
+  const previous=sessions.get(id);
+  const invalid='workflow_recovery_session_invalid';
+  requireCondition(event.thread_id===parent&&typeof id==='string'&&uuid.test(id),invalid);
+  const shape=sessionRow(id,row.activity_id,row.model);
+  requireCondition(Object.keys(row).length===Object.keys(shape).length&&
+    Object.keys(shape).every(key=>Object.hasOwn(row,key))&&shape.model===row.model,invalid);
+  requireCondition(id===parent?row.activity_id===null:
+    sessions.has(parent)&&children.has(id)&&keys.has(row.activity_id),invalid);
+  if(previous)requireCondition(previous.activity_id===row.activity_id&&previous.model===row.model&&
+    (previous.started_at===null||previous.started_at===row.started_at),invalid);
+  for(const time of [row.started_at,row.ended_at])
+    requireCondition(time===null||typeof time==='string'&&timestamp(Date.parse(time)/1000)===time,invalid);
+  requireCondition(['unknown','completed','aborted'].includes(row.status)&&
+    (!row.ended_at||row.status!=='unknown'&&(!row.started_at||row.started_at<=row.ended_at)),invalid);
+  for(const value of [row.tokens_in,row.tokens_out,row.cached_tokens])
+    requireCondition(count(value)===value,invalid);
+  requireCondition(row.cached_tokens===null||row.tokens_in!==null&&row.cached_tokens<=row.tokens_in,invalid);
+  sessions.set(id,row);
+}
+
 // Only the bound parent can associate a child with a frozen Activity.
 // Session completion is independent of the Workflow's delivery verdict.
 function observeSession(sessions,parent,activityKeys,{method,params}) {
@@ -113,7 +136,7 @@ function observeSession(sessions,parent,activityKeys,{method,params}) {
     const id=item.agentThreadId;
     if(activityKeys.includes(key)&&typeof id==='string'&&uuid.test(id)&&!sessions.has(id)){
       sessions.set(id,sessionRow(id,key,item.model));
-      return key;
+      return sessions.get(id);
     }
   }else if(method==='thread/tokenUsage/updated'&&tokenUsage?.total){
     // Totals are cumulative. Cached input is a subset of input, not a separate charge.
@@ -122,11 +145,13 @@ function observeSession(sessions,parent,activityKeys,{method,params}) {
     row.tokens_out=count(total.outputTokens);
     const cached=count(total.cachedInputTokens);
     row.cached_tokens=row.tokens_in!==null&&cached<=row.tokens_in?cached:null;
+    return row;
   }else if(turn&&(method==='turn/started'||method==='turn/completed')){
     row.started_at??=timestamp(turn.startedAt);
     const done=method==='turn/completed';
     row.ended_at=done?timestamp(turn.completedAt):null;
     row.status=!done?'unknown':turn.status==='completed'?'completed':'aborted';
+    return row;
   }
 }
 
@@ -138,16 +163,18 @@ async function execute(config) {
   let threadId=config.checkpoint?.thread_id,logBytes=0;
   if(config.checkpoint){
     requireCondition(uuid.test(threadId),'workflow_recovery_thread_drift');
-    sessions.set(threadId,sessionRow(threadId,null));
+    const children=new Set();
     const history=privateFile(path.join(options.cwd,'../native.jsonl'),maxLogBytes);
     requireCondition(history.endsWith('\n'),'workflow_recovery_transcript_incomplete');
     let bound=false;
     for(const line of history.trimEnd().split('\n')){
       const event=JSON.parse(line);
       if(event.type==='thread.started'&&event.thread_id===threadId)bound=true;
+      if(event.type==='child.started'&&event.thread_id===threadId)children.add(event.child_id);
+      if(event.type==='session.snapshot')restoreSession(sessions,threadId,progressKeys,children,event);
       tools.observe(event);
     }
-    requireCondition(bound,'workflow_recovery_transcript_unbound');
+    requireCondition(bound&&sessions.has(threadId),'workflow_recovery_transcript_unbound');
     logBytes=Buffer.byteLength(history);
   }
   function record(event) {
@@ -164,6 +191,7 @@ async function execute(config) {
     }),{flag:'wx',mode:0o600});
     threadId=id;
     sessions.set(id,sessionRow(id,null,model));
+    record({type:'session.snapshot',thread_id:id,session:sessions.get(id)});
   }
   let backoffMs=0;
   while(true){
@@ -175,14 +203,16 @@ async function execute(config) {
       record({type:'thread.recovering',thread_id:threadId});
     }
     const completed=await startServer(config,{threadId,onThread,receive(message){
-      const started=observeSession(sessions,threadId,config.activityKeys,message);
-      if(started)config.report?.({action:'start',id:started});
+      const session=observeSession(sessions,threadId,config.activityKeys,message);
+      if(session&&session.thread_id!==message.params.threadId)
+        config.report?.({action:'start',id:session.activity_id});
       const progress=readActivityProgress(message,progressKeys,threadId);
       if(progress){
         record({type:'activity.progress',thread_id:threadId,...progress});
         config.report?.(progress);
       }
       record(receiptEvent(message));
+      if(session)record({type:'session.snapshot',thread_id:threadId,session});
     },consume(chunk,isError){
       logBytes+=chunk.length;
       requireCondition(logBytes<=maxLogBytes,'workflow_parent_log_limit');

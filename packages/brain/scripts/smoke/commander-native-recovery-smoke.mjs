@@ -58,6 +58,14 @@ function exited(pid){
 const app='#!'+process.execPath+'\n'+appServerFixture(`
   const {task_id,run_id}=JSON.parse(fs.readFileSync('../frozen/workflow-run-input.json'));
   if(!fs.existsSync('effects')){
+    const child='733bdd86-6c92-481b-a04d-ff1c84c80753';
+    notify('turn/started',{turn:{id:turnId,startedAt:1760000000}});
+    notify('thread/tokenUsage/updated',{tokenUsage:{total:{inputTokens:18,outputTokens:7,cachedInputTokens:3}}});
+    notify('item/completed',{item:{id:child,type:'subAgentActivity',kind:'started',
+      agentThreadId:child,agentPath:'/root/part1',model:'fixture-child'}});
+    notify('thread/tokenUsage/updated',{threadId:child,tokenUsage:{total:{inputTokens:8,outputTokens:4}}});
+    notify('turn/completed',{threadId:child,turn:{id:turnId,status:'completed',startedAt:1760000001,completedAt:1760000005}});
+    notify('thread/goal/updated',{goal});
     fs.writeFileSync('effects','12');
     fs.writeFileSync('paused.tmp',JSON.stringify({host:process.ppid,app:process.pid}));
     fs.renameSync('paused.tmp','paused');
@@ -137,6 +145,7 @@ for(const mode of ['resume','deliver',...Object.keys(refusals)]){
       fs.rmSync(root,{recursive:true,force:true});
     });
     await until(()=>fs.existsSync(file('paused')));
+    await until(()=>fs.readFileSync(file('../native.jsonl'),'utf8').includes('goal.updated'));
     const paused=read(file('paused')),owner=read(heartbeat);
     appPid=paused.app;
     assert.equal(owner.nonce,nonce);
@@ -193,6 +202,15 @@ for(const mode of ['resume','deliver',...Object.keys(refusals)]){
     assert.deepEqual(parent.result.workflow_verification,result.workflow_verification);
     assert.equal(fs.readFileSync(path.join(root,'readback'),'utf8'),'12345');
     assert.ok(validNativeWorkflowVerification(result.workflow_verification,result.workflow_result,run,hash(verifier)));
+    const sessions=result.agent_process.agent_sessions;
+    assert.equal(sessions.length,2);
+    const [main,child]=sessions;
+    assert.equal(main.model,'fixture-parent');
+    assert.equal(Date.parse(main.started_at),1760000000000);
+    assert.deepEqual([main.tokens_in,main.tokens_out,main.cached_tokens],[18,7,3]);
+    assert.deepEqual([child.activity_id,child.model,child.status,child.tokens_in,child.tokens_out],
+      ['part1','fixture-child','completed',8,4]);
+    assert.equal(Date.parse(child.ended_at),1760000005000);
     const get=calls('thread/goal/get')[0];
     assert.equal(get.params.threadId,calls('thread/goal/set')[0].params.threadId);
     if(mode==='resume'){
