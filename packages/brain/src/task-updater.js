@@ -212,9 +212,10 @@ export async function blockTask(taskId, { reason, detail = null, until = null, c
           blocked_detail = $3::jsonb,
           blocked_until = $4,
           updated_at = NOW()
-      WHERE id = $1 AND status IN ('queued', 'in_progress', 'failed')
+      WHERE id = $1 AND (status IN ('queued', 'in_progress', 'failed')
+        OR ($2='owner_hold' AND status='blocked' AND blocked_reason='managed_coding_worker_exited'))
       RETURNING *
-    `, [taskId, reason || null, blockedDetail, blockedUntil]));
+    `, [taskId, reason || null, blockedDetail, blockedUntil]), { ownerHold: reason === 'owner_hold' });
 
     if (result.rows.length === 0) {
       if (completionDb) return { success: true, task: null }; // 重试已阻塞的任务，保留原拒绝响应

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { baselineReportError, requiresDirectorRead, hasReportLinks, deliveryMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
 import { nativeFollowUpSql, invalidToonflowFollowUp, readToonflowPreparation, toonflowPreparationMutationError } from './toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
@@ -9,6 +10,7 @@ import { QA_STAGE_SEAL, readIndependentE2E } from './poteto-independent-e2e.js';
 import { investigationRevision } from './coding-investigation-contract.js';
 import { isPotetoPlaybook } from './poteto-playbooks.js';
 
+const noChangeHash = value => createHash('sha256').update(value).digest('hex');
 const revision = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
 const play = /^[a-z][a-z0-9-]{0,63}$/;
@@ -73,6 +75,9 @@ export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
 export function managedCiRecoveryMutationError(result) {
   if (result != null && Object.hasOwn(result, 'verified_merge_reconciliation')) return { code:'VERIFIED_MERGE_RESERVED', error:'仅可由受保护入口复核' };
   if (result != null && Object.hasOwn(result, 'director_delivery')) return { code:'DIRECTOR_DELIVERY_RESERVED', error:'仅可由 Brain 核验交付' };
+  if (result != null && Object.hasOwn(result, 'coding_no_change_verification')) {
+    return { code: 'CODING_NO_CHANGE_EVIDENCE_RESERVED', error: '无改动验收回执仅可由受保护验收入口写入' };
+  }
   if (result != null && Object.hasOwn(result, 'independent_e2e')) {
     return { code: 'CODING_INDEPENDENT_EVIDENCE_RESERVED', error: '独立评审与双版证据仅可由受保护入口写入' };
   }
@@ -336,6 +341,32 @@ export function codingPathwayCompletionError(task, status, { durablePostMerge = 
 export function codingPathwayReadbackTerminalStatus(task, taskId) {
   if (!taskId || task?.id !== taskId) return null;
   const { status } = task;
+  const noChange = task.result?.coding_no_change_verification;
+  if (status === 'completed' && noChange?.schema_version === 'pstack-no-change-verified/v1') {
+    const p = task.payload ?? {}, raw = noChange.report;
+    const selection=readCodingSelection(task.result?.coding_pathway_selection);
+    let report;
+    try { report = JSON.parse(raw); } catch { return null; }
+    if (noChange.task_id !== taskId || noChange.run_id !== p.current_run_id || noChange.repo !== p.base_repo
+      || noChange.request_hash !== p.director_request_hash || noChange.original_base !== p.base_sha
+      || noChange.source !== 'native_external_independent_review' || noChange.pending_criteria?.length !== 0
+      || typeof raw !== 'string' || (noChangeHash(raw) !== noChange.report_sha256)
+      || report.verdict !== 'PASS' || report.task_id !== taskId || report.run_id !== noChange.run_id
+      || report.baseline_sha !== noChange.baseline_sha || report.request_hash !== noChange.request_hash
+      || report.verifier !== noChange.verifier || !isDeepStrictEqual(report.criteria,noChange.criteria)
+      || !selection || selection.actor!==noChange.development_actor || report.verifier===noChange.development_actor
+      || noChange.authority_actor===noChange.development_actor || report.approved_by!==noChange.authority_actor
+      || typeof task.description!=='string' || report.original_request!==task.description
+      || report.authorization_review?.decision!=='allowed'
+      || report.authorization_review?.original_request_sha256!==noChangeHash(task.description)
+      || report.core_verification?.conclusion!=='no_remaining_issue'
+      || report.no_code_change!==true || !Array.isArray(report.pending_criteria) || report.pending_criteria.length!==0
+      || !Array.isArray(report.criteria) || report.criteria.length!==selection.acceptance.length
+      || !report.criteria.every((row,index)=>row?.criterion===selection.acceptance[index])
+      || report.applicable_checks_complete!==true || !Array.isArray(report.applicable_checks) || !report.applicable_checks.length
+      || !report.applicable_checks.every(check=>check?.result==='PASS')) return null;
+    return status;
+  }
   if (!RELAY_TERMINAL_STATUSES.includes(status)) return ['blocked', 'cancelled'].includes(status) ? status : null;
   return assessCodingCompletion(task, status, { readback: true })?.code ? null : status;
 }

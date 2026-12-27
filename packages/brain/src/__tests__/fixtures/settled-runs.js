@@ -26,7 +26,7 @@ export function settledRunCases({ pendingExit, task, select, pool }) {
     await peer.db.query(`CREATE TABLE workflows(id uuid,status text);
       ALTER TABLE system_registry ADD COLUMN type text;
       ALTER TABLE tasks ADD COLUMN parent_task_id uuid, ADD COLUMN trigger_source text;
-      ALTER TABLE task_leases ADD COLUMN source text, ADD COLUMN claimer text, ADD COLUMN claimed_at timestamptz;
+      ALTER TABLE task_leases ADD COLUMN source text, ADD COLUMN IF NOT EXISTS claimer text, ADD COLUMN IF NOT EXISTS claimed_at timestamptz;
       UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,branch}',payload->'branch') ||
         jsonb_build_object('ship_terminal',(result->'ship_candidate') - ARRAY['current_run_id','stage','merged']
           || jsonb_build_object('pr_state','MERGED','merge_sha',repeat('c',40),'pending_criteria',jsonb_build_array('验收')))`);

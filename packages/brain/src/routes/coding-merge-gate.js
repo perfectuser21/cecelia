@@ -13,6 +13,7 @@ import { QA_STAGE_SEAL, readIndependentE2E } from '../lib/poteto-independent-e2e
 import { hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { recoverDirectorActor } from '../lib/director-actor-recovery.js';
+import { readExitedManagedCoding, recoverExitedManagedCoding } from '../lib/managed-coding-exit-targeted.js';
 import { reconcileVerifiedMerge } from '../lib/verified-merge-reconciliation.js';
 import { saveToonflowPostMerge } from '../lib/toonflow-post-merge.js';
 import { saveWorkspacePostMerge } from '../lib/workspace-protected-delivery.js';
@@ -143,7 +144,7 @@ function requireInternalService(req, res, next) {
 const reply=(status,body)=>({status,body});
 export function createCodingMergeGateRouter({ pool,
   f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
-  verifyPull = verifyGitHubCandidate,
+  verifyPull = verifyGitHubCandidate, noChangeOptions = {},
   reconcileMerge = reconcileVerifiedMerge }) {
   const router = Router();
   const candidate = (independent, action) => async (req, res) => {
@@ -247,6 +248,42 @@ export function createCodingMergeGateRouter({ pool,
     }
   };
   const limiter = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
+  router.get('/no-change/authority/:taskId', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!UUID.test(req.params.taskId)) return res.status(400).json({code:'NO_CHANGE_IDENTITY_INVALID'});
+    try {
+      const {rows}=await pool.query(`SELECT a.id AS task_id,a.claimed_by AS claimer,
+        a.claimed_at::text AS authority_epoch,a.status,ar.id AS routing_receipt_id
+        FROM tasks a JOIN work_routing_receipts ar ON ar.task_id=a.id AND ar.id::text=a.payload->>'routing_receipt_id'
+        WHERE a.id=$1 AND a.status='in_progress' AND a.task_type='research' AND a.executor_kind='headed-session'
+          AND a.claimed_by IS NOT NULL AND a.claimed_at IS NOT NULL AND a.payload->>'headed_manual'='true'
+          AND a.payload->>'work_kind'='coding_review' AND ar.source='api'
+          AND ar.canonical_task_type='research' AND ar.work_kind='coding_review' AND ar.orchestrator='headed-session'
+          AND NOT (a.payload ?| ARRAY['stop_requested','cancel_requested','owner_hold'])
+          AND NOT EXISTS(SELECT 1 FROM work_routing_receipts newer WHERE newer.supersedes_receipt_id=ar.id)
+          AND (SELECT count(*) FROM task_leases l WHERE l.task_id=a.id)<=1
+          AND NOT EXISTS(SELECT 1 FROM task_leases l WHERE l.task_id=a.id AND NOT COALESCE(
+            l.source='claim' AND l.claimer=a.claimed_by AND l.claimed_at=a.claimed_at
+            AND l.released_at IS NULL AND l.lease_until>clock_timestamp(),false))
+          AND NOT EXISTS(SELECT 1 FROM projection_commands x WHERE x.entity_id=a.id AND x.entity_type='tasks'
+            AND x.command_type='cancel_requested')
+          AND NOT EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=a.id AND e.event_type IN
+            ('stop_requested','cancel_requested','owner_hold','owner_stop','user_stopped'))`,[req.params.taskId]);
+      return rows.length===1 ? res.json(rows[0]) : res.status(409).json({code:'NO_CHANGE_AUTHORITY_UNCONFIRMED'});
+    } catch { return res.status(503).json({code:'NO_CHANGE_UNAVAILABLE'}); }
+  });
+  router.post('/no-change/complete', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const { completeNoChange } = await import('../lib/no-change-review.js');
+      const result = await completeNoChange({pool,input:req.body},noChangeOptions);
+      return res.json(result);
+    } catch (error) {
+      return res.status(error?.code === 'NO_CHANGE_UNCONFIRMED' ? 409 : 503)
+        .json({code:error?.code === 'NO_CHANGE_UNCONFIRMED' ? error.code : 'NO_CHANGE_UNAVAILABLE'});
+    }
+  });
+
   router.get('/f1-authority/registry', limiter, internalAuthOrLoopback, async (_req, res) => {
     try { res.json(await readF1Registry(pool)); }
     catch (error) { res.status(error.status ?? 503).json({ code: error.code ?? 'F1_REGISTRY_UNAVAILABLE' }); }
@@ -281,6 +318,25 @@ export function createCodingMergeGateRouter({ pool,
       return error instanceof TypeError ? res.status(400).json({ code: 'WORKSPACE_POST_MERGE_INPUT_INVALID' })
         : res.status(503).json({ code: 'WORKSPACE_POST_MERGE_UNAVAILABLE' });
     }
+  });
+  router.get('/managed-exit/:taskId', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!UUID.test(req.params.taskId)) return res.status(400).json({ code: 'MANAGED_EXIT_INPUT_INVALID' });
+    try {
+      const result = await readExitedManagedCoding(pool, req.params.taskId);
+      return result ? res.json(result) : res.status(404).json({ code: 'MANAGED_EXIT_NOT_FOUND' });
+    } catch { return res.status(503).json({ code: 'MANAGED_EXIT_UNAVAILABLE' }); }
+  });
+  router.post('/managed-exit/recover', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const schema = z.strictObject({ task_id: z.uuid(), claimer: z.string().trim().min(1),
+      claim_epoch: z.string().min(1), run_id: z.uuid() });
+    if (!schema.safeParse(req.body).success) return res.status(400).json({ code: 'MANAGED_EXIT_INPUT_INVALID' });
+    const { task_id: taskId, ...request } = req.body;
+    try {
+      const result = await recoverExitedManagedCoding({ pool, taskId, request });
+      return res.status(result.status === 'blocked' ? 200 : 409).json(result);
+    } catch { return res.status(503).json({ code: 'MANAGED_EXIT_UNAVAILABLE' }); }
   });
   router.post('/director-actor/recover', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');

@@ -61,6 +61,17 @@ describe('registerTaskPatchRoute', () => {
     expect(pool.query).not.toHaveBeenCalled();
   });
 
+  it.each([null, { verdict: 'PASS', qa_actor: 'another-agent' }])('普通任务更新不能写入无改动验收回执 %j', async coding_no_change_verification => {
+    const pool = { query: vi.fn() };
+    const response = createResponse();
+    await captureHandler(pool)({
+      params: { id: 'task-1' }, body: { result: { coding_no_change_verification } }, headers: {},
+    }, response);
+    expect(response.statusCode).toBe(409);
+    expect(response.body.code).toBe('CODING_NO_CHANGE_EVIDENCE_RESERVED');
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
   it('拒绝通过通用任务字段写入独立验收执行失败回执', async () => {
     const pool = { query: vi.fn() };
     const response = createResponse();

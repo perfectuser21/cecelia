@@ -74,7 +74,22 @@ const confirmed = `history.settled
   AND candidate->'branch'=launch->'branch' AND ${merged}`;
 
 const projectProof = `${projectCandidateSql} AND ${projectIdleSql}`;
-export const projectExitSql = `${projectProof} AND (history.versions IS NULL OR (${confirmed}))`;
+const projectFailedWithoutCandidate = `tasks.status='blocked'
+  AND to_jsonb(tasks)->>'blocked_reason'='managed_coding_worker_exited'
+  AND candidate IS NULL AND to_jsonb(tasks)->>'pr_url' IS NULL
+  AND tasks.result#>>'{coding_pathway_selection,actor}'=tasks.claimed_by
+  AND r.status='failed' AND r.error_message='managed_coding_worker_exited'
+  AND r.ended_at BETWEEN r.started_at AND statement_timestamp()
+  AND r.result->'exit_code'=receipt->'exit_code'
+  AND receipt @> '{"schema_version":"fleet-coding-inspect/v1","status":"exited","retry_safe":false}'
+  AND receipt->>'observed_at' ~ ${observedAt}
+  AND (receipt->'signal'='null'::jsonb OR receipt->>'signal' ~ '^SIG[A-Z0-9]{1,12}$')
+  AND EXISTS (SELECT FROM task_events e WHERE e.task_id=tasks.id
+    AND e.event_type='managed_coding_exit_reconciled' AND e.payload=receipt)
+  AND (history.versions IS NULL OR history.settled) AND ${projectIdleSql}`;
+export const projectExitSql = `((tasks.status='in_progress' AND r.status='running' AND r.ended_at IS NULL
+  AND ${projectProof} AND (history.versions IS NULL OR (${confirmed})))
+  OR (${projectFailedWithoutCandidate}))`;
 export const poolHistorySql = `(history.versions IS NULL OR (${confirmed} AND ${projectProof}))`;
 
 export function noRuntimeWriter(before, after, id, run, versions) {

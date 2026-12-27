@@ -1,3 +1,4 @@
+import { consumeNoChangeGrant } from './no-change-review.js';
 import { releasedClaimEpoch } from './blocked-merge-authority.js';
 /**
  * task-terminal.js — 任务终态写入的唯一收口（链 bf5088a3 第 2 棒，决策 105a5868 / ec7bf540）。
@@ -270,7 +271,22 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
     if (durablePostMerge && (!merge || opts.mergeResult?.[TOONFLOW_POST_MERGE_RELAY]?.state !== 'pending')) {
       throw Error('toonflow_post_merge_relay_required');
     }
-    where.push(merge
+    if (opts.noChangeGrant !== undefined) {
+      if (status !== 'completed' || merge || !opts.mergeResult?.coding_no_change_verification) throw Error('no_change_authority_invalid');
+      const proof = consumeNoChangeGrant(taskId, opts.noChangeGrant);
+      where.push(`status='blocked' AND blocked_reason='managed_coding_worker_exited'
+        AND claimed_by=$${push(proof.claimer)} AND claimed_at=$${push(proof.epoch)}::timestamptz
+        AND payload->>'current_run_id'=$${push(proof.runId)} AND pr_url IS NULL
+        AND result->'ship_candidate' IS NULL AND result->'coding_no_change_verification' IS NULL
+        AND EXISTS (SELECT 1 FROM tasks authority WHERE authority.id=$${push(proof.authorityId)}
+          AND authority.status='in_progress' AND authority.claimed_by=$${push(proof.authorityActor)}
+          AND authority.claimed_at=$${push(proof.authorityEpoch)}::timestamptz
+          AND ((SELECT count(*) FROM task_leases lease WHERE lease.task_id=authority.id)=0 OR
+            ((SELECT count(*) FROM task_leases lease WHERE lease.task_id=authority.id)=1 AND EXISTS
+              (SELECT 1 FROM task_leases lease WHERE lease.task_id=authority.id AND lease.source='claim'
+                AND lease.claimer=authority.claimed_by AND lease.claimed_at=authority.claimed_at
+                AND lease.released_at IS NULL AND lease.lease_until>clock_timestamp()))))`);
+    } else where.push(merge
       ? codingPathwayTerminalGateSql(currentStatus, `$${push(merge.prUrl)}`, `$${push(merge.headSha)}`, { durablePostMerge, terminal, releasedEpoch })
       : codingPathwayTerminalGateSql(currentStatus));
   }

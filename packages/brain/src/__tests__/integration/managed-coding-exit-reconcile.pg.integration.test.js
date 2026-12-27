@@ -1,3 +1,4 @@
+import { managedExitNewCases } from '../helpers/managed-exit-new-cases.js';
 import { managedDeliveryCases } from '../helpers/managed-delivery-cases.js';
 import { createHmac, randomUUID } from 'node:crypto';
 import pg from 'pg';
@@ -25,10 +26,12 @@ beforeAll(async () => {
   await admin.query(`CREATE SCHEMA "${schema}"`);
   pool = new pg.Pool({ ...config, options: `-c search_path=${schema}` });
   await pool.query(`CREATE TABLE tasks(id uuid PRIMARY KEY,task_type text,status text,executor_kind text,claimed_by text,
-    claimed_at timestamptz,completed_at timestamptz,updated_at timestamptz,error_message text,payload jsonb,result jsonb);
+    claimed_at timestamptz,completed_at timestamptz,updated_at timestamptz,error_message text,
+    blocked_reason text,blocked_at timestamptz,blocked_until timestamptz,blocked_detail jsonb,payload jsonb,result jsonb);
     CREATE TABLE task_runs(id uuid DEFAULT gen_random_uuid(),task_id uuid,run_id text UNIQUE,status text,
       started_at timestamptz DEFAULT NOW(),ended_at timestamptz,updated_at timestamptz,error_message text,result jsonb,context jsonb);
-    CREATE TABLE task_events(task_id uuid,event_type text,payload jsonb,created_at timestamptz DEFAULT NOW())`);
+    CREATE TABLE task_events(id uuid DEFAULT gen_random_uuid(),task_id uuid,event_type text,payload jsonb,created_at timestamptz DEFAULT NOW());
+    CREATE TABLE device_locks(locked_by text,device_name text)`);
   await pool.query(`ALTER TABLE tasks ADD COLUMN pr_url text, ADD COLUMN pr_status text, ADD COLUMN pr_merged_at timestamptz,
     ADD COLUMN project_id uuid, ADD COLUMN description text, ADD COLUMN review_status text, ADD COLUMN reviewed_by text`);
   await pool.query(`CREATE TABLE callback_queue(task_id uuid,processed_at timestamptz);
@@ -118,7 +121,9 @@ it('跨仓五个占位中四个确认退出，只保留在途占位和全部交�
   await reap(pool);
   expect(await slots()).toEqual([{ id: active }]);
   expect(await countManagedCodingInProgress()).toBe(occupied - 4);
-  expect(await tasks()).toEqual(before);
+  const after = await tasks();
+  expect(after.find(t => t.id === ids[3])).toMatchObject({ status: 'blocked', error_message: 'managed_coding_worker_exited' });
+  expect(after.filter(t => t.id !== ids[3])).toEqual(before.filter(t => t.id !== ids[3]));
   const { rows } = await pool.query('SELECT task_id,status,ended_at,result FROM task_runs WHERE task_id=ANY($1)', [ids]);
   for (const [index, id] of ids.entries()) {
     const run = rows.find(row => row.task_id === id);
@@ -455,3 +460,5 @@ it.each(['阶段验收未完成', '缺少独立复验'])('旧候选%s时不预�
 });
 
 managedDeliveryCases(() => pool, legacyDelivery);
+
+managedExitNewCases({ database: () => pool, identity, launch });
