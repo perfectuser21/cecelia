@@ -13,7 +13,7 @@ if (!match || !/^[a-f0-9]{40}$/.test(base) || !/^[a-f0-9]{40}$/.test(head)
 try {
   const { f1DomainByName, f1WriteSetContains } = await import(pathToFileURL(process.env.F1_SCOPE_RULES_PATH).href);
   const scope = f1DomainByName(match[1]);
-  const diff = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', `${base}...${head}`],
+  const diff = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', base, head],
     { encoding:'utf8', maxBuffer:10 * 1024 * 1024 });
   const paths = diff.split('\0').filter(Boolean);
   if (!scope || !f1WriteSetContains(scope, paths)) throw Error('scope_violation');

@@ -22,13 +22,14 @@ test('必需检查按真实 Git 差异拒绝越域新增及重命名', t => {
   const base = commit();
   writeFileSync(join(repo,allowed),'after');
   const allowedHead = commit(base);
-  const run = (branch, head) => spawnSync(process.execPath,[guard],{cwd:repo,encoding:'utf8',env:{...env,
-    F1_SCOPE_BRANCH:branch,F1_SCOPE_BASE:base,F1_SCOPE_HEAD:head,F1_SCOPE_RULES_PATH:rules}});
+  const run = (branch, head, currentBase = base) => spawnSync(process.execPath,[guard],{cwd:repo,encoding:'utf8',env:{...env,
+    F1_SCOPE_BRANCH:branch,F1_SCOPE_BASE:currentBase,F1_SCOPE_HEAD:head,F1_SCOPE_RULES_PATH:rules}});
   const branch = 'cp-f1scope-v1-ci_tests-0123456789abcdef';
   assert.equal(run(branch,allowedHead).status,0);
   writeFileSync(join(repo,outside),'outside');
   const outsideHead = commit(base);
   assert.equal(run(branch,outsideHead).status,1);
+  assert.equal(run(branch,allowedHead,outsideHead).status,1);
   git('reset','--hard',base);
   writeFileSync(join(repo,'scripts/dev/worktree/new.sh'),'new');
   const newHead = commit(base);
@@ -69,11 +70,17 @@ test('必需工作流从基线读取规则，候选篡改守卫不能放行越�
   writeFileSync(join(repo,guardPath),'process.exit(0);');
   writeFileSync(join(repo,outside),'outside');
   const bad = commit(base);
+  git('update-ref','refs/heads/main',base);
+  git('update-ref','refs/heads/cp-test',good);
+  git('update-ref','refs/heads/bad',bad);
+  const checkout = join(runner,'checkout');
+  execFileSync('git',['clone','--depth=1','--branch','cp-test',`file://${repo}`,checkout],{env,stdio:'ignore'});
   const yaml = createRequire(import.meta.url)('js-yaml');
   const workflow = yaml.load(readFileSync(resolve('.github/workflows/ci.yml'),'utf8'));
+  assert.equal(workflow.jobs['ci-passed'].steps[0].with['fetch-depth'], 1);
   const step = workflow.jobs['ci-passed'].steps.find(item => item.name === 'Validate Director frozen write scope');
   assert.ok(step && step.if === "github.event_name == 'pull_request'");
-  const run = head => spawnSync('bash',['-e','-c',step.run],{cwd:repo,encoding:'utf8',env:{...env,
+  const run = head => spawnSync('bash',['-e','-c',step.run],{cwd:checkout,encoding:'utf8',env:{...env,
     F1_SCOPE_BRANCH:'cp-f1scope-v1-ci_tests-0123456789abcdef',F1_SCOPE_BASE:base,F1_SCOPE_HEAD:head,RUNNER_TEMP:runner}});
   assert.equal(run(good).status,0);
   assert.equal(run(bad).status,1);

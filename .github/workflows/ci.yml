@@ -336,7 +336,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -349,6 +349,8 @@ jobs:
           F1_SCOPE_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           case "$F1_SCOPE_BRANCH" in cp-f1scope-*) ;; *) exit 0 ;; esac
+          [[ "$F1_SCOPE_BASE" =~ ^[a-f0-9]{40}$ && "$F1_SCOPE_HEAD" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          git fetch --no-tags --depth=1 origin "$F1_SCOPE_BASE" "$F1_SCOPE_HEAD"
           git show "$F1_SCOPE_BASE:packages/brain/src/workflow-foundation/director-f1-domains.js" > "$RUNNER_TEMP/director-f1-domains.mjs"
           git show "$F1_SCOPE_BASE:scripts/ci/check-director-f1-scope.mjs" > "$RUNNER_TEMP/check-director-f1-scope.mjs"
           F1_SCOPE_RULES_PATH="$RUNNER_TEMP/director-f1-domains.mjs" node "$RUNNER_TEMP/check-director-f1-scope.mjs"
