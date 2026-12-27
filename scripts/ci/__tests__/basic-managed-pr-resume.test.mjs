@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -59,8 +60,15 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
     if (native.marker) writeFileSync(join(root, '.dev-mode.' + branch), native.marker);
     if (native.existingLock) writeFileSync(join(root, '.dev-lock.' + branch), native.existingLock);
   }
+  const skillLock = JSON.stringify({repository:'cursor/plugins',revision:pstackRevision});
+  const skillHashes = Object.fromEntries(Object.entries({'.claude/skills/dev/SKILL.md':'fixture', '.claude/skills/dev/pstack.lock.json':skillLock})
+    .map(([path, content]) => [path, createHash('sha256').update(content).digest('hex')]));
+  const state = JSON.stringify({revision:(native?.release ?? lock).revision, files:skillHashes});
+  const catalogue = join(release,'.skills-source','distribution','catalog.json');
+  mkdirSync(dirname(catalogue), {recursive:true});
+  writeFileSync(catalogue, JSON.stringify({profiles:{cecelia:{files:Object.entries(skillHashes).map(([path,sha256]) => ({path,sha256,mode:'100644'}))}}}));
   writeFileSync(join(scripts, 'ensure-skills-source.sh'),
-    `mkdir -p "$1/.claude/skills/dev"; printf fixture > "$1/.claude/skills/dev/SKILL.md"; printf '%s' '${JSON.stringify({repository:'cursor/plugins',revision:pstackRevision})}' > "$1/.claude/skills/dev/pstack.lock.json"\n`);
+    `mkdir -p "$1/.claude/skills/dev"; printf fixture > "$1/.claude/skills/dev/SKILL.md"; printf '%s' '${skillLock}' > "$1/.claude/skills/dev/pstack.lock.json"; printf '%s' '${state}' > "$1/.skills-source-state.json"\n`);
   const managedArgs = join(root, 'managed.json');
   writeFileSync(managedArgs, JSON.stringify(['-c', 'default_permissions="commander_activity"', '-c',
     `permissions={"commander_activity"={"extends"=":workspace","filesystem"={${JSON.stringify(root)}="write",${JSON.stringify(worktreeBase)}="write"},"network"={"enabled"=true}}}`]));
@@ -92,7 +100,7 @@ console.log(process.env.GITHUB_PR);
 `, { mode: 0o700 });
   const admin = join(common, 'worktrees/repository');
   mkdirSync(admin, {recursive:true});
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *pstack-source*|*.pstack-home*) exec /usr/bin/git "$@";; *'rev-parse --absolute-git-dir'*) printf '%s\\n' '${admin}';; *'rev-parse --git-common-dir'*) printf '%s\\n' '${common}';; *) ${native ? 'exec /usr/bin/git "$@"' : "printf '%s\\n' 'https://github.com/perfectuser21/cecelia.git'"};; esac\n`, { mode: 0o700 });
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *'.skills-source'*'distribution/catalog.json'*) cat '${catalogue}';; *pstack-source*|*.pstack-home*) exec /usr/bin/git "$@";; *'rev-parse --absolute-git-dir'*) printf '%s\\n' '${admin}';; *'rev-parse --git-common-dir'*) printf '%s\\n' '${common}';; *) ${native ? 'exec /usr/bin/git "$@"' : "printf '%s\\n' 'https://github.com/perfectuser21/cecelia.git'"};; esac\n`, { mode: 0o700 });
   writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
 
   let reads = 0, lastTask;
@@ -195,6 +203,7 @@ test('新进程恢复已有候选时第一轮直奔原 PR 的 CI 修复', async 
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.github.length > 0);
   assertNativeDelivery(result.prompts[0]);
+  assert.match(result.prompts[0], /\.managed-skills\/\.claude\/skills\/dev\/SKILL\.md/);
 
   assert.match(result.prompts[0], new RegExp(head));
   assert.ok(result.prompts[0].includes(url));

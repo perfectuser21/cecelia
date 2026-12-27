@@ -93,7 +93,17 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
       }
       git(upstream,['add','.']); git(upstream,['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','pstack fixture']);
       const revision = git(upstream,['rev-parse','HEAD']);
-      files['scripts/ensure-skills-source.sh'] += `printf '%s' '${JSON.stringify({repository:'cursor/plugins',revision})}' > "$1/.claude/skills/dev/pstack.lock.json"\n`;
+      const pstackLock = JSON.stringify({repository:'cursor/plugins',revision});
+      files['scripts/ensure-skills-source.sh'] += `printf '%s' '${pstackLock}' > "$1/.claude/skills/dev/pstack.lock.json"\n`;
+      const payloads = {'.claude/skills/dev/SKILL.md':'固定开发方法\n', '.claude/skills/dev/pstack.lock.json':pstackLock};
+      git(skills,['init','-q','-b','main']); mkdirSync(join(skills,'distribution'));
+      const entries = Object.entries(payloads).map(([path, content]) => ({path,sha256:sum(content),mode:'100644'}));
+      writeFileSync(join(skills,'distribution/catalog.json'),JSON.stringify({profiles:{cecelia:{files:entries}}}));
+      git(skills,['add','.']); git(skills,['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','skills fixture']);
+      const skillsRevision = git(skills,['rev-parse','HEAD']);
+      files['.skills-source.json'] = JSON.stringify({revision:skillsRevision,profile:'cecelia'});
+      const state = JSON.stringify({revision:skillsRevision,files:Object.fromEntries(entries.map(({path,sha256}) => [path,sha256]))});
+      files['scripts/ensure-skills-source.sh'] += `printf '%s' '${state}' > "$1/.skills-source-state.json"\n`;
     }
     if (scoped) {
       task = {...task,area_id:'bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358',project_id:'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1'};

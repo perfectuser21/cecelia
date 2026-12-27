@@ -65,6 +65,55 @@ prepare_coding_skill() (
     } 200>"$source_root/.runner-install.lock"
 )
 
+prepare_managed_skill_mirror() {
+    python3 - "$REPO_ROOT" "$WORKTREE_BASE" <<'PY'
+import hashlib, json, os, pathlib, re, subprocess, sys
+source, root = map(pathlib.Path, sys.argv[1:])
+lock = json.loads((source / '.skills-source.json').read_bytes())
+state = json.loads((source / '.skills-source-state.json').read_bytes())
+revision = lock.get('revision', '')
+if not re.fullmatch(r'[0-9a-f]{40}', revision) or state.get('revision') != revision:
+    raise ValueError('skill revision mismatch')
+checkout = os.environ.get('SKILLS_SOURCE_DIR') or str(source / '.skills-source')
+catalog = json.loads(subprocess.check_output(['git', '-C', checkout, 'show', revision + ':distribution/catalog.json']))
+entries = catalog['profiles'][lock['profile']]['files']
+expected = {entry['path']: entry['sha256'] for entry in entries}
+if len(expected) != len(entries) or expected != state.get('files'):
+    raise ValueError('skill manifest mismatch')
+files = {entry['path']: entry for entry in entries if entry['path'].startswith('.claude/skills/')}
+if not files or '.claude/skills/dev/SKILL.md' not in files:
+    raise ValueError('skill manifest incomplete')
+destination = root / '.managed-skills'
+if destination.is_symlink():
+    raise ValueError('skill mirror is a symlink')
+destination.mkdir(mode=0o700, exist_ok=True)
+for name, entry in files.items():
+    digest, mode = entry['sha256'], entry['mode']
+    parts = pathlib.PurePosixPath(name).parts
+    if '..' in parts or mode not in ('100644', '100755') or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ValueError('invalid skill manifest')
+    origin, target = source / name, destination / name
+    for parent in (origin, *origin.parents):
+        if parent == source: break
+        if parent.is_symlink(): raise ValueError('source symlink')
+    data = origin.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError('skill source digest mismatch')
+    parent = destination
+    for part in parts[:-1]:
+        parent = parent / part
+        if parent.is_symlink(): raise ValueError('mirror symlink')
+        parent.mkdir(exist_ok=True)
+    if target.is_symlink(): raise ValueError('mirror symlink')
+    if target.exists():
+        if target.read_bytes() != data or target.stat().st_mode & 0o777 != int(mode, 8) & 0o777:
+            raise ValueError('skill mirror digest or mode mismatch')
+    else:
+        with target.open('xb') as out: out.write(data)
+        target.chmod(int(mode, 8) & 0o777)
+PY
+}
+
 require_runner_binding() {
     BOUND_CLAIM=$(node -e '
         const [id, branch, run, owner, previous] = process.argv.slice(1);
@@ -363,6 +412,11 @@ prepare_f1_scope_policy() {
                 echo "coding_pstack_source_unavailable" >&2
                 return 1
             fi
+            if ! prepare_managed_skill_mirror; then
+                echo "coding_skill_mirror_unavailable" >&2
+                return 1
+            fi
+            DEV_SKILL_PATH="${WORKTREE_BASE%/}/.managed-skills/.claude/skills/dev/SKILL.md"
             shell_path=''
             for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash /usr/bin/bash /bin/bash; do
                 if [[ -x "$candidate" ]] && "$candidate" -c '(( BASH_VERSINFO[0] >= 4 ))'; then shell_path="$candidate"; break; fi

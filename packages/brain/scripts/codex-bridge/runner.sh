@@ -381,6 +381,11 @@ while true; do
         echo 'coding_pr_resume_unconfirmed: 原任务候选与 GitHub PR 身份无法确认' >&2
         exit 1
     fi
+    CODEX_TURN_ARGS=("${CODEX_PERMISSION_ARGS[@]}")
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+        CODEX_TURN_ARGS+=(-c "model_reasoning_effort=\"${CODEX_REASONING_EFFORT}\"")
+    fi
+    [[ "$DRY_RUN" == true || "$SKILL" != dev || -z "$TASK_ID" ]] || prepare_f1_scope_policy || exit 1
     if [[ -n "$PR_CONTEXT" ]]; then
         KNOWN_PR=true
         CODEX_PROMPT="$(build_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
@@ -403,11 +408,6 @@ while true; do
     echo "  执行 Codex（模型: ${CODEX_MODEL}，推理强度: ${CODEX_REASONING_EFFORT}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
     CODEX_EXIT_CODE=0
     SHIPPING_TURN=""
-    CODEX_TURN_ARGS=("${CODEX_PERMISSION_ARGS[@]}")
-    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
-        CODEX_TURN_ARGS+=(-c "model_reasoning_effort=\"${CODEX_REASONING_EFFORT}\"")
-    fi
-    [[ "$SKILL" != dev || -z "$TASK_ID" ]] || prepare_f1_scope_policy || exit 1
     if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
         SHIPPING_TURN=$(mktemp -d "$SHIPPING_RUN_ROOT/.shipping-turn.XXXXXXXX")
         CODEX_TURN_ARGS+=(--output-last-message "$SHIPPING_TURN/final.json")
