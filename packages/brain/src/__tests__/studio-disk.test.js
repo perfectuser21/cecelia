@@ -64,7 +64,7 @@ it('Worker 首次健康响应不等扫描，后台实测磁盘后由 Brain 周�
   const task_id = randomUUID();
   const run_id = randomUUID();
   const repo = 'perfectuser21/cecelia';
-  const brain = express().use(express.json()).post('/api/brain/infra-status/studio-owners', studioOwners({
+  const brain = express().use(express.json()).use('/api/brain/infra-status/studio-owners', studioOwners({
     query: async (_sql,[ids]) => ({rows:ids.includes(task_id) ? [{id:task_id, owner_role:'cto', repo}] : []}),
   })).listen(0,'127.0.0.1');
   await once(brain, 'listening');
@@ -131,4 +131,13 @@ it('根目录恢复后同日可重新完成扫描，不重发增长告警', asyn
   await studio.collect({roots,now:now+3600000}, publish, disk);
   expect(reports.at(-1)).toMatchObject({alert:true,partial:false});
   expect(alerts).toHaveLength(1);
+});
+
+it('批量归属请求超过每分钟上限时不会再次访问数据库', async () => {
+  const query = vi.fn(async () => ({rows:[]}));
+  const app = express().use(express.json()).use('/studio-owners', studioOwners({query}));
+  const jobs = [{id:randomUUID(),repo:'perfectuser21/cecelia'}];
+  for (let n=0;n<30;n++) await request(app).post('/studio-owners').send(jobs).expect(200, [null]);
+  await request(app).post('/studio-owners').send(jobs).expect(429);
+  expect(query).toHaveBeenCalledTimes(30);
 });

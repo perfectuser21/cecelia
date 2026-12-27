@@ -1,10 +1,14 @@
+import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { ROLES } from '../role-registry.js';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const repository = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;
 
 export function studioOwners(pool) {
-  return async (req, res) => {
+  const router = Router();
+  const limit = rateLimit({windowMs: 60_000, limit: 30, standardHeaders:'draft-7', legacyHeaders:false});
+  router.post('/', limit, async (req, res) => {
     const jobs = req.body;
     if (!Array.isArray(jobs) || !jobs.length || jobs.length > 100 ||
         jobs.some(job => typeof job?.id !== 'string' || !uuid.test(job.id) ||
@@ -28,5 +32,6 @@ export function studioOwners(pool) {
     } catch {
       res.sendStatus(503);
     }
-  };
+  });
+  return router;
 }

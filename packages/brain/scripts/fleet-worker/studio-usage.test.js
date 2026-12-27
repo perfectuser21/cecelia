@@ -30,7 +30,7 @@ async function fixture(t) {
     if (db.offline) throw Error('offline');
     return {rows:ids.map(id => tasks.get(id)).filter(Boolean)};
   }};
-  const server = express().use(express.json()).post('/api/brain/infra-status/studio-owners',
+  const server = express().use(express.json()).use('/api/brain/infra-status/studio-owners',
     studioOwners(db)).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.onTestFinished(async () => {

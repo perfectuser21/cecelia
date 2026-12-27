@@ -254,7 +254,7 @@ async function collectRemoteWindowsStats(server) {
   }
 }
 
-router.post('/studio-owners', studioOwners(pool));
+router.use('/studio-owners', studioOwners(pool));
 
 // GET /servers
 router.get('/servers', async (_req, res) => {
