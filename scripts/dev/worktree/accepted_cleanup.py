@@ -224,6 +224,14 @@ def stamp(directory):
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
 
 
+def missing(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def destinations(link):
     target = link.resolve()
     for parent in (target, *target.parents):
@@ -265,12 +273,24 @@ class ReferenceIndex:
 
     def build(self):
         self.scans += 1
-        self.scan(self.root)
+        projects = Path.home() / "perfect21"
+        roots = [self.root.parent]
+        if missing(projects):
+            self.missing.add(projects)
+        else:
+            roots.append(projects)
+        if "CECELIA_REFERENCE_ROOTS" in ENV:
+            roots.extend(map(Path, ENV["CECELIA_REFERENCE_ROOTS"].split(os.pathsep)))
+        for directory in roots:
+            require(directory.is_absolute() and directory.resolve(strict=True) == directory,
+                    "工作区引用目录异常")
+            self.scan(directory)
+            self.nested.update(destinations(directory))
         for other in self.trees:
             try:
                 resolved = other.resolve(strict=True)
             except FileNotFoundError:
-                require(not os.path.lexists(other), "工作树登记路径失效")
+                require(missing(other), "工作树登记路径失效")
                 self.missing.add(other)
                 continue
             require(resolved == other, "工作树登记路径含别名")
@@ -288,7 +308,7 @@ class ReferenceIndex:
                 "存在其他工作区引用")
         require(target not in self.nested and self.registered_ids.isdisjoint(tuple(destinations(path))[1:]),
                 "工作树登记重叠")
-        require(all(not os.path.lexists(other) for other in self.missing), "失效工作树已恢复")
+        require(all(missing(other) for other in self.missing), "缺失的工作区已出现")
         require(all(tuple(destinations(link)) == ids for link, ids in self.links.items()),
                 "符号链接指向已变化")
         require(all(stamp(name) == state for name, state in self.directories.items()),

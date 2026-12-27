@@ -238,6 +238,35 @@ cat "$TMPDIR/${command}-\${arg##*/}"
 
 const apply = {CECELIA_WORKTREE_APPLY: '1'};
 
+test('每日入口保留跨仓、其他项目工作树和独立开发目录的引用', t => {
+  const f = dailyFixture(t);
+  const roots = [join(f.home, 'perfect21'), join(f.home, 'worktrees'), f.worktrees];
+  const links = roots.map((root, i) => {
+    const {path} = f.add(819 + i);
+    const project = join(root, 'zenithjoy');
+    mkdirSync(project, {recursive: true});
+    const link = join(project, 'consumer');
+    symlinkSync(path, link);
+    return link;
+  });
+  const extra = {CECELIA_REFERENCE_ROOTS: f.worktrees + ':' + f.repo};
+  assert.doesNotMatch(f.daily(extra, '--dry-run'), /would-remove/);
+  const output = f.daily({...apply, ...extra});
+  assert.equal(output.match(/存在其他工作区引用/g)?.length, links.length, output);
+  for (const link of links) assert.ok(existsSync(link), output);
+});
+
+test('每日入口无法扫描独立工作区时整批保留', t => {
+  const f = dailyFixture(t);
+  const candidates = [f.add(819), f.add(820)];
+  const invalid = join(f.base, 'not-a-directory');
+  writeFileSync(invalid, '未知');
+  for (const root of [invalid, join(f.base, 'missing'), 'relative']) {
+    const output = f.daily({...apply, CECELIA_REFERENCE_ROOTS: root});
+    for (const {path} of candidates) assert.ok(existsSync(path), output);
+  }
+});
+
 test('每日入口从 init-or-check 读取不同原单，单次扫描，显式回收后重跑安全', t => {
   const f = dailyFixture(t);
   const candidates = [f.add(41), f.add(42)];
