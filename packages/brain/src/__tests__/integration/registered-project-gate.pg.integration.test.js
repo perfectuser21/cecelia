@@ -1,3 +1,4 @@
+import { managedExitProjectCases } from '../helpers/managed-exit-project-cases.js';
 import { settledRunCases } from '../fixtures/settled-runs.js';
 import { recordExit, interleaveWrite, exitFixtureSql } from '../fixtures/project-exit.js';
 import { randomUUID } from 'node:crypto';
@@ -10,13 +11,11 @@ import { dispatchOwnerFixtureSql, privateFixtureDatabase } from '../fixtures/pri
 import { directory } from '../../execution-directory/directory.js';
 import { assertRegisteredCodingRoute } from '../../execution-directory/registered-coding-repository.js';
 import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
-
 const pool = vi.hoisted(() => ({query:vi.fn()}));
 vi.mock('../../db.js', () => ({ default:pool }));
 vi.mock('../../actions.js', () => ({ updateTask:vi.fn(), createTask:vi.fn() }));
 vi.mock('../../quarantine.js', () => ({ handleTaskFailure:vi.fn() }));
 vi.mock('../../slot-allocator.js', () => ({ shouldBypassBackpressure:() => false }));
-
 const aggregate = 'ce131cc2-1a0a-47e3-b6b8-08ad9ec4199f';
 const repo = 'perfectuser21/zenithjoy-skills';
 const otherRepo = 'perfectuser21/other-product';
@@ -31,8 +30,10 @@ beforeEach(async () => {
       id uuid PRIMARY KEY, title text, description text, prd_content text, status text, priority text DEFAULT 'P1',
       started_at timestamptz, updated_at timestamptz DEFAULT now(), queued_at timestamptz DEFAULT now(),
       created_at timestamptz DEFAULT now(), payload jsonb, task_type text, metadata jsonb DEFAULT '{}',
-      project_id uuid, goal_id uuid, claimed_by text, claimed_at timestamptz, executor_kind text, result jsonb);
+      project_id uuid, goal_id uuid, claimed_by text, claimed_at timestamptz, executor_kind text, result jsonb,
+      pr_url text, error_message text, blocked_reason text, blocked_at timestamptz, blocked_until timestamptz);
       ${exitFixtureSql}
+      CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);
       CREATE TABLE work_routing_receipts (id uuid PRIMARY KEY, task_id uuid, anchor_generation integer DEFAULT 1,
         created_at timestamptz DEFAULT now(), repo text, pipeline text DEFAULT 'agent_development', map_scope jsonb,
         router_version text DEFAULT 'work-router-v1', work_kind text DEFAULT 'coding_mutation',
@@ -75,7 +76,6 @@ afterEach(async () => {
   pool.query.mockReset();
   await fixture?.close();
 });
-
 async function select(permissions=grants, revokeProfile=null) {
   for (const grant of permissions) {
     await fixture.client.query(`INSERT INTO execution_grants(id,node_version_id,surface,provider,account_id,
@@ -91,14 +91,12 @@ async function select(permissions=grants, revokeProfile=null) {
     return selectNextDispatchableTask(null);
   });
 }
-
 async function task({project=aggregate,status='queued',type='codex_dev',payload={}}={}) {
   const id=randomUUID();
   await fixture.client.query('INSERT INTO tasks(id,title,project_id,status,task_type,payload) VALUES($1,$2,$3,$4,$5,$6)',
     [id,'fixture',project,status,type,payload]);
   return id;
 }
-
 async function registered({project=aggregate,status='queued',receipt='current',physical=repo,headed=false,
   branch='cp-product',mapScope=['skill_distribution']}={}) {
   const receiptId=randomUUID();
@@ -123,7 +121,6 @@ async function registered({project=aggregate,status='queued',receipt='current',p
   }
   return id;
 }
-
 async function otherProjectWork(project=aggregate) {
   return registered({project,status:'in_progress',physical:otherRepo});
 }
@@ -498,3 +495,5 @@ it.each([
     .toEqual([{status:'queued',claimed_by:null,claimed_at:null}]);
 });
 settledRunCases({ pendingExit, task, select, pool });
+
+managedExitProjectCases({ fixture: () => fixture, task, select, pendingExit });

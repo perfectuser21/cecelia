@@ -5,29 +5,24 @@ import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
-import { QA_STAGE_SEAL, readIndependentE2E } from './poteto-independent-e2e.js';
+import { QA_STAGE_SEAL, readIndependentE2E, validNoChangeReadback } from './poteto-independent-e2e.js';
 import { investigationRevision } from './coding-investigation-contract.js';
 import { isPotetoPlaybook } from './poteto-playbooks.js';
-
 const revision = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
 const play = /^[a-z][a-z0-9-]{0,63}$/;
 const hasText = value => typeof value === 'string' && Boolean(value.trim());
-
 // Match String.prototype.trim() across PostgreSQL locales.
 const trimWhitespaceSql = String.raw`U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'`;
 const nonblank = value => `jsonb_typeof(${value}) = 'string' AND length(btrim(${value} #>> '{}', ${trimWhitespaceSql})) > 0`;
-
 function arrayElements(column) {
   return `jsonb_array_elements(CASE WHEN jsonb_typeof(${column}) = 'array' THEN ${column} ELSE '[]'::jsonb END)`;
 }
-
 function arrayEvery(column, test) {
   return `CASE WHEN jsonb_typeof(${column}) = 'array' THEN jsonb_array_length(${column}) > 0
     AND NOT EXISTS (SELECT 1 FROM ${arrayElements(column)} AS item(value)
       WHERE (${test}) IS DISTINCT FROM TRUE) ELSE FALSE END`;
 }
-
 const selectionKey = 'coding_pathway_selection';
 const verificationKey = 'coding_pathway_verification';
 const stageKey = 'coding_pathway_stage_verification';
@@ -59,7 +54,6 @@ const historicalOriginalExecutorSql = `${hasModernSql}
   AND jsonb_typeof(selection.code->'playbook_sha256') = 'string'
   AND (selection.code->>'playbook_sha256') ~ '${digest.source}'`;
 const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
-
 const REGISTERED_QA_SEAL = 'registered_coding_qa_verified';
 export const WORKSPACE_POST_MERGE_RECEIPT = 'workspace_post_merge_verification';
 export const WORKSPACE_DELIVERY_RECEIPT = 'workspace_protected_delivery';
@@ -73,6 +67,9 @@ export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
 export function managedCiRecoveryMutationError(result) {
   if (result != null && Object.hasOwn(result, 'verified_merge_reconciliation')) return { code:'VERIFIED_MERGE_RESERVED', error:'仅可由受保护入口复核' };
   if (result != null && Object.hasOwn(result, 'director_delivery')) return { code:'DIRECTOR_DELIVERY_RESERVED', error:'仅可由 Brain 核验交付' };
+  if (result != null && Object.hasOwn(result, 'coding_no_change_verification')) {
+    return { code: 'CODING_NO_CHANGE_EVIDENCE_RESERVED', error: '无改动验收回执仅可由受保护验收入口写入' };
+  }
   if (result != null && Object.hasOwn(result, 'independent_e2e')) {
     return { code: 'CODING_INDEPENDENT_EVIDENCE_RESERVED', error: '独立评审与双版证据仅可由受保护入口写入' };
   }
@@ -336,6 +333,8 @@ export function codingPathwayCompletionError(task, status, { durablePostMerge = 
 export function codingPathwayReadbackTerminalStatus(task, taskId) {
   if (!taskId || task?.id !== taskId) return null;
   const { status } = task;
+  if (status === 'completed' && task.result?.coding_no_change_verification?.schema_version === 'pstack-no-change-verified/v1')
+    return validNoChangeReadback(task, taskId, readCodingSelection(task.result.coding_pathway_selection)) ? status : null;
   if (!RELAY_TERMINAL_STATUSES.includes(status)) return ['blocked', 'cancelled'].includes(status) ? status : null;
   return assessCodingCompletion(task, status, { readback: true })?.code ? null : status;
 }

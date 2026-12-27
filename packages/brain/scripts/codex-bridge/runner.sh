@@ -202,6 +202,7 @@ coding_pathway_context() {
             fi
             jq -r '.payload.director_coding_scope | (.exact_paths[] | "文件: " + .), (.path_prefixes[] | "目录: " + .)' <<< "$TASK_SNAPSHOT"
         fi
+        echo '原请求明确允许无剩余问题时无改动，且调查已有证据时，可向原单 result 写 coding_no_change_proposal：schema_version=pstack-no-change-proposal/v1、task_id=原单 id、run_id=当前运行、actor=原 claimed_by、base_sha=原固定基线、verdict=review_requested、evidence=调查证据摘要。该提议仅交独立验收，不能自行结单；完成提议后正常结束本轮。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。PR 目标为该默认分支。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
         fi
@@ -449,6 +450,20 @@ while true; do
         rmdir "$SHIPPING_TURN"
     fi
     finish_verified_task
+
+    if [[ $CODEX_EXIT_CODE -eq 0 && "$SKILL" == dev && -n "$BOUND_RUN" && -n "$BOUND_OWNER" ]] &&
+        jq -e --arg id "$TASK_ID" --arg run "$BOUND_RUN" --arg actor "$BOUND_OWNER" '
+          . as $task | .result.coding_no_change_proposal as $p |
+          $task.id == $id and $task.status == "in_progress" and $task.claimed_by == $actor
+          and $task.payload.current_run_id == $run and $task.pr_url == null and $task.result.ship_candidate == null
+          and ($task.payload.base_sha | type == "string" and test("^[a-f0-9]{40}$"))
+          and $p.schema_version == "pstack-no-change-proposal/v1" and $p.task_id == $id
+          and $p.run_id == $run and $p.actor == $actor and $p.base_sha == $task.payload.base_sha
+          and $p.verdict == "review_requested" and ($p.evidence | type == "string" and length > 0)
+        ' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
+        echo 'coding_no_change_review_pending: 已记录调查提议，停止重试并等待独立验收' >&2
+        exit 1
+    fi
 
     if [[ $CODEX_EXIT_CODE -eq 0 && "$SKILL" == dev && -n "$TASK_ID" ]]; then
         echo 'coding_delivery_unconfirmed: Codex 已退出，原单尚未确认交付，保留现场' >&2
