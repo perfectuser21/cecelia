@@ -31,13 +31,13 @@ if [ -n "\${FAKE_MERGED_BRANCH:-}" ] && [ "$head" = "$FAKE_MERGED_BRANCH" ]; the
     assert.match(result.stdout, /清理完成：移除 0 个，跳过 2 个/);
     assert.equal(existsSync(a), true); assert.equal(existsSync(b), true);
   });
-  it('仅移除已合并worktree和分支，计数完成后继续保留未合并对象', () => {
+  it('只有同名已合并 PR 时保留两个工作树和分支', () => {
     const merged = add('cp-merged-x'), unmerged = add('cp-unmerged-y');
     const result = fixture.run('bash', [WORKTREE_MANAGE, 'cleanup'], {FAKE_MERGED_BRANCH: 'cp-merged-x'});
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /清理完成：移除 1 个，跳过 1 个/);
-    assert.equal(existsSync(merged), false); assert.equal(existsSync(unmerged), true);
-    assert.equal(fixture.git('branch', '--list', 'cp-merged-x'), '');
+    assert.match(result.stdout, /清理完成：移除 0 个，跳过 2 个/);
+    assert.equal(existsSync(merged), true); assert.equal(existsSync(unmerged), true);
+    assert.ok(fixture.git('branch', '--list', 'cp-merged-x').includes('cp-merged-x'));
     assert.ok(fixture.git('branch', '--list', 'cp-unmerged-y').includes('cp-unmerged-y'));
   });
   for (const state of ['clean', 'dirty']) it(`create达到上限不清理${state}已合并worktree或分支`, () => {
