@@ -24,7 +24,7 @@ export async function readManagedPrUpdateStatus(pool,{taskId,oldHead,actionId}) 
  if(rows.some(row=>row.payload?.task_id!==taskId))fail();
  const ordered=oldHead?orderPrUpdateReservations(rows):rows;
  const actions=[];for(const row of ordered)actions.push({action_id:row.payload.action_id,...await readPrUpdateActionState(pool,row.payload)});
- if(actions.length===1){const {action_id,...rest}=actions[0];return rest.status==='verified'?rest:actions[0];}
+ if(actions.length===1)return actions[0].status==='verified'?{status:'verified',proof:actions[0].proof}:actions[0];
  return {...actions.at(-1),actions};
 }
 export async function updateManagedPrBranch({pool,input},options={}) {
