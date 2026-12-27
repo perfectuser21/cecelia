@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { validateNoChangeInput } from './no-change-review.js';
 import { validatePrWorkspaceReport } from './managed-workspace-pr-evidence.js';
+import { validateEmptyRestoreReport } from './managed-workspace-empty-report.js';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 const fail=()=>{throw Object.assign(Error('MANAGED_PR_UPDATE_UNCONFIRMED'),{code:'MANAGED_PR_UPDATE_UNCONFIRMED'});};
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i, SHA=/^[a-f0-9]{40}$/, HASH=/^[a-f0-9]{64}$/;
@@ -17,12 +18,14 @@ function validateReservation(r) {
   ||createHash('sha256').update(r.request_json).digest('hex')!==r.request_sha256)fail();
  let input,report;try{input=JSON.parse(r.request_json);report=validateNoChangeInput(input);}catch{fail();}
  if(!report||typeof report!=='object'||Array.isArray(report))fail();
- const {expected_main,retry_of_action_id,...prReport}=report;
+ const {expected_main,retry_of_action_id,...rawReport}=report;
+ const syntheticTask={id:r.task_id,payload:{base_repo:r.repo,branch:r.branch,base_sha:rawReport.base_sha,director_coding_scope:rawReport.scope}};
+ let prReport=rawReport;if(Object.hasOwn(rawReport,'restore_failure_evidence')){try{prReport=validateEmptyRestoreReport(input,syntheticTask,rawReport).base;}catch{fail();}}
  if(input.task_id!==r.task_id||input.run_id!==r.old_run_id||input.claimer!==r.claimed_by||input.claim_epoch!==r.claim_epoch
   ||expected_main!==r.observed_main||retry_of_action_id!==r.retry_of_action_id||prReport.pr?.number!==r.pr_number
   ||prReport.pr?.head!==r.old_head||prReport.repo!==r.repo||prReport.branch!==r.branch||!SHA.test(prReport.base_sha??'')
   ||!SHA.test(prReport.release?.commit??'')||![prReport.release?.runner_sha256,prReport.release?.coding_skill_sha256,prReport.release?.managed_usage_sha256].every(x=>HASH.test(x??'')))fail();
- try{validatePrWorkspaceReport(input,{id:r.task_id,payload:{base_repo:r.repo,branch:r.branch,base_sha:prReport.base_sha,director_coding_scope:prReport.scope}},prReport,prReport.release);}catch{fail();}
+ try{validatePrWorkspaceReport(input,syntheticTask,prReport,prReport.release);}catch{fail();}
 }
 export async function readPrUpdateActionState(db,reservation,state={seen:new Set(),bytes:0}) {
  validateReservation(reservation);

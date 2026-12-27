@@ -7,6 +7,8 @@ import { hasWorkspaceResumeAuthority } from './managed-workspace-resume-authorit
 import { validatePrSnapshot, validatePrWorkspaceReport } from './managed-workspace-pr-evidence.js';
 import { readManagedPrResumeGithub } from './managed-pr-resume-github.js';
 import { readPrUpdateProof } from './managed-pr-update-proof.js';
+import { isManagedPrUpdateAncestor } from './managed-pr-update-github.js';
+import { readEmptyWorkspaceSource } from './managed-workspace-empty-source.js';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const HASH = /^[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/;
@@ -23,7 +25,7 @@ export async function readManagedWorkspaceResumeReservation(pool, taskId, runId,
   return readReservation(pool, taskId, runId, options, false);
 }
 
-async function readReservation(pool, taskId, runId, { checkAuthority, readPrRemote = readManagedPrResumeGithub } = {}, verifyRemote) {
+async function readReservation(pool, taskId, runId, { checkAuthority, readPrRemote = readManagedPrResumeGithub, isAncestor = isManagedPrUpdateAncestor } = {}, verifyRemote) {
   if (!UUID.test(taskId ?? '') || !UUID.test(runId ?? '')) fail();
   const events = await pool.query(`SELECT payload FROM task_events WHERE task_id=$1
     AND event_type='managed_workspace_resume_reserved' AND payload#>>'{manifest,new_run_id}'=$2`, [taskId, runId]);
@@ -38,10 +40,10 @@ async function readReservation(pool, taskId, runId, { checkAuthority, readPrRemo
   }
   if (events.rowCount !== 1) fail();
   const event=events.rows[0].payload, m=event?.manifest;
-  const review=m?.review_evidence, prMode=m?.schema_version==='managed-workspace-resume/v2';
-  const allowed=prMode?[...keys,'pr',...(Object.hasOwn(m,'old_checkout_head')?['old_checkout_head']:[]),...(Object.hasOwn(m,'pr_updates')?['pr_updates']:[])]:keys;
+  const review=m?.review_evidence, emptyMode=m?.schema_version==='managed-workspace-resume/v3', prMode=emptyMode||m?.schema_version==='managed-workspace-resume/v2';
+  const allowed=prMode?[...keys,'pr',...(Object.hasOwn(m,'old_checkout_head')?['old_checkout_head']:[]),...(Object.hasOwn(m,'pr_updates')?['pr_updates']:[]),...(emptyMode?['source_run_id','source_machine_id','source_account_id','source_main','restore_failure_evidence']:[])]:keys;
   if (!m || Object.keys(m).sort().join(',') !== [...allowed].sort().join(',')
-    || !['managed-workspace-resume/v1','managed-workspace-resume/v2'].includes(m.schema_version) || m.task_id !== taskId || m.new_run_id !== runId
+    || !['managed-workspace-resume/v1','managed-workspace-resume/v2','managed-workspace-resume/v3'].includes(m.schema_version) || m.task_id !== taskId || m.new_run_id !== runId
     || !UUID.test(m.old_run_id ?? '') || m.old_run_id === runId || !UUID.test(event.route_id ?? '')
     || m.old_machine_id!=='us-mac-m4' || !/^team[1-6]$/.test(m.old_account_id??'')
     || !HASH.test(event.selection_sha256 ?? '') || typeof m.claimed_by !== 'string' || !m.claimed_by.trim()
@@ -101,15 +103,21 @@ async function readReservation(pool, taskId, runId, { checkAuthority, readPrRemo
       ||request.claim_epoch!==m.claim_epoch||request.authority_id!==event.authority_id
       ||request.authority_claimer!==event.authority_actor||request.authority_epoch!==event.authority_epoch
       ||request.report!==event.report)fail();
-    validatePrWorkspaceReport(request,t,report,report.release);
+    let update,source;
+    if(emptyMode){source=await readEmptyWorkspaceSource(pool,t,request,report,report.release);
+      if(source.source_run_id!==m.source_run_id||source.source_machine_id!==m.source_machine_id||source.source_account_id!==m.source_account_id||source.pr.main!==m.source_main
+        ||!isDeepStrictEqual(source.restore_failure_evidence,m.restore_failure_evidence))fail();
+      update=source.pr_updates;
+    }else {validatePrWorkspaceReport(request,t,report,report.release);update=await readPrUpdateProof(pool,request,t,report);}
     validatePrSnapshot(m.pr,t,report.pr);
-    const update=await readPrUpdateProof(pool,request,t,report);
     if((m.old_checkout_head??m.pr.head)!==report.workspace_inspection.head
-      ||(update.length ? (!isDeepStrictEqual(m.pr_updates,update)||update.at(-1).main!==m.pr.main) : (m.pr_updates!==undefined&&!isDeepStrictEqual(m.pr_updates,[])||m.old_checkout_head!==undefined&&m.old_checkout_head!==m.pr.head)))fail();
+      ||(update.length ? (!isDeepStrictEqual(m.pr_updates,update)||(!emptyMode&&update.at(-1).main!==m.pr.main)) : (m.pr_updates!==undefined&&!isDeepStrictEqual(m.pr_updates,[])||m.old_checkout_head!==undefined&&m.old_checkout_head!==m.pr.head)))fail();
     if(verifyRemote) {
       const fresh=await readPrRemote({repo:p.base_repo,branch:p.branch,base:p.base_sha,scope:p.director_coding_scope});
       validatePrSnapshot(fresh,t,{number:m.pr.number,head:m.pr.head});
       if(!isDeepStrictEqual(fresh,m.pr))fail();
+      if(emptyMode)for(const oldMain of new Set([source.pr.main,...(update.length?[update.at(-1).main]:[])]))
+       if(oldMain!==fresh.main&&(!await isAncestor({repo:p.base_repo,ancestor:oldMain,head:fresh.main})||!await isAncestor({repo:p.base_repo,ancestor:oldMain,head:fresh.main})))fail();
     }
   }
   return Object.fromEntries(allowed.map(key=>[key,m[key]]));

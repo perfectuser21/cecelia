@@ -40,7 +40,7 @@ export async function updateManagedPrBranch({pool,input},options={}) {
    const {rows:[r]}=await db.query("SELECT pg_try_advisory_lock(hashtextextended('headed_task_owner:'||$1::text,0)) AS acquired",[id]);
    if(!r?.acquired)fail();held.push(id);
   }
-  const release=await releaseFn({mode:'pr'});
+  const release=await releaseFn({mode:Object.hasOwn(prReport,'restore_failure_evidence')?'pr-empty':'pr'});
   await db.query('BEGIN');const initial=await loadWorkspaceResumeSource(db,sourceInput,release,true);await db.query('COMMIT');
   const task=initial.task,p=task.payload,remoteInput={repo:p.base_repo,branch:p.branch,base:p.base_sha,scope:p.director_coding_scope};
   if(!task.project_id)fail();projectId=task.project_id;
@@ -77,6 +77,9 @@ export async function updateManagedPrBranch({pool,input},options={}) {
    const first=await remote(remoteInput),second=await remote(remoteInput);
    validatePrSnapshot(first,task,prReport.pr);validatePrSnapshot(second,task,prReport.pr);
    if(!isDeepStrictEqual(first,second)||first.main!==expected_main)fail();
+   if(initial.emptySource&&initial.emptySource.pr.main!==first.main
+    &&(!await ancestor({repo:p.base_repo,ancestor:initial.emptySource.pr.main,head:first.main})
+     ||!await ancestor({repo:p.base_repo,ancestor:initial.emptySource.pr.main,head:first.main})))fail();
    if(first.merge_base===first.main){await db.query('COMMIT');return {status:'up_to_date'};}
    reservation={action_id:randomUUID(),request_sha256:requestHash,request_json:JSON.stringify(input),task_id:input.task_id,old_run_id:input.run_id,
     claimed_by:input.claimer,claim_epoch:input.claim_epoch,repo:p.base_repo,branch:p.branch,pr_number:first.number,old_head:first.head,observed_main:expected_main,

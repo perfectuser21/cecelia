@@ -20,6 +20,8 @@ import { validateWorkspaceReport } from './managed-workspace-resume-evidence.js'
 import { validatePrWorkspaceReport, validatePrSnapshot } from './managed-workspace-pr-evidence.js';
 import { readManagedPrResumeGithub } from './managed-pr-resume-github.js';
 import { readPrUpdateProof } from './managed-pr-update-proof.js';
+import { isManagedPrUpdateAncestor } from './managed-pr-update-github.js';
+import { readEmptyWorkspaceSource } from './managed-workspace-empty-source.js';
 import { readPrUpdateActionState,orderPrUpdateReservations } from './managed-pr-update-state.js';
 import { reserveManagedWorkspaceRun, recordManagedWorkspaceLaunch } from './task-run.js';
 
@@ -34,7 +36,8 @@ export async function currentRelease({mode='no-pr'}={}) {
  if(typeof runner!=='string'||typeof skill!=='string'||typeof usage!=='string'
    ||!usage.includes('managed-workspace-resume/v1')||!usage.includes('managed_workspace_resume_unconfirmed')
    ||!runner.includes('coding-skill.sh')||!runner.includes('source "$SCRIPT_DIR/managed-usage.sh" --workspace-restore')
-   ||(mode==='pr'&&!usage.includes('managed-workspace-resume/v2'))) fail();
+   ||(['pr','pr-empty'].includes(mode)&&!usage.includes('managed-workspace-resume/v2'))
+   ||(mode==='pr-empty'&&!usage.includes('managed-workspace-resume/v3'))) fail();
  return {commit,runner_sha256:hash(runner),coding_skill_sha256:hash(skill),managed_usage_sha256:hash(usage)};
 }
 export async function loadWorkspaceResumeSource(db,input,release,prMode) {
@@ -43,9 +46,10 @@ export async function loadWorkspaceResumeSource(db,input,release,prMode) {
  if(!selection||selection.actor!==task.claimed_by||opts==null||!Array.isArray(p.depends_on)||typeof task.description!=='string'
    ||p.director_request!==true||p.director_request_hash!==requestDigest({kind:'coding',area_id:task.area_id,project_id:task.project_id,
      request_id:p.director_request_id,title:task.title,goal:task.description,depends_on:p.depends_on,...opts})) fail();
- let prUpdate=[];
- if(prMode){validatePrWorkspaceReport(input,task,report,release);prUpdate=await readPrUpdateProof(db,input,task,report);}
- else validateWorkspaceReport(input,task,report,release);
+ let prUpdate=[],emptySource=null;const emptyMode=Object.hasOwn(report,'restore_failure_evidence');
+ if(emptyMode&&(!prMode||task.result?.ship_candidate!=null))fail();
+ if(prMode&&!emptyMode){validatePrWorkspaceReport(input,task,report,release);prUpdate=await readPrUpdateProof(db,input,task,report);}
+ else if(!prMode)validateWorkspaceReport(input,task,report,release);
  if(prMode) {
   const url=`https://github.com/${p.base_repo}/pull/${report.pr.number}`, candidate=task.result?.ship_candidate;
   if((task.pr_url!==null&&task.pr_url!==url)||(task.pr_status!==null&&!['open','ci_pending','ci_failed','ci_passed'].includes(task.pr_status))
@@ -67,8 +71,9 @@ export async function loadWorkspaceResumeSource(db,input,release,prMode) {
   if(entry.activation)await verifyResumeActivation(db,task,entry);
   if(entry.workspaceActivation)await verifyWorkspaceResumeActivation(db,task,entry,history[i+1],i+1);
  }
+ if(emptyMode){emptySource=await readEmptyWorkspaceSource(db,task,input,report,release);prUpdate=emptySource.pr_updates;}
  const leases=await db.query('SELECT 1 FROM task_leases WHERE task_id=$1',[task.id]);if(leases.rowCount)fail();
- return {...source,history,prUpdate};
+ return {...source,history,prUpdate,emptySource};
 }
 async function assertNoPendingPrUpdates(db,input) {
  const {rows}=await db.query(`SELECT e.payload,(e.payload->>'claim_epoch')::timestamptz=$2::timestamptz AS same_epoch,
@@ -86,7 +91,7 @@ async function assertNoPendingPrUpdates(db,input) {
  return verified.sort();
 }
 function assertCompletePrUpdates(ids,source) {
- if(!isDeepStrictEqual(ids,source.prUpdate.map(x=>x.action_id).sort()))fail();
+ if(!isDeepStrictEqual(ids,(source.emptySource?source.prUpdate.slice(source.emptySource.anchor_count):source.prUpdate).map(x=>x.action_id).sort()))fail();
 }
 async function reserveSeat(db,limit) {
  const {rows:[row]}=await db.query(`SELECT COUNT(*)::int AS count FROM tasks WHERE (${MANAGED_CODING_LIVE_SQL})
@@ -95,12 +100,13 @@ async function reserveSeat(db,limit) {
 }
 /** A reservation is durable before transport; a lost response never causes another start. */
 export async function activateManagedWorkspaceResume({pool,input},options={}) {
- const requested=validateNoChangeInput(input),prMode=Object.hasOwn(requested,'pr');
+ const requested=validateNoChangeInput(input),prMode=Object.hasOwn(requested,'pr'),emptyMode=Object.hasOwn(requested,'restore_failure_evidence');
  const inspect=options.inspect??inspectManagedCodingRun,remote=options.readRemote??readManagedResumeGithub,
   prRemote=options.readPrRemote??readManagedPrResumeGithub,
   owners=options.readOwners??runtimeOwners,authority=options.checkAuthority,
   budgetFn=options.budget??calculateSlotBudget,project=options.projectGate??workspaceResumeProjectGate,
-  seat=options.reserveSeat??reserveSeat,launch=options.launch??dispatchCodingLaunch,releaseFn=options.readRelease??currentRelease;
+  seat=options.reserveSeat??reserveSeat,launch=options.launch??dispatchCodingLaunch,releaseFn=options.readRelease??currentRelease,
+  ancestor=options.isAncestor??isManagedPrUpdateAncestor;
  const requestHash=hash(JSON.stringify(input)),db=await pool.connect(),held=[];let reserved=false,newRun;
  try {
   for(const id of [input.task_id,input.authority_id].sort()) {
@@ -113,7 +119,7 @@ export async function activateManagedWorkspaceResume({pool,input},options={}) {
    if(prior.rowCount!==1||prior.rows[0].payload.request_sha256!==requestHash)fail();
    await db.query('COMMIT');return {status:'reserved',replay:true,run_id:prior.rows[0].payload.manifest.new_run_id};
   }
-  const release=await releaseFn({mode:prMode?'pr':'no-pr'});
+  const release=await releaseFn({mode:emptyMode?'pr-empty':prMode?'pr':'no-pr'});
   if(!/^[a-f0-9]{40}$/.test(release?.commit??'')||!hex(release.runner_sha256)||!hex(release.coding_skill_sha256)||!hex(release.managed_usage_sha256))fail();
   const updateIds=await assertNoPendingPrUpdates(db,input);
   const initial=await loadWorkspaceResumeSource(db,input,release,prMode);assertCompletePrUpdates(updateIds,initial);await db.query('COMMIT');
@@ -128,7 +134,10 @@ export async function activateManagedWorkspaceResume({pool,input},options={}) {
   if(prMode)validatePrSnapshot(first,initial.task,initial.report.pr);
   await verifyExit();const second=await readRemote(remoteInput);
   if(prMode)validatePrSnapshot(second,initial.task,initial.report.pr);
-  if(!isDeepStrictEqual(first,second)||(initial.prUpdate.length&&initial.prUpdate.at(-1).main!==first.main))fail();
+  if(!isDeepStrictEqual(first,second)||(!initial.emptySource&&initial.prUpdate.length&&initial.prUpdate.at(-1).main!==first.main))fail();
+  if(initial.emptySource)for(const oldMain of new Set([initial.emptySource.pr.main,...(initial.prUpdate.length?[initial.prUpdate.at(-1).main]:[])])) {
+   if(oldMain!==first.main&&(!await ancestor({repo:p.base_repo,ancestor:oldMain,head:first.main})||!await ancestor({repo:p.base_repo,ancestor:oldMain,head:first.main})))fail();
+  }
   const budget=await budgetFn();if(!hasManagedCodingCapacity(budget))fail();
   await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
   await db.query("SELECT pg_advisory_xact_lock(hashtextextended('managed_coding_dispatch',0))");
@@ -142,14 +151,15 @@ export async function activateManagedWorkspaceResume({pool,input},options={}) {
   if(fresh.authorityHasLease?lease.rowCount!==1:lease.rowCount!==0)fail();
   newRun=randomUUID();
   const oldIdentity=initial.history.at(-1).identity;
-  const manifest={schema_version:prMode?'managed-workspace-resume/v2':'managed-workspace-resume/v1',task_id:input.task_id,old_run_id:input.run_id,
+  const manifest={schema_version:emptyMode?'managed-workspace-resume/v3':prMode?'managed-workspace-resume/v2':'managed-workspace-resume/v1',task_id:input.task_id,old_run_id:input.run_id,
     old_machine_id:oldIdentity.machine_id,old_account_id:oldIdentity.account_id,new_run_id:newRun,
     claimed_by:input.claimer,claim_epoch:input.claim_epoch,repo:p.base_repo,branch:p.branch,base_sha:p.base_sha,
     scope:p.director_coding_scope,files:fresh.report.files,review_evidence:{schema_version:'managed-workspace-review-evidence/v1',
       base_sha:p.base_sha,history_run_count:initial.history.length,latest_exit_code:initial.history.at(-1).receipt.exit_code,
       workspace_clean:fresh.report.workspace_inspection.clean,evidence_sha256:fresh.report.workspace_inspection.evidence_sha256,
       ...(fresh.report.operator_verified_inventory===undefined?{}:{operator_verified_inventory:fresh.report.operator_verified_inventory})},
-      ...(prMode?{pr:first,old_checkout_head:fresh.report.workspace_inspection.head,pr_updates:fresh.prUpdate}:{})};
+      ...(prMode?{pr:first,old_checkout_head:fresh.report.workspace_inspection.head,pr_updates:fresh.prUpdate}:{}),
+      ...(emptyMode?{source_run_id:fresh.emptySource.source_run_id,source_machine_id:fresh.emptySource.source_machine_id,source_account_id:fresh.emptySource.source_account_id,source_main:fresh.emptySource.pr.main,restore_failure_evidence:fresh.emptySource.restore_failure_evidence}:{})};
   if(Buffer.byteLength(JSON.stringify(manifest))>1024*1024)fail();
   const changed=await db.query(`UPDATE tasks SET status='in_progress',blocked_reason=NULL,blocked_at=NULL,blocked_until=NULL,
     blocked_detail=NULL,error_message=NULL,updated_at=now(),payload=payload||jsonb_build_object('current_run_id',$4::text,'run_status','triggered','run_triggered_at',now())
@@ -163,7 +173,7 @@ export async function activateManagedWorkspaceResume({pool,input},options={}) {
     evidence_sha256:fresh.report.workspace_inspection.evidence_sha256,
     ...(fresh.report.operator_verified_inventory===undefined?{}:{operator_verified_inventory:fresh.report.operator_verified_inventory}),request_sha256:requestHash,request_json:JSON.stringify(input),authority_id:input.authority_id,authority_actor:input.authority_claimer,authority_epoch:input.authority_epoch,report:input.report,remote:first}]);
   await db.query('COMMIT');reserved=true;
-  const beforeStart=async()=>{const manifestRead=await readManagedWorkspaceResume(db,input.task_id,newRun,{checkAuthority:authority,...(prMode?{readPrRemote:prRemote}:{})});if(!isDeepStrictEqual(manifestRead,manifest))fail();};
+  const beforeStart=async()=>{const manifestRead=await readManagedWorkspaceResume(db,input.task_id,newRun,{checkAuthority:authority,...(prMode?{readPrRemote:prRemote,isAncestor:ancestor}:{})});if(!isDeepStrictEqual(manifestRead,manifest))fail();};
   let receipt;
   try { receipt=await launch({pool,task:changed.rows[0],runId:newRun,branch:p.branch,beforeStart}); }
   catch {return {status:'unknown',run_id:newRun};}

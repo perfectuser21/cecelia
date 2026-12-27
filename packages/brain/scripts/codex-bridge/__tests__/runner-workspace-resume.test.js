@@ -10,7 +10,7 @@ const write=(p,s)=>{fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileS
 const git=(dir,...args)=>execFileSync('/usr/bin/git',['-C',dir,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
 async function fixture(mutate=()=>{}) {
  const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'resume-')); const seed=path.join(root,'seed'); fs.mkdirSync(seed);
- git(seed,'-c','init.defaultBranch=master','init','-q','-b','main');git(seed,'config','core.hooksPath','/dev/null');git(seed,'config','user.email','test@example.test');git(seed,'config','user.name','Test');write(path.join(seed,'file.txt'),'base\n');write(path.join(seed,'outside.txt'),'base\n');write(path.join(seed,'.gitignore'),'node_modules/\n*.tmp\n');write(path.join(seed,'apps/dashboard/.keep'),'');write(path.join(seed,'packages/brain/.keep'),'');git(seed,'add','.');git(seed,'commit','-qm','base');const base=git(seed,'rev-parse','HEAD');
+ git(seed,'-c','init.defaultBranch=master','init','-q','-b','main');git(seed,'config','core.hooksPath','/dev/null');git(seed,'config','user.email','test@example.test');git(seed,'config','user.name','Test');write(path.join(seed,'file.txt'),'base\n');write(path.join(seed,'outside.txt'),'base\n');write(path.join(seed,'.gitignore'),'node_modules/\n*.tmp\n');write(path.join(seed,'apps/dashboard/.keep'),'');write(path.join(seed,'packages/brain/.keep'),'');write(path.join(seed,'apps/api/.keep'),'');write(path.join(seed,'packages/mcp-readonly/.keep'),'');git(seed,'add','.');git(seed,'commit','-qm','base');const base=git(seed,'rev-parse','HEAD');
  const work=path.join(root,'work','registered-products','org','repo',task), old=path.join(work,oldRun,'repository'), current=path.join(work,run,'repository');
  for(const dir of [old,current]) {fs.mkdirSync(path.dirname(dir),{recursive:true});execFileSync('/usr/bin/git',['clone','-q','--no-hardlinks',seed,dir]);git(dir,'remote','set-url','origin','https://github.com/org/repo.git');git(dir,'checkout','-qb','cp-test');}
  write(path.join(old,'file.txt'),'edited\n');const state=path.join(root,'state',task), prior=path.join(state,oldRun);
@@ -34,6 +34,7 @@ async function fixture(mutate=()=>{}) {
    const bin=path.join(root,'bin');fs.mkdirSync(bin);write(path.join(bin,'gh'),`#!/bin/sh\nprintf '%s\n' '${JSON.stringify({number:context.manifest.pr.number,url:context.manifest.pr.url,state:'OPEN',headRefName:'cp-test',headRefOid:context.ghHead??context.manifest.pr.head,isCrossRepository:false})}'\n`);fs.chmodSync(path.join(bin,'gh'),0o755);context.env.PATH=bin+':'+process.env.PATH;
  }
 
+ if(context.shortProtectedTimeout) {const p=path.join(script,'managed-usage.sh');fs.writeFileSync(p,fs.readFileSync(p,'utf8').replaceAll('120000','100'));}
  if(context.injectWrite) {const p=path.join(script,'managed-usage.sh');let text=fs.readFileSync(p,'utf8');
    if(context.injectWrite==='corrupt') text=text.replace('    for f in p[\'files\']:\n        fd=f[\'fd\']; os.lseek',"    os.lseek(p['files'][0]['fd'],0,os.SEEK_SET); os.write(p['files'][0]['fd'],b'X')\n    for f in p['files']:\n        fd=f['fd']; os.lseek");
    if(context.injectWrite==='short') text=text.replace("written=os.write(f['fd'],view)","written=0");
@@ -48,7 +49,7 @@ async function fixture(mutate=()=>{}) {
      write(gh,`#!/bin/sh\nprintf '%s\n' '${JSON.stringify(reply)}'\n`);fs.chmodSync(gh,0o755);res.writeHead(204);return res.end();
    }
    if(req.url===`/api/brain/tasks/${task}/managed-pr-candidate?run_id=${run}`){const c=snapshot.result?.ship_candidate;const proof={schema_version:'managed-workspace-resume-candidate/v1',verdict:'pass',task_id:task,run_id:run,claimed_by:'worker',claim_epoch:manifest.claim_epoch,repo:'org/repo',branch:'cp-test',pr_number:42,pr_url:manifest.pr.url,head_sha:c?.head_sha,main_sha:manifest.pr.main};if(context.badCandidateProof)proof.run_id='wrong';return res.end(JSON.stringify(proof));}
-   if (req.url.includes('managed-workspace-resume')) {if(context.resumeStatus){res.writeHead(context.resumeStatus);res.end();return;}count++;if(context.revokeAt && count>=context.revokeAt){res.writeHead(409);res.end('{}');return;}if(context.revokeDuringTransfer && count===2)setTimeout(()=>{revoked=true;},1);if(revoked){res.statusCode=409;res.end('{}');return;}res.end(JSON.stringify(manifest));}
+   if (req.url.includes('managed-workspace-resume')) {if(context.delayResume && !count){count++;return setTimeout(()=>res.end(JSON.stringify(manifest)),context.delayResume);}if(context.resumeStatus){res.writeHead(context.resumeStatus);res.end();return;}count++;if(context.revokeAt && count>=context.revokeAt){res.writeHead(409);res.end('{}');return;}if(context.revokeDuringTransfer && count===2)setTimeout(()=>{revoked=true;},1);if(revoked){res.statusCode=409;res.end('{}');return;}res.end(JSON.stringify(manifest));}
    else res.end(JSON.stringify(snapshot));});await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const env={...process.env,CODEX_BIN:'/usr/bin/true',CODEX_MANAGED_ARGS_FILE:args,CODEX_PROJECT_ROOT:current,POTETO_EXPECTED_RUN:run,POTETO_EXPECTED_OWNER:'worker',BRAIN_API_URL:`http://127.0.0.1:${server.address().port}`,CODEX_HOME:root,...context.env};
  const child=spawn('/bin/bash',[path.join(script,'runner.sh'),'--branch','cp-test','--task-id',task],{env});let output='';child.stdout.on('data',v=>output+=v);child.stderr.on('data',v=>output+=v);const code=await new Promise(r=>child.on('close',r));server.close();
@@ -162,3 +163,62 @@ test('同一旧工作区超过十六次受保护同步仍可按链核验',async(
  });expect(r.code,r.output).toBe(0);expect(r.launched).toBe(true);expect(r.oldOutside).toBe('base\n');expect(r.newOutside).toBe('main 15\n');});
 
 test('v2 新检出写入后失权保留隔离副本并禁止模型',async()=>{const r=await fixture(c=>{preparePr(c);c.revokeAt=4;});expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);expect(r.content).toBe('edited\n');expect(r.oldContent).toBe('edited\n');});
+
+test('v2 允许两个专属空依赖目录并保留原有依赖',async()=>{const r=await fixture(c=>{preparePr(c,{dependencies:true});for(const d of ['apps/api/node_modules','packages/mcp-readonly/node_modules'])fs.mkdirSync(path.join(c.old,d),{recursive:true});});expect(r.code,r.output).toBe(0);expect(r.oldDependencies).toBe('unchanged');expect(r.newDependencies).toBe(false);});
+test.each(['apps/api/node_modules','packages/mcp-readonly/node_modules'])('v2 拒绝非空专属目录 %s',async dir=>{const r=await fixture(c=>{preparePr(c);write(path.join(c.old,dir,'extra'),'x');});expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);});
+test.each(['apps/api/node_modules','packages/mcp-readonly/node_modules'])('v2 拒绝专属目录符号链接 %s',async dir=>{const r=await fixture(c=>{preparePr(c);fs.symlinkSync(c.root,path.join(c.old,dir));});expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);});
+test('受保护恢复读取慢于十秒仍可完成',async()=>{const r=await fixture(c=>{c.delayResume=10200;});expect(r.code,r.output).toBe(0);expect(r.launched).toBe(true);},20000);
+test('受保护恢复读取超过预算拒绝启动',async()=>{const r=await fixture(c=>{c.shortProtectedTimeout=true;c.delayResume=500;});expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);expect(r.content).toBe('base\n');});
+const failedRun='dddddddd-dddd-dddd-dddd-dddddddddddd';
+function prepareV3(c) {
+ updateBranch(c);
+ const failed=path.join(path.dirname(path.dirname(c.current)),failedRun,'repository');fs.mkdirSync(path.dirname(failed),{recursive:true});
+ execFileSync('/usr/bin/git',['clone','-q','--no-hardlinks',c.seed,failed]);git(failed,'remote','set-url','origin','https://github.com/org/repo.git');git(failed,'checkout','-qb','cp-test');
+ const state=path.join(path.dirname(c.prior),failedRun);
+ write(path.join(state,'request.json'),JSON.stringify({task_id:task,run_id:failedRun,repo:'org/repo',branch:'cp-test',machine_id:'worker-2',account_id:'team7'}));
+ write(path.join(state,'state.json'),'{"status":"exited"}');write(path.join(state,'submitted.json'),JSON.stringify({run_id:failedRun,supervisor_pid:2147483647}));
+ Object.assign(c.manifest,{schema_version:'managed-workspace-resume/v3',source_run_id:oldRun,source_main:c.manifest.pr.main,source_machine_id:'worker-1',source_account_id:'team6',old_run_id:failedRun,old_machine_id:'worker-2',old_account_id:'team7',restore_failure_evidence:{schema_version:'managed-restore-failure-evidence/v1',run_id:failedRun,source_run_id:oldRun,actor:'operator',phase:'workspace_restore',model_started:false,output_produced:false,workspace_clean:true,workspace_head:c.base,evidence_sha256:'a'.repeat(64)}});c.failed=failed;c.failedState=state;
+}
+test('v3 校验失败运行和原 PR 来源后接续受保护同步链',async()=>{const r=await fixture(c=>prepareV3(c));expect(r.code,r.output).toBe(0);expect(r.launched).toBe(true);expect(r.oldContent).toBe('edited\n');});
+test.each([
+ ['失败运行被修改',c=>write(path.join(c.failed,'file.txt'),'unexpected')],
+ ['失败运行有产物',c=>write(path.join(c.failed,'output.tmp'),'unexpected')],
+ ['失败运行索引被修改',c=>{write(path.join(c.failed,'file.txt'),'unexpected');git(c.failed,'add','file.txt');}],
+ ['失败运行机器不符',c=>{c.manifest.old_machine_id='other';}],
+ ['原来源账号不符',c=>{c.manifest.source_account_id='other';}],
+ ['失败进程未退出',c=>write(path.join(c.failedState,'state.json'),'{"status":"running"}')],
+ ['无恢复阶段证据',c=>{delete c.manifest.restore_failure_evidence;}],
+ ['模型已启动',c=>{c.manifest.restore_failure_evidence.model_started=true;}],
+ ['来源伪造',c=>{c.manifest.restore_failure_evidence.source_run_id=failedRun;}],
+ ['证据摘要错误',c=>{c.manifest.restore_failure_evidence.evidence_sha256='invalid';}],
+ ['同步链错误身份',c=>{c.manifest.pr_updates[0].old_run_id='ffffffff-ffff-ffff-ffff-ffffffffffff';}],
+])('v3 拒绝%s',async(_name,mutate)=>{const r=await fixture(c=>{prepareV3(c);mutate(c);});expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);expect(r.content).toBe('base\n');});
+
+test.each(['apps/api/node_modules','packages/mcp-readonly/node_modules'])('v3 失败检出拒绝额外忽略目录 %s',async dir=>{const r=await fixture(c=>{prepareV3(c);fs.mkdirSync(path.join(c.failed,dir),{recursive:true});});expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);});
+test.each(['apps/api/node_modules','packages/mcp-readonly/node_modules'])('v3 失败检出拒绝非空忽略目录 %s',async dir=>{const r=await fixture(c=>{prepareV3(c);write(path.join(c.failed,dir,'extra'),'x');});expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);});
+
+function advanceV3(c,{merge=true,identity=failedRun,unrelated=false}={}) {
+ const remote=c.prRemote,prior=c.manifest.pr.head;git(remote,'checkout','-q','main');
+ if(unrelated)git(remote,'reset','--hard',c.base);
+ write(path.join(remote,'outside.txt'),crypto.randomUUID());git(remote,'add','outside.txt');git(remote,'commit','-qm','advance main');const main=git(remote,'rev-parse','HEAD');
+ git(remote,'checkout','-q','cp-test');let head=prior;
+ if(merge){git(remote,'merge','--no-ff','--no-edit','main');head=git(remote,'rev-parse','HEAD');c.manifest.pr_updates.push({...c.manifest.pr_updates[0],action_id:crypto.randomUUID(),old_run_id:identity,old_head:prior,new_head:head,main});}
+ c.manifest.pr={...c.manifest.pr,head,main,merge_base:git(remote,'merge-base',main,head)};
+}
+test('v3 原来源与两轮最新运行回执连续且均为主线祖先',async()=>{const r=await fixture(c=>{prepareV3(c);advanceV3(c);advanceV3(c);});expect(r.code,r.output).toBe(0);expect(r.launched).toBe(true);expect(r.oldContent).toBe('edited\n');});
+test('v3 无新增回执时允许当前主线向前',async()=>{const r=await fixture(c=>{prepareV3(c);advanceV3(c,{merge:false});});expect(r.code,r.output).toBe(0);expect(r.launched).toBe(true);});
+test.each([
+ ['身份倒退',c=>{advanceV3(c);advanceV3(c,{identity:oldRun});}],
+ ['其他运行',c=>{advanceV3(c,{identity:'ffffffff-ffff-ffff-ffff-ffffffffffff'});}],
+ ['主线不是祖先',c=>{advanceV3(c,{merge:false,unrelated:true});}],
+ ['回执顺序错误',c=>{advanceV3(c);c.manifest.pr_updates.reverse();}],
+ ['伪造父提交',c=>{advanceV3(c);c.manifest.pr_updates[1].main=c.manifest.pr_updates[0].main;}],
+])('v3 混合回执拒绝%s',async(_label,mutate)=>{const r=await fixture(c=>{prepareV3(c);mutate(c);});expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);expect(r.content).toBe('base\n');});
+
+function noSourceUpdates(c) {
+ prepareV3(c);const initial=c.manifest.old_checkout_head,remote=c.prRemote;git(remote,'checkout','-q','cp-test');git(remote,'reset','--hard',initial);
+ c.manifest.pr_updates=[];c.manifest.pr={...c.manifest.pr,head:initial,merge_base:git(remote,'merge-base',c.manifest.pr.main,initial)};
+}
+test('v3 无上游更新回执时原主线祖先可继续',async()=>{const r=await fixture(c=>{noSourceUpdates(c);advanceV3(c,{merge:false});});expect(r.code,r.output).toBe(0);expect(r.launched).toBe(true);});
+test('v3 无上游更新回执仍拒绝原主线分叉',async()=>{const r=await fixture(c=>{noSourceUpdates(c);advanceV3(c,{merge:false,unrelated:true});});expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);});
+test('v3 拒绝缺少原主线',async()=>{const r=await fixture(c=>{prepareV3(c);delete c.manifest.source_main;});expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);});
