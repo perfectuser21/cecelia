@@ -447,3 +447,21 @@ test('原始会话不符时不认领已有锁', async (t) => {
 test('并发归还共享本轮双遍扫描，后续归还重新判断新增引用', () => {
   execFileSync('python3', ['-I', '-B', fileURLToPath(new URL('./reference_batch_test.py', import.meta.url))]);
 });
+
+test('进程快照期间新增的外链保留目标和原锁', async (t) => {
+  const lsof = execFileSync('which', ['lsof'], { encoding: 'utf8' }).trim();
+  const { lock, home, state } = await delivery(t, ({ home, bin, cwd }) => {
+    mkdirSync(join(home, 'research'));
+    writeFileSync(
+      join(bin, 'lsof'),
+      `#!/bin/sh
+ln -s '${join(cwd, 'node_modules')}' "$HOME/research/consumer"
+exec '${lsof}' "$@"
+`,
+      { mode: 0o755 },
+    );
+  });
+  assert.ok(existsSync(join(home, 'research/consumer/demo')), JSON.stringify(state));
+  assert.ok(existsSync(lock));
+  assert.equal(state.worktreeClose.status, 'protected');
+});
