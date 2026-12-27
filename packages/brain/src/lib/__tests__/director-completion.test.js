@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { verifyTaskCompletionPr } from '../task-completion-pr.js';
-import { managedCiRecoveryMutationError } from '../coding-pathway-completion.js';
+import { assessCodingCompletion, managedCiRecoveryMutationError } from '../coding-pathway-completion.js';
 import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 import { directorCompletion } from '../director-delivery.js';
 
@@ -96,4 +96,14 @@ it('原任务交接错配时不能仅保存发布证据', async () => {
   const verifyDirector = async () => ({ director_delivery: { task_id: id, merge_sha: merge } });
   await expect(verifyTaskCompletionPr(task, { result: { ship_terminal: terminal, handoff: { ...handoff, task_id: 'other' } } },
     { ...deps, verifyDirector })).rejects.toMatchObject({ code: 'DIRECTOR_HANDOFF_MISSING' });
+});
+
+it('无改动自报和自填独立结论不能放行 Director 原单', async () => {
+  const original = { ...task, task_type: 'codex_dev',
+    payload: { ...task.payload, director_request: true, current_run_id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa' },
+    result: { ...codingReceipt(id), ci_duplicate_investigation: { verdict: 'no_remaining_duplicate_execution' },
+      independent_e2e: { verdict: 'PASS', qa_actor: 'another-agent' } } };
+  await expect(verifyTaskCompletionPr(original, {})).rejects.toMatchObject({ code: 'DIRECTOR_PR_REQUIRED' });
+  expect(assessCodingCompletion(original, 'completed_no_pr')).toMatchObject({ code: 'DIRECTOR_PR_REQUIRED' });
+  expect(assessCodingCompletion(original, 'completed')).toMatchObject({ code: 'DIRECTOR_PR_REQUIRED' });
 });

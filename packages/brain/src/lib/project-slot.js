@@ -3,7 +3,8 @@ import { codingHistorySql, noRuntimeWriter, projectExitSql } from './coding-slot
 import { nativeAgentOwnerSql } from './native-agent-authority.js';
 
 export function projectOccupantSql(alias) {
-  return `(${alias}.status = 'in_progress' OR (${alias}.status = 'queued' AND ${alias}.claimed_by IS NOT NULL))`;
+  return `(${alias}.status = 'in_progress' OR (${alias}.status = 'queued' AND ${alias}.claimed_by IS NOT NULL)
+    OR (${alias}.status = 'blocked' AND to_jsonb(${alias})->>'blocked_reason' = 'managed_coding_worker_exited'))`;
 }
 
 export function exitCheckIdOrNullSql(alias) {
@@ -55,9 +56,12 @@ async function verifyExits(db, ids, lock) {
     CROSS JOIN LATERAL (SELECT r.context->'coding_launch' AS launch, r.result->'managed_coding_exit' AS receipt,
       tasks.result->'ship_candidate' AS candidate) evidence
     ${codingHistorySql}
-    WHERE tasks.id=ANY($1::uuid[]) AND tasks.status='in_progress' AND tasks.task_type='codex_dev'
+    WHERE tasks.id=ANY($1::uuid[]) AND (tasks.status='in_progress' OR
+      (tasks.status='blocked' AND to_jsonb(tasks)->>'blocked_reason'='managed_coding_worker_exited')) AND tasks.task_type='codex_dev'
       AND tasks.executor_kind='external-worker' AND btrim(tasks.claimed_by)<>''
-      AND r.status='running' AND r.ended_at IS NULL AND ${MANAGED_EXIT_IDENTITY_SQL}
+      AND ((r.status='running' AND r.ended_at IS NULL) OR
+        (r.status='failed' AND r.ended_at IS NOT NULL AND r.error_message='managed_coding_worker_exited'))
+      AND ${MANAGED_EXIT_IDENTITY_SQL}
       AND tasks.payload @> '{"work_kind":"coding_mutation","orchestrator":"codex-bridge"}'
       AND NOT (tasks.payload ?| ARRAY['headed_takeover','common_runner','commander_protocol','invocation'])
       AND tasks.payload->>'branch' ~ '^cp-[a-zA-Z0-9._-]+$' AND btrim(r.run_id)<>''

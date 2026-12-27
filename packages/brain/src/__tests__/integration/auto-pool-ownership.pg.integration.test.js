@@ -1,3 +1,4 @@
+import { managedExitAutoPoolCases } from '../helpers/managed-exit-auto-pool-cases.js';
 import { runnerStatusCases, readRunnerStatus } from './runner-status.pg.js';
 import { makeEnvelope } from '../../lib/commander-v2-contract.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -43,6 +44,8 @@ beforeAll(async () => {
   expect(identity.schema).toMatch(/^task_lease_[a-f0-9]{32}$/);
   await fx.pool.query(`CREATE TABLE workflows(id uuid PRIMARY KEY, status text);
     CREATE TABLE callback_queue(task_id uuid,run_id text,processed_at timestamptz);
+    CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);
+    ALTER TABLE tasks ADD COLUMN blocked_reason text, ADD COLUMN blocked_at timestamptz, ADD COLUMN blocked_until timestamptz;
     CREATE TABLE capacity_reservations(task_id uuid,status text);
     CREATE TABLE kernel_controller_sessions(task_id uuid,status text);
     CREATE TABLE headed_task_takeovers(task_id uuid);
@@ -442,63 +445,4 @@ describe('通用池按 Commander 实际执行归属计数', () => {
   });
 });
 
-it.each(['failed', 'candidate'])('受管编程 %s 只释放当前、稳定且无执行者的通用占位', async mode => {
-  const { countAutoDispatchInProgress, countManagedCodingInProgress } = await import('../../lib/slot-ownership-count.js');
-  const run = randomUUID(), branch = 'cp-managed', repo = 'perfectuser21/cecelia';
-  const id = await seedTask(fx.pool, { status: 'in_progress', task_type: 'codex_dev', executor_kind: 'external-worker',
-    claimed_by: 'brain-tick-7', payload: { orchestrator: 'codex-bridge', work_kind: 'coding_mutation',
-      current_run_id: run, base_repo: repo, branch } });
-  const identity = { task_id: id, run_id: run, machine_id: 'us-mac-m4', account_id: 'team6', branch, repo };
-  await fx.pool.query(`INSERT INTO task_runs(task_id,run_id,context) VALUES($1,$2,$3)`,
-    [id, run, { coding_launch: { ...identity, schema_version: 'fleet-coding-start/v1', status: 'accepted' } }]);
-  if (mode === 'candidate') {
-    await fx.pool.query('UPDATE tasks SET result=$2 WHERE id=$1', [id, { ship_candidate: { task_id: id, repo,
-      actor: 'prior-owner', stage: 'candidate', schema_version: 1, merged: false, pr_state: 'OPEN' } }]);
-  }
-  expect(await countAutoDispatchInProgress()).toBe(1);
-  const { reconcileManagedCodingExit } = await import('../../lib/managed-coding-exit-reconcile.js');
-  const inspect = async () => ({ ...identity, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1 });
-  expect((await reconcileManagedCodingExit({ pool: fx.pool, taskId: id }, { inspect, emit: vi.fn() })).status)
-    .toBe(mode === 'candidate' ? 'released' : 'failed');
-  expect(await countAutoDispatchInProgress()).toBe(0);
-  expect((await readRunnerStatus()).zones.taskPool.slots.some(slot => slot.task_id === id)).toBe(false);
-  const writer = await fx.pool.connect();
-  try {
-    await writer.query('BEGIN');
-    await writer.query("SELECT pg_advisory_xact_lock(hashtextextended('headed_task_owner:' || $1::text,0))", [id]);
-    expect(await countAutoDispatchInProgress()).toBe(1);
-  } finally {
-    await writer.query('ROLLBACK');
-    writer.release();
-  }
-  await fx.pool.query(`UPDATE task_runs SET result=result #- '{managed_coding_exit,status}'
-    #- '{managed_coding_exit,schema_version}' WHERE task_id=$1`, [id]);
-  expect(await countManagedCodingInProgress()).toBe(0);
-  expect(await countAutoDispatchInProgress()).toBe(0);
-  await setBrainLease(fx.pool, id, 60);
-  expect(await countAutoDispatchInProgress()).toBe(1);
-  await fx.pool.query("UPDATE task_leases SET released_at=NOW() WHERE task_id=$1", [id]);
-  expect((await calculateSlotBudget()).taskPool.used).toBe(0);
-  for (const update of [
-    'UPDATE tasks SET updated_at=NOW() WHERE id=$1',
-    'UPDATE task_runs SET updated_at=NOW() WHERE task_id=$1',
-    'UPDATE task_leases SET heartbeat_at=NOW() WHERE task_id=$1',
-  ]) {
-    const query = fx.pool.query.bind(fx.pool);
-    const spy = vi.spyOn(fx.pool, 'query').mockImplementationOnce(async (...args) => {
-      const baseline = await query(...args);
-      await query(update, [id]);
-      return baseline;
-    });
-    expect(await countAutoDispatchInProgress()).toBe(1);
-    spy.mockRestore();
-  }
-  context.processes = [{ taskId: randomUUID(), runId: run }];
-  expect(await countAutoDispatchInProgress()).toBe(1);
-  context.processes = [];
-  await fx.pool.query('INSERT INTO task_runs(task_id,run_id) VALUES($1,$2)', [id, randomUUID()]);
-  expect(await countAutoDispatchInProgress()).toBe(1);
-  await fx.pool.query('DELETE FROM task_runs WHERE task_id=$1 AND run_id<>$2', [id, run]);
-  await fx.pool.query(`UPDATE task_runs SET result=jsonb_set(result,'{managed_coding_exit,account_id}','"team2"') WHERE task_id=$1`, [id]);
-  expect(await countAutoDispatchInProgress()).toBe(1);
-});
+managedExitAutoPoolCases({ fixture: () => fx, context, calculateSlotBudget: () => calculateSlotBudget() });

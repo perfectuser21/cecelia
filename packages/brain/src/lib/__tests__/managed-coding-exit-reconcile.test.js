@@ -23,6 +23,9 @@ function fixture({ receipt = exited, launchReceipt = launch, candidate = false, 
   let reads = 0;
   const query = vi.fn(async (sql, params = []) => {
     if (/^(BEGIN|COMMIT|ROLLBACK)$/i.test(sql.trim())) return { rows: [], rowCount: 0 };
+    if (/pg_try_advisory_xact_lock/i.test(sql)) return { rows: [{ acquired: true }] };
+    if (/SELECT 1 FROM tasks t WHERE/i.test(sql)) return { rowCount: 1, rows: [{}] };
+    if (/SELECT\s+task_id\s+FROM\s+task_leases/i.test(sql)) return { rows: [] };
     if (/^\s*SELECT/i.test(sql)) {
       reads++;
       if (writes.includes('run') || writes.includes('pending')) return { rows: [] };
@@ -31,6 +34,7 @@ function fixture({ receipt = exited, launchReceipt = launch, candidate = false, 
       return { rows: [row] };
     }
     if (/UPDATE\s+task_runs\s+SET\s+result/i.test(sql)) { writes.push('pending'); return { rows: [], rowCount: 1 }; }
+    if (/UPDATE\s+tasks\s+t\s+SET\s+status/i.test(sql)) return { rowCount: 1 };
     if (/INSERT\s+INTO\s+task_events/i.test(sql)) { writes.push('event'); return { rows: [], rowCount: 1 }; }
     throw new Error(`Unexpected database operation: ${sql}`);
   });

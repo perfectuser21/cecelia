@@ -1,3 +1,4 @@
+import { noChangeTerminalGateCases } from '../helpers/no-change-terminal-gate-cases.js';
 import { frozenManifestCases } from './frozen-manifest-cases.js';
 import './director-actor-recovery-cases.js';
 import { independentCompletionCases, shippingCompletionCases } from './independent-proof-fixture.js';
@@ -485,3 +486,5 @@ it('通用终态 SQL 不能用合并凭证代替受保护阶段的生产核验',
   expect((await db.query(sql, params)).rowCount).toBe(0);
   expect((await db.query('SELECT status FROM tasks WHERE id=$1', [id])).rows[0].status).toBe('in_progress');
 });
+
+noChangeTerminalGateCases(() => db);

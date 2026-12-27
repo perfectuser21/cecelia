@@ -18,9 +18,12 @@ export async function recordProjectionCommand(pool, {
     throw new Error('invalid projection command');
   }
   const { rows } = await pool.query(
-    `INSERT INTO projection_commands (
+    `WITH gate AS MATERIALIZED (
+       SELECT pg_advisory_xact_lock_shared(hashtextextended('headed_task_owner:' || $4::text,0))
+       WHERE $3='tasks' AND $5='cancel_requested' AND $4::uuid IS NOT NULL
+     ) INSERT INTO projection_commands (
        target, external_id, entity_type, entity_id, command_type, payload
-     ) VALUES ($1,$2,$3,$4,$5,$6)
+     ) SELECT $1,$2,$3,$4::uuid,$5,$6::jsonb FROM (SELECT 1) seed LEFT JOIN gate ON true
      ON CONFLICT (target, external_id, command_type) DO UPDATE
        SET payload = EXCLUDED.payload
      RETURNING *`,
