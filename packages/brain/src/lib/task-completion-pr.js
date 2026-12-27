@@ -136,7 +136,7 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   const stageDeployment = stageSeal
     ? await requireStageDeployment(task, url, pr, readStageDeployment, verifyStageSuccessor, workspace)
     : null;
-  const director = delivery ? await directorCompletion(task, pr, request.result, verifyDirector) : null;
+  const director = delivery ? await directorCompletion(task, pr, request.result, verifyDirector, { db: workspace?.db }) : null;
   return {url,mergedAt:pr.mergedAt,...(director && {stageResult:director}),...(expectedHead==null?{}:{headSha:pr.headRefOid}),
     ...(stageDeployment && { stageDeployment, stageResult: { [QA_STAGE_SEAL]: { ...stageSeal,
       deployment: stageDeployment } } })};
