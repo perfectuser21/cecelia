@@ -69,6 +69,20 @@ test('无法核实的清理标记不按过期或空计划释放', async t => {
   assert.deepEqual(await x.store.read('ledger.json'), before);
 });
 
+test('计划已写但预约未落盘时部署先开始，旧计划重读不能反向占用', async t => {
+  const x = await setup(t);
+  const store = { ...x.store, save: async (file, ...args) => {
+    if (file === 'ledger.json') throw Error('预约未写入');
+    return x.store.save(file, ...args);
+  } };
+  await assert.rejects(createRetentionEngine({ ...x, store }).plan(x.run), /预约未写入/);
+  const request = deployment();
+  await createDeploymentLedger(x).begin(request);
+  const before = await x.store.read('ledger.json');
+  await assert.rejects(x.engine.plan(x.run), { code: 'DEPLOYMENT_PENDING' });
+  assert.deepEqual(await x.store.read('ledger.json'), before);
+});
+
 test('同run持久最多两项，精确删除/真实容量证明/同intent恢复不重删',async t=>{
  const x=await setup(t),plan=await x.engine.plan(x.run);assert.equal(plan.images.length,2);const a=x.request(plan);
  const receipt=await x.engine.execute(a);assert.equal(receipt.status,'success');assert.equal(receipt.evidence.absent,true);
