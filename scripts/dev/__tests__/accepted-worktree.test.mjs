@@ -297,21 +297,27 @@ test('每日入口保留未释放锁、旧标记、未知归属和查询失败�
   }
 });
 
-test('每日入口在扫描后出现深层引用时保留目标', t => {
-  const f = dailyFixture(t);
-  const {path} = f.add(41);
-  const dir = join(f.repo, 'other', 'nested');
-  mkdirSync(dir, {recursive: true});
-  const link = join(dir, 'late');
-  const lsof = f.shell('command -v lsof').stdout.trim();
-  writeFileSync(join(f.bin, 'lsof'), `#!/bin/sh
-[ -L "$LINK" ] || ln -s "$TARGET" "$LINK"
-exec "$LSOF" "$@"
+for (const command of ['lsof', 'git']) {
+  test('每日入口保留在最终 ' + command + ' 检查时被深层引用的工作树', t => {
+    const f = dailyFixture(t);
+    const {path} = f.add(41);
+    const dir = join(f.repo, 'other', 'nested');
+    mkdirSync(dir, {recursive: true});
+    const link = join(dir, 'late');
+    const real = f.shell('command -v "$1"', [command]).stdout.trim();
+    writeFileSync(join(f.bin, command), `#!/bin/sh
+case "$*" in
+  *" status --porcelain"*)
+    if [ -f "$TMPDIR/first" ]; then ln -s "$TARGET" "$LINK"; else touch "$TMPDIR/first"; fi ;;
+  *"-F0pfn"*) ln -s "$TARGET" "$LINK" ;;
+esac
+exec "$REAL" "$@"
 `, {mode: 0o755});
-  const output = f.daily({...apply, LSOF: lsof, LINK: link, TARGET: path});
-  assert.ok(existsSync(link), output);
-  assert.ok(existsSync(path), output);
-});
+    const output = f.daily({...apply, REAL: real, LINK: link, TARGET: path});
+    assert.ok(existsSync(link), output);
+    assert.ok(existsSync(path), output);
+  });
+}
 
 test('每日入口识别主仓 init-or-check 默认创建的工作树，锁和心跳释放后回收', t => {
   const f = dailyFixture(t);

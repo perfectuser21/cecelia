@@ -149,7 +149,7 @@ def check_saved_heads(path, item):
 def quickcheck_guard(admin):
     lock = admin / "quickcheck-worktree.lock"
     if not os.path.lexists(lock):
-        yield
+        yield None
         return
     with os.fdopen(os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         try:
@@ -157,7 +157,7 @@ def quickcheck_guard(admin):
         except BlockingIOError:
             raise Protect("QuickCheck 正在运行")
         require(os.path.samestat(os.fstat(stream.fileno()), lock.stat()), "QuickCheck 锁已变化")
-        yield
+        yield os.fstat(stream.fileno())
 
 
 def check_admin(path, admin):
@@ -187,6 +187,12 @@ def check_admin(path, admin):
                     "core.sparsecheckoutcone\nfalse", "index.sparse\nfalse"], "工作树存在独有配置")
 
 
+def check_locks(main, path, branch):
+    require(not any(p.name.startswith(".dev-lock") for p in path.iterdir())
+            and not os.path.lexists(main / ".git/refs/heads" / f"{branch}.lock")
+            and not any((main / ".cecelia/lights").glob(f"*-{branch}.live")), "存在开发锁或心跳")
+
+
 def validate(main, trees, path, record):
     info, branch = trees[path], record["branch"]
     require(re.fullmatch(r"cp-[A-Za-z0-9._-]+", branch)
@@ -207,9 +213,7 @@ def validate(main, trees, path, record):
             and git(path, "rev-parse", "--show-toplevel").rstrip("\n") == str(path)
             and git(path, "symbolic-ref", "HEAD").strip() == info["branch"]
             and git(path, "rev-parse", "HEAD").strip() == info["HEAD"], "工作树注册信息不符")
-    require(not any(p.name.startswith(".dev-lock") for p in path.iterdir())
-            and not os.path.lexists(main / ".git/refs/heads" / f"{branch}.lock")
-            and not any((main / ".cecelia/lights").glob(f"*-{branch}.live")), "存在开发锁或心跳")
+    check_locks(main, path, branch)
     check_admin(path, admin)
     clean(path, branch)
     return admin
@@ -329,10 +333,15 @@ def process(main, refs, path, record):
         if not refs.scans:
             refs.build()
         no_users(path, admin)
-        with quickcheck_guard(admin):
+        with quickcheck_guard(admin) as quickcheck:
+            require(registered(main) == trees and validate(main, trees, path, record) == admin,
+                    "移除前复核不符")
             refs.check(path)
-            require(registered(main) == trees and validate(main, trees, path, record) == admin
-                    and os.path.samestat(held, lock.stat()), "移除前复核不符")
+            check_locks(main, path, record["branch"])
+            guard = admin / "quickcheck-worktree.lock"
+            require(os.path.samestat(held, lock.lstat()) and (
+                not os.path.lexists(guard) if quickcheck is None else os.path.samestat(quickcheck, guard.lstat())
+            ), "移除前锁已变化")
             if dry == "1":
                 record.update(action="would-remove", reason="验收通过，预览")
                 return
