@@ -337,19 +337,24 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
       head_revision:candidateHead,base_revision:candidateBase,changed_files:changedFiles}})}));
   const checkGate = () => httpRequest(gate).get('/candidate/authority').query({repo,pr:41,head:candidateHead,base:candidateBase})
     .set('Authorization',`Bearer ${process.env.CECELIA_INTERNAL_TOKEN}`);
+  const deniedGate = async code => {
+    const response = await checkGate();
+    expect(response.status, JSON.stringify(response.body)).toBe(409);
+    expect(response.body.code).toBe(code);
+  };
   const gateAllowed = await checkGate();
   expect(gateAllowed.status, JSON.stringify(gateAllowed.body)).toBe(200);
   changedFiles = ['outside'];
-  expect((await checkGate()).body.code).toBe('DIRECTOR_F1_SCOPE_VIOLATION');
+  await deniedGate('DIRECTOR_F1_SCOPE_VIOLATION');
   changedFiles = [candidate.payload.director_coding_scope.exact_paths[0]];
   await pool.query("UPDATE map_projection_nodes SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND node_id=$2", [previousRun,oldNode.node_id]);
-  expect((await checkGate()).body.code).toBe('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  await deniedGate('DIRECTOR_F1_SCOPE_UNAVAILABLE');
   await pool.query('UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_id=$2', [previousRun,oldNode.node_id,oldNode.attributes]);
   await pool.query("UPDATE map_projection_nodes SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND node_id=$2", [newRun,newNode.node_id]);
-  expect((await checkGate()).body.code).toBe('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  await deniedGate('DIRECTOR_F1_SCOPE_UNAVAILABLE');
   await pool.query('UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_id=$2', [newRun,newNode.node_id,newNode.attributes]);
   await pool.query("UPDATE execution_grants SET state='revoked'");
-  expect((await checkGate()).body.code).toBe('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  await deniedGate('DIRECTOR_F1_SCOPE_UNAVAILABLE');
   await pool.query("UPDATE execution_grants SET state='active'");
   expect((await checkGate()).status).toBe(200);
   await pool.query(`UPDATE tasks SET payload=payload-'director_coding_scope' WHERE id=$1`, [candidate.id]);
