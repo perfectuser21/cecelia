@@ -27,11 +27,14 @@ test('独立发行的 daily 从旧部署仓读取运维目标，仅从发行目�
   writeFileSync(shellEnv, `
 tee() { cat; }
 docker() { return 1; }
-gh() { return 0; }
+cd() { builtin cd "$@" || return 1; export PATH="$BIN:$PATH"; }
 curl() { return 1; }
 `);
+  writeFileSync(join(f.bin, 'gh'), `#!/bin/sh
+echo '{"data":{"repository":{"nameWithOwner":"perfectuser21/cecelia","pullRequests":{"totalCount":0}}}}'
+`);
   const daily = () => f.run('bash', [join(release, 'scripts/ops/janitor.sh'), '--mode', 'daily', '--dry-run'], {
-    BASH_ENV: shellEnv, JANITOR_ISOLATED_RELEASE: '1', DISK_PCT: '1', CECELIA_WORKTREE_APPLY: '1',
+    BASH_ENV: shellEnv, BIN: f.bin, JANITOR_ISOLATED_RELEASE: '1', DISK_PCT: '1', CECELIA_WORKTREE_APPLY: '1',
     GIT_DIR: join(f.repo, '.git'), GIT_WORK_TREE: f.repo,
   });
   const result = daily();

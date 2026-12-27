@@ -808,40 +808,121 @@ branch_detected=0
 branch_cleaned=0
 if [ -d "$CECELIA_REPO/.git" ]; then
   cd "$CECELIA_REPO" || exit 1
-  # 获取已注册的 worktree 引用（任何分支在 worktree 中就不删）
-  wt_refs=$(git worktree list --porcelain 2>/dev/null | grep '^branch ' | awk '{print $2}' | sed 's|refs/heads/||')
+  scan_complete=false
+  while IFS= read -r event; do
+    case "$event" in
+      done) scan_complete=true ;;
+      detected) branch_detected=$((branch_detected + 1)) ;;
+      cleaned) branch_cleaned=$((branch_cleaned + 1)) ;;
+      *) log "  ↳ $event" ;;
+    esac
+  done < <(python3 - "$DRY_RUN" <<'PY'
+import json
+import os
+import re
+import subprocess
+import sys
 
-  # 扫描 cp-* / worktree-* / feature/* 分支，三条件：已合并到 main + 无 open PR + 无 worktree 引用
-  while IFS= read -r branch; do
-    [ -z "$branch" ] && continue
-    branch="${branch#  }"  # 去除前缀空格
+REPO = "perfectuser21/cecelia"
+QUERY = ('query($branch:String!){repository(owner:"perfectuser21",name:"cecelia"){'
+         'nameWithOwner pullRequests(headRefName:$branch,states:[OPEN],first:1){totalCount}}}')
+ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
 
-    # 条件1: 已合并到 main
-    if ! git branch --merged main 2>/dev/null | grep -qF "$branch"; then
-      continue
-    fi
 
-    # 条件2: 无 open PR
-    open_pr=$(gh pr list --head "$branch" --state open --json number -q '.[0].number' 2>/dev/null || echo "")
-    if [ -n "$open_pr" ]; then
-      continue
-    fi
+def run(*args):
+    result = subprocess.run(args, capture_output=True, check=True, timeout=5, encoding="utf-8")
+    if result.stderr and args[:2] != ("git", "branch"):
+        raise ValueError("查询产生警告")
+    return result.stdout
 
-    # 条件3: 不被任何 worktree 引用
-    if echo "$wt_refs" | grep -qxF "$branch"; then
-      continue
-    fi
 
-    branch_detected=$((branch_detected + 1))
-    if ! $DRY_RUN; then
-      if git branch -d "$branch" 2>/dev/null; then
-        branch_cleaned=$((branch_cleaned + 1))
-        log "  ↳ 删除分支: $branch"
-      else
-        log "  ↳ 无法删除分支: ${branch}（跳过）"
-      fi
-    fi
-  done < <(git branch 2>/dev/null | grep -E "cp-|worktree-|feature/" | grep -v "^\*")
+def registered_refs():
+    data = run("git", "worktree", "list", "--porcelain", "-z")
+    if not data.endswith("\0\0"):
+        raise ValueError("工作树登记不完整")
+    refs = set()
+    for record in data[:-2].split("\0\0"):
+        path, head, state, *_ = record.split("\0")
+        if not path.startswith("worktree /") or not re.fullmatch(r"HEAD [0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+            raise ValueError("工作树登记异常")
+        if state == "detached":
+            continue
+        if not state.startswith("branch refs/heads/"):
+            raise ValueError("工作树分支不明")
+        refs.add(state[len("branch "):])
+    return refs
+
+
+def candidates():
+    if run("git", "rev-parse", "--show-toplevel") != os.getcwd() + "\n":
+        raise ValueError("仓库路径不符")
+    origin = run("git", "remote", "get-url", "origin").rstrip("\n")
+    if not re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                        + REPO + r"(?:\.git)?", origin):
+        raise ValueError("仓库身份不符")
+    registered = registered_refs()
+    current = run("git", "symbolic-ref", "HEAD").rstrip("\n")
+    if current not in registered:
+        raise ValueError("当前分支登记不符")
+    fmt = "%(refname) %(objectname) %(symref)"
+    rows = run("git", "for-each-ref", "--merged=refs/heads/main", "--format=" + fmt, "refs/heads")
+    result = {}
+    main_found = False
+    for row in rows.rstrip("\n").split("\n"):
+        ref, oid, protected = row.split(" ")
+        if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
+            raise ValueError("分支身份不明")
+        if ref == "refs/heads/main" and not protected:
+            main_found = True
+        if ref in registered or protected:
+            continue
+        if ref.startswith(("refs/heads/cp-", "refs/heads/worktree-", "refs/heads/feature/")):
+            result[ref] = oid
+    if not main_found:
+        raise ValueError("无法确认主分支")
+    return result
+
+
+def no_open_pr(branch):
+    response = json.loads(run("gh", "api", "graphql", "--hostname", "github.com",
+                              "-f", "query=" + QUERY, "-f", "branch=" + branch))
+    repo = response["data"]["repository"]
+    count = repo["pullRequests"]["totalCount"]
+    if "errors" in response or repo["nameWithOwner"] != REPO or type(count) is not int or count < 0:
+        raise ValueError("PR 响应不符")
+    return count == 0
+
+
+try:
+    initial = candidates()
+except ERRORS as error:
+    print(f"无法确认 Git 分支状态，全部保留（{type(error).__name__}）")
+    sys.exit(1)
+
+for ref, oid in initial.items():
+    branch = ref[len("refs/heads/"):]
+    try:
+        if not no_open_pr(branch):
+            continue
+        print("detected")
+        if sys.argv[1] == "true":
+            continue
+        if not no_open_pr(branch) or candidates().get(ref) != oid:
+            print(f"分支或 PR 状态变化，保留 {branch}")
+            continue
+    except ERRORS as error:
+        print(f"无法确认 Git 或 PR 状态，保留 {branch}（{type(error).__name__}）")
+        continue
+    try:
+        run("git", "branch", "-d", "--", branch)
+        print("cleaned")
+        print(f"删除分支: {branch}")
+    except ERRORS:
+        print(f"无法删除分支: {branch}")
+print("done")
+PY
+  )
+  $scan_complete || step_fail "8" "无法完成 Git 分支扫描，保留现场"
 
   # dry-run 下清理数为 0
   if $DRY_RUN; then
