@@ -23,12 +23,19 @@ export function createRetentionEngine({ store, docker, now = Date.now }) {
   async function plan(run_id) {
     return store.withLock(async lease => {
       const filename = name(run_id), ledger = await store.read('ledger.json'), old = await store.read(filename);
-      if (ledger?.cleanup_run_id && ledger.cleanup_run_id !== run_id) throw fail('CLEANUP_RUN_PENDING');
+      if (ledger?.cleanup_run_id != null && (!old || ledger.cleanup_run_id !== run_id)) throw fail('CLEANUP_RUN_PENDING');
       if (old?.status !== undefined && old.status !== 'running') return old;
+      if (ledger?.pending) throw fail('DEPLOYMENT_PENDING');
       const snapshot = old ? null : await docker.snapshot(lease);
       const value = old ?? { schema_version: 1, policy: POLICY, run_id, status: 'running', identity: identity(snapshot),
         ledger_generation: ledger?.generation, expires_at: new Date(now() + 300000).toISOString(),
         images: selectImages(snapshot, ledger, now()).map(x => ({ id: x.id, tag: x.tags[0] })), claims: [] };
+      if (!old && value.images.length === 0) {
+        const result = { status: 'skipped', run_id, freed_bytes: 0 };
+        const skipped = { ...value, status: result.status, result, unattempted: [] };
+        await store.save(filename, skipped, lease);
+        return skipped;
+      }
       if (!old) await store.save(filename, value, lease);
       if (ledger.cleanup_run_id !== run_id) await store.save('ledger.json', { ...ledger, cleanup_run_id: run_id }, lease);
       return value;

@@ -27,6 +27,7 @@ export function createDeploymentLedger({ store, docker, health, now = Date.now, 
     const ledger = await state(), old = await store.read(name(request.deployment_id));
     if (old) { if (digest(old.request) !== digest(request) || old.target_image_id !== target_image_id) throw fail('DEPLOYMENT_CONFLICT'); return old; }
     if (ledger.pending && digest(ledger.pending.request) !== digest(request)) throw fail('DEPLOYMENT_PENDING');
+    if (ledger.cleanup_run_id != null) throw fail('IMAGE_RETENTION_BUSY');
     const previous = ledger.pending?.previous ?? current(await docker.snapshot(lease));
     const owner = !target_image_id && outermostReleaseLockHolder();
     const pending = ledger.pending ?? {
