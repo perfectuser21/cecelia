@@ -1,3 +1,4 @@
+import {privateFile,pendingTools} from './native-recovery.mjs';
 import {prepareCapabilities} from './workflow-capabilities.mjs';
 import {readRunReview} from './workflow-result.mjs';
 import {activityProgressMcpArgs, progressServer, readActivityProgress} from './activity-progress-mcp.mjs';
@@ -71,8 +72,12 @@ function receiptEvent({method,params}) {
   if(method==='thread/started')return {type:'thread.started',thread_id:params.thread.id};
   if(method==='turn/completed')return {type:'turn.'+params.turn.status,thread_id:params.threadId};
   if(method==='thread/goal/updated')return {type:'goal.updated',thread_id:params.threadId,status:params.goal?.status};
+  if(method==='item/started'&&['commandExecution','fileChange','mcpToolCall','collabAgentToolCall','dynamicToolCall'].includes(params.item?.type))
+    return {type:'item.started',thread_id:params.threadId,item:{id:params.item.id,type:params.item.type}};
   if(method!=='item/completed')return;
   const item=params.item;
+  if(item.type==='subAgentActivity'&&item.kind==='started')
+    return {type:'child.started',thread_id:params.threadId,child_id:item.agentThreadId};
   if(item.type==='collabAgentToolCall')return {type:'item.completed',thread_id:params.threadId,
     item:{type:'collab_tool_call',id:item.id,tool:item.tool,status:item.status,
       sender_thread_id:item.senderThreadId,receiver_thread_ids:item.receiverThreadIds}};
@@ -129,9 +134,25 @@ async function execute(config) {
   const {signal,businessDeadlineMs,options,stdout,stderr}=config;
   const progressKeys=new Set(config.activityKeys);
   const sessions=new Map();
-  let threadId,logBytes=0;
+  const tools=pendingTools();
+  let threadId=config.checkpoint?.thread_id,logBytes=0;
+  if(config.checkpoint){
+    requireCondition(uuid.test(threadId),'workflow_recovery_thread_drift');
+    sessions.set(threadId,sessionRow(threadId,null));
+    const history=privateFile(path.join(options.cwd,'../native.jsonl'),maxLogBytes);
+    requireCondition(history.endsWith('\n'),'workflow_recovery_transcript_incomplete');
+    let bound=false;
+    for(const line of history.trimEnd().split('\n')){
+      const event=JSON.parse(line);
+      if(event.type==='thread.started'&&event.thread_id===threadId)bound=true;
+      tools.observe(event);
+    }
+    requireCondition(bound,'workflow_recovery_transcript_unbound');
+    logBytes=Buffer.byteLength(history);
+  }
   function record(event) {
     if(!event)return;
+    tools.observe(event);
     const line=Buffer.from(JSON.stringify(event)+'\n');
     fs.writeFileSync(stdout,line);
   }
@@ -148,19 +169,29 @@ async function execute(config) {
   while(true){
     requireCondition(!signal?.aborted,'workflow_parent_aborted');
     requireCondition(Date.now()<businessDeadlineMs,'workflow_parent_deadline');
-    if(threadId)record({type:'thread.recovering',thread_id:threadId});
+    if(threadId){
+      config.verifyFrozen(threadId);
+      tools.check();
+      record({type:'thread.recovering',thread_id:threadId});
+    }
     const completed=await startServer(config,{threadId,onThread,receive(message){
       const started=observeSession(sessions,threadId,config.activityKeys,message);
       if(started)config.report?.({action:'start',id:started});
       const progress=readActivityProgress(message,progressKeys,threadId);
-      if(progress)config.report?.(progress);
+      if(progress){
+        record({type:'activity.progress',thread_id:threadId,...progress});
+        config.report?.(progress);
+      }
       record(receiptEvent(message));
     },consume(chunk,isError){
       logBytes+=chunk.length;
       requireCondition(logBytes<=maxLogBytes,'workflow_parent_log_limit');
       if(isError)fs.writeFileSync(stderr,chunk);
     }});
-    if(completed)return [...sessions.values()];
+    if(completed){
+      if(config.checkpoint)tools.check();
+      return [...sessions.values()];
+    }
     requireCondition(threadId,'workflow_parent_process_failed');
     const remaining=businessDeadlineMs-Date.now();
     if(backoffMs&&remaining>0){
@@ -174,10 +205,10 @@ async function execute(config) {
   }
 }
 
-function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,options,prompt,deadlineMs,signal,registerAgentRoot},session) {
+function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,options,prompt,deadlineMs,signal,registerAgentRoot,registerServer},session) {
   return new Promise((resolve,reject)=>{
     const child=spawnProcess(command,args,{...options,detached:true,stdio:['pipe','pipe','pipe']});
-    let reason,closed=false,finished=false,accept;
+    let reason,closed=false,finished=false,accept,checkpointWrite;
     function stop(code) {
       reason??=code;
       try{stopGroup(child);}
@@ -226,6 +257,7 @@ function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,
       signal?.removeEventListener('abort',abort);
       try{stopGroup(child);}
       catch{reason='workflow_parent_stop_unconfirmed';}
+      await checkpointWrite;
       const revoke=await registration.catch(()=>{reason??='workflow_parent_registration_failed';});
       try{await revoke?.();}
       catch{reason??='workflow_parent_revocation_failed';}
@@ -239,7 +271,19 @@ function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,
       accept=workflowSession({
         send:message=>{
           if(['thread/start','thread/goal/set','thread/resume'].includes(message.method)&&Date.now()>=businessDeadlineMs)return stop('workflow_parent_deadline');
-          child.stdin.write(JSON.stringify(message)+'\n');
+          const send=()=>{
+            if(reason||closed||finished)return;
+            if(signal?.aborted)return stop('workflow_parent_aborted');
+            if(Date.now()>=businessDeadlineMs)return stop('workflow_parent_deadline');
+            child.stdin.write(JSON.stringify(message)+'\n');
+          };
+          if(registerServer&&['thread/goal/set','thread/resume'].includes(message.method)){
+            checkpointWrite=registerServer(child.pid,message.params.threadId,prompt).then(send).catch(error=>{
+              const code=/^workflow_recovery_[a-z_]+$/.test(error.message)?error.message:'workflow_recovery_registration_failed';
+              if(closed)reason??=code;
+              else stop(code);
+            });
+          }else child.stdin.write(JSON.stringify(message)+'\n');
         },
         taskId,runId,businessDeadlineMs,workspace:options.cwd,prompt,onThread:session.onThread,threadId:session.threadId,
         finish(){finished=true;child.stdin.end();},fail:stop,
@@ -250,7 +294,7 @@ function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,
 
 export async function runCodexWorkflowParent({
   codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,resources,deadlineMs,cleanupDeadlineMs,signal,registerAgentRoot,
-  activityKeys=[],onActivityProgress,agentSelection,
+  activityKeys=[],onActivityProgress,agentSelection,checkpoint,registerServer,
 },{spawnProcess=spawn}={}) {
   const now=Date.now(),stopDeadline=cleanupDeadlineMs??deadlineMs;
   requireCondition(uuid.test(taskId)&&uuid.test(runId)&&Number.isSafeInteger(deadlineMs)
@@ -276,27 +320,39 @@ export async function runCodexWorkflowParent({
     return {path:reference.path,bytes};
   });
   const directory=path.join(root,'workflow-agent');
-  try{fs.mkdirSync(directory,{mode:0o700});}
+  const recovering=!!checkpoint;
+  if(recovering)requireCondition(registerServer&&privateDir(directory)===directory,'workflow_recovery_directory_invalid');
+  else try{fs.mkdirSync(directory,{mode:0o700});}
   catch(error){if(error.code==='EEXIST')throw Error('workflow_parent_already_started');throw error;}
   const frozen=path.join(directory,'frozen'),workspace=path.join(directory,'workspace');
-  for(const dir of [frozen,workspace])fs.mkdirSync(dir,{mode:0o700});
-  for(const file of files){
+  for(const dir of [frozen,workspace]){
+    if(recovering)requireCondition(privateDir(dir)===dir,'workflow_recovery_directory_invalid');
+    else fs.mkdirSync(dir,{mode:0o700});
+  }
+  if(!recovering)for(const file of files){
     const target=path.join(frozen,file.path);
     fs.mkdirSync(path.dirname(target),{recursive:true,mode:0o700});
     fs.writeFileSync(target,file.bytes,{flag:'wx',mode:0o400});
   }
   const inputPath=path.join(frozen,'workflow-run-input.json');
-  fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue,resources:projectedResources,run_insights}),{flag:'wx',mode:0o400});
+  const expectedInput=JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue,resources:projectedResources,run_insights});
+  function verifyFrozen(threadId){
+    const bind=JSON.parse(privateFile(path.join(directory,'thread.json'),4096));
+    requireCondition(bind.task_id===taskId&&bind.run_id===runId&&bind.thread_id===threadId,'workflow_recovery_thread_drift');
+    for(const file of files)frozenFile(frozen,{path:file.path,sha256:hash(file.bytes)});
+    requireCondition(privateFile(inputPath,4*maxFileBytes)===expectedInput,'workflow_recovery_input_drift');
+  }
+  if(!recovering)fs.writeFileSync(inputPath,expectedInput,{flag:'wx',mode:0o400});
   const progress = typeof onActivityProgress==='function'&&activityKeys.length
     ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。若派子 Agent，首次 task_name 使用该 Activity ID；同一步新建线程时追加 __retry_2、__retry_3 等，避开所有冻结 ID 和已用名称。主 Agent 在每项实际派给子 Agent 或亲自执行前调用 ${progressServer}.report，参数为 {id:该项 ID, action:"start"}。收到该项交接后上报 "delivered"，失败上报 "fail"。此工具只上报进度，随后继续按 Skill 执行。\n`
     : '';
-  const capabilities=await prepareCapabilities({directory,workspace,runId,deadlineMs,skill:files[0].bytes});
+  const capabilities=await prepareCapabilities({directory,workspace,runId,deadlineMs,recovering,skill:files[0].bytes});
   const reading=[
     '遵守授权边界，分段读全本步冻结 Skill，单独读取时可设 max_output_tokens=20000。核对首尾和中段，遇截断或省略须按行缩小范围从原件补读，长行按字符分段。其他工具保持短回显。',
     '从工作目录相邻的 ../frozen/workflow-run-input.json 按需提取本步所需的授权字段，不回显整份输入或凭据。核对 task_id、run_id，按索引查交接原件，缺证先回查，不能以候选 ID 代替资格或动作回执。',
   ].join('\n');
   const childInstructions=[reading,capabilities?.instructions].filter(Boolean).join('\n');
-  const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys,childInstructions);
+  const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys,childInstructions,recovering);
   const reviewPolicy=JSON.parse(fs.readFileSync(new URL('./run-review-policy.json',import.meta.url),'utf8'));
   if(capabilities)reviewPolicy.push(capabilities.instructions);
   if(agentSelection?.review_instructions)reviewPolicy.push(agentSelection.review_instructions);
@@ -318,8 +374,16 @@ export async function runCodexWorkflowParent({
         &&Buffer.byteLength(businessSocket)<=103,'workflow_parent_business_socket_invalid');
       env.FOUNDATION_BUSINESS_SOCKET=businessSocket;
     }
-    stdout=fs.openSync(transcriptPath,'wx',0o600);
-    stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
+    const openLog=file=>{
+      if(!recovering)return fs.openSync(file,'wx',0o600);
+      const fd=fs.openSync(file,fs.constants.O_WRONLY|fs.constants.O_APPEND|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+      const info=fs.fstatSync(fd);
+      if(info.isFile()&&info.nlink===1&&info.uid===process.getuid()&&!(info.mode&0o077))return fd;
+      fs.closeSync(fd);
+      throw Error('workflow_recovery_log_invalid');
+    };
+    stdout=openLog(transcriptPath);
+    stderr=openLog(path.join(directory,'stderr.log'));
     // 主线程显式回执与 App Server 的真实子线程启动互补。两者都不代替交付验收。
     const started=new Set();
     const report=progress?event=>{
@@ -329,7 +393,7 @@ export async function runCodexWorkflowParent({
       }
       onActivityProgress(event);
     }:undefined;
-    const agent_sessions=await execute({activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
+    const agent_sessions=await execute({checkpoint,registerServer,verifyFrozen,activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
       '-c','skills.include_instructions=false','-c','tool_output_token_limit=1536','--enable','multi_agent_v2',
       ...(progress?activityProgressMcpArgs(activityKeys):[]),
       'app-server','--listen','stdio://'],taskId,runId,
