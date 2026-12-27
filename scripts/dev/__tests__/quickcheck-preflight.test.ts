@@ -10,7 +10,7 @@ const packages = [
   ['apps/dashboard', 'build'],
 ] as const;
 
-function fixture(changes: string[], options: { directorFailure?: boolean; missingScript?: boolean; failure?: number; missingTool?: boolean; missingRunner?: boolean; noBase?: boolean; ownershipUnitFailure?: boolean; ownershipScannerFailure?: boolean; emptyOwnershipSuite?: boolean } = {}) {
+function fixture(changes: string[], options: { directorFailure?: boolean; missingScript?: boolean; failure?: number; missingTool?: boolean; missingRunner?: boolean; noBase?: boolean; ownershipUnitFailure?: boolean; ownershipScannerFailure?: boolean; emptyOwnershipSuite?: boolean; scopedWorktree?: boolean; invalidSyntax?: boolean; scopeSmokeFailure?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'qc-preflight-'));
   const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete env[key];
@@ -80,12 +80,22 @@ def load_tests(loader, tests, pattern):
     marker.write('scripts:ownership-scan\\n')
 raise SystemExit(${options.ownershipScannerFailure ? 19 : 0})
 `);
+    if (options.scopedWorktree) {
+      for (const path of ['scripts/ci/check-director-f1-scope.mjs','packages/brain/src/workflow-foundation/director-f1-domains.js']) {
+        mkdirSync(dirname(join(root,path)),{recursive:true}); copyFileSync(join(source,path),join(root,path));
+      }
+      const brain = JSON.parse(readFileSync(join(root,'packages/brain/package.json'),'utf8')); brain.type = 'module';
+      put('packages/brain/package.json',JSON.stringify(brain));
+      put('scripts/dev/__tests__/scoped-process-fixture.test.mjs', `import {appendFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(join(root,'marker.log'))}, 'scoped-worktree-check\\n'); process.exitCode = ${options.scopeSmokeFailure ? 1 : 0};`);
+    }
     git('init', '-q', '-b', 'main'); git('config', 'core.hooksPath', '/dev/null');
     git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid');
     git('add', '.'); git('commit', '-qm', 'base');
     if (!options.noBase) git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    if (options.scopedWorktree) git('checkout','-qb','cp-f1scope-v1-worktree_tests-0123456789abcdef');
     for (const path of changes) {
       if (path.endsWith('.test.mjs')) {
+        if (options.invalidSyntax) { put(path, 'this is invalid javascript !'); continue; }
         put(path, `import {appendFileSync} from 'node:fs';
           appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, 'changed-test\\n');
           process.exitCode = ${options.failure || 0};`);
@@ -101,6 +111,22 @@ raise SystemExit(${options.ownershipScannerFailure ? 19 : 0})
 }
 
 describe('quickcheck 快速准备检查，完整单测由GitHub必需检查负责', () => {
+  it('受限工作树测试校验冻结域、语法并运行隔离入口', () => {
+    const result=fixture(['scripts/dev/__tests__/accepted-worktree.test.mjs'],{scopedWorktree:true});
+    expect(result.status,result.stdout+result.stderr).toBe(0);
+    expect(result.markers).toEqual(['scoped-worktree-check']);
+    expect(result.stdout).toContain('完整测试由必需 CI 验证');
+  });
+  it('受限路径、语法或隔离入口出错时阻止交付', () => {
+    for (const [paths,options] of [
+      [['scripts/outside.js'],{scopedWorktree:true}],
+      [['scripts/dev/__tests__/accepted-worktree.test.mjs'],{scopedWorktree:true,invalidSyntax:true}],
+      [['scripts/dev/__tests__/accepted-worktree.test.mjs'],{scopedWorktree:true,scopeSmokeFailure:true}],
+    ] as const) {
+      const result=fixture([...paths],options);
+      expect(result.status,result.stdout+result.stderr).not.toBe(0);
+    }
+  });
   it.each(packages)('仅运行改动包 %s 的 npm run %s', (path, script) => {
     const result = fixture([`${path}/changed.txt`]);
     expect(result.status, result.stdout + result.stderr).toBe(0);

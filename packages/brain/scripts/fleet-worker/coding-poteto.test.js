@@ -189,6 +189,27 @@ describe('正式 Poteto Launcher',()=>{
       });
     }
   });
+  it.each([['current', true], ['legacy', true], ['current', false], ['legacy', false]])('受限 %s 启动器（范围绑定：%s）为原版剧本准备只读镜像和私有临时目录', async (version, scoped) => {
+    let launch = launchPoteto;
+    if (version === 'legacy') {
+      const filename = join(dirname(fileURLToPath(import.meta.url)), 'coding-poteto.cjs');
+      const source = execFileSync('git', ['show', 'ecbcd50c:packages/brain/scripts/fleet-worker/coding-poteto.cjs'], {encoding:'utf8'});
+      const legacy = new Module(filename); legacy.filename = filename; legacy.paths = Module._nodeModulePaths(dirname(filename));
+      legacy._compile(source, filename); launch = legacy.exports.launchPoteto;
+    }
+    await fixture(async ({requestFile,options,modelOutput}) => {
+      expect(await launch(requestFile,options)).toBe(0);
+      const model = JSON.parse(readFileSync(modelOutput,'utf8'));
+      expect(model.args).toContain(`shell_environment_policy.set.TMPDIR=${JSON.stringify(join(model.worktreeRoot,'.scope-tmp'))}`);
+      expect(model.args).toContainEqual(expect.stringMatching(/^shell_environment_policy\.set\.PATH=/));
+      expect(model.args).toContainEqual(expect.stringMatching(/^shell_environment_policy\.set\.SHELL=/));
+      expect(model.args.at(-1)).toContain('cursor-team-kit/skills/deslop/SKILL.md');
+      const adapter = join(dirname(requestFile),'.poteto-adapter');
+      const source = join(adapter,'.pstack-home/.local/share/pstack-upstream-20261108');
+      expect(execFileSync('git',['-C',source,'show','FETCH_HEAD:cursor-team-kit/skills/deslop/SKILL.md'],{encoding:'utf8'})).toBe('fixture original');
+      if (scoped) expect(model.args.some(arg=>arg.startsWith('permissions=') && arg.includes('":read-only"'))).toBe(true);
+    }, {scoped});
+  });
   registeredProductCases(fixture, launchPoteto);
   it('Toonflow 正式 Shell 首轮使用产品锁的 dev、ship 和 Watchdog，子 shell 能验证隔离源', async () => {
     await fixture(async ({requestFile,options,repo,worktrees,modelOutput,skills,skillFiles}) => {

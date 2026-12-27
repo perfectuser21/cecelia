@@ -57,6 +57,26 @@ fi
 
 echo -e "📂 改动文件数：$(echo "$CHANGED_FILES" | grep -c . 2>/dev/null || echo 0)\n"
 
+# 受限工作树测试只做可在沙箱内执行的准备验证，完整进程保护回归仍由必需 CI 执行。
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+if [[ "$branch" =~ ^cp-f1scope-v1-worktree_tests-[a-f0-9]{16}$ ]]; then
+  head_sha=$(git rev-parse HEAD) || exit 1
+  F1_SCOPE_BRANCH="$branch" F1_SCOPE_BASE="$BASE_REF" F1_SCOPE_HEAD="$head_sha" \
+    F1_SCOPE_RULES_PATH="$REPO_ROOT/packages/brain/src/workflow-foundation/director-f1-domains.js" \
+    node scripts/ci/check-director-f1-scope.mjs || exit 1
+  while IFS= read -r path; do
+    [[ -f "$path" && ! -L "$path" ]] || { echo '[QuickCheck] 测试文件缺失或不是普通文件' >&2; exit 1; }
+    case "$path" in
+      *.test.mjs) node --check "$path" || exit 1 ;;
+      *.test.sh) bash -n "$path" || exit 1 ;;
+      *) echo '[QuickCheck] 受限测试类型无效' >&2; exit 1 ;;
+    esac
+  done <<< "$CHANGED_FILES"
+  node --test scripts/dev/__tests__/scoped-process-fixture.test.mjs || exit 1
+  echo -e "${GREEN}${BOLD}✅ 受限工作树测试准备检查通过；完整测试由必需 CI 验证${RESET}\n"
+  exit 0
+fi
+
 PASS=true
 
 # 直接使用真实命令的退出状态；缺脚本、缺工具和异常均不能放行。

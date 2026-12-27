@@ -32,7 +32,7 @@ target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes((root / entry['source']).read_bytes())
 `;
 
-export async function fixture(run, { workspace = false, toonflow = false, registered = null } = {}) {
+export async function fixture(run, { workspace = false, toonflow = false, registered = null, scoped = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-production-launcher-')));
   const release = join(root,'release'), repo = join(root,'implementation'), worktrees = join(root,'worktrees');
   const account = join(root,'auth'), skills = join(root,'skills'), home = join(root,'home'), config = join(root,'authority');
@@ -45,7 +45,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
   const modelOutput = join(runDir,'model.json');
   const done = () => existsSync(modelOutput);
   let currentRunId=job.run_id;
-  let scopeAuthority = true;
+  let scopeAuthority = true, scopedAuthority = null;
   let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: 'brain-tick-7' };
   let binding = { base_repo: job.repo, branch: job.branch };
   const brain = createServer((_req,res)=>{
@@ -63,7 +63,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
       result.ship_terminal = { ...identity, pr_state: 'MERGED', merge_sha: 'd'.repeat(40), pending_criteria: [] };
     }
     res.end(JSON.stringify({id:job.task_id, status:done()?'completed':'in_progress', ...task,
-      ...(scopeAuthority ? {director_scope_authority:{run_id:currentRunId,scope:null}} : {}),
+      ...(scopeAuthority ? {director_scope_authority:{run_id:currentRunId,scope:scopedAuthority}} : {}),
       payload:{current_run_id:currentRunId,...binding}, description:'保留原任务执行',
       result}));
   });
@@ -78,6 +78,23 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
     };
     for (const file of RECEIPT_FILES) files['packages/brain/' + file] = readFileSync(join(source,'packages/brain',file));
     const git = (cwd,args) => execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-C',cwd,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+    if (cecelia) {
+      const upstream = join(home, '.local/share/pstack-upstream-20261108');
+      mkdirSync(upstream,{recursive:true}); git(upstream,['init','-q','-b','main']);
+      for (const file of ['pstack/skills/poteto-mode/SKILL.md','pstack/skills/poteto-mode/worker.md','pstack/skills/poteto-mode/playbooks/bug-fix.md','cursor-team-kit/skills/deslop/SKILL.md']) {
+        mkdirSync(dirname(join(upstream,file)),{recursive:true}); writeFileSync(join(upstream,file),'fixture original');
+      }
+      git(upstream,['add','.']); git(upstream,['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','pstack fixture']);
+      const revision = git(upstream,['rev-parse','HEAD']);
+      files['scripts/ensure-skills-source.sh'] += `printf '%s' '${JSON.stringify({repository:'cursor/plugins',revision})}' > "$1/.claude/skills/dev/pstack.lock.json"\n`;
+    }
+    if (scoped) {
+      task = {...task,area_id:'bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358',project_id:'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1'};
+      const requestId = randomUUID();
+      scopedAuthority = {resolver:'director-cecelia-f1-v1',status:'frozen',domain:'ci_tests',domain_version:1,request_id:requestId,
+        exact_paths:['scripts/ci/__tests__/basic-workflow.test.mjs','scripts/ci/__tests__/basic-concurrency.test.mjs'],path_prefixes:['scripts/ci/__tests__/director-ci/']};
+      binding = {...binding,director_request_id:requestId,director_coding_scope:scopedAuthority,depends_on:[]};
+    }
     const skillFiles = ['dev/SKILL.md', 'engine-ship/SKILL.md', 'engine-pr-watchdog/SKILL.md'];
     let toonflowPin;
     if (toonflow || registered) {
@@ -139,6 +156,10 @@ else:
     const commit=git(release,['rev-parse','HEAD']);
     git(repo,['init','-q','-b', registered ? 'release/active' : toonflow ? 'master' : 'main']);
     let skillsRevision;
+    if (scoped) {
+      for (const file of scopedAuthority.exact_paths) { mkdirSync(dirname(join(repo,file)),{recursive:true}); writeFileSync(join(repo,file),'fixture'); }
+      writeFileSync(join(repo,'.gitignore'),'node_modules/\n'); git(repo,['add','.']);
+    }
     if (registered) {
       mkdirSync(join(repo,'.claude/skills/dev'),{recursive:true});
       writeFileSync(join(repo,'.claude/skills/dev/SKILL.md'),'product-controlled dev');
