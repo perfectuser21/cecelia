@@ -225,11 +225,13 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   ];
   const tasks = [];
   for (const [title, goal] of goals) {
-    const request = { kind: 'coding', request_id: randomUUID(), area_id, project_id, title, goal, depends_on: [] };
+    const request = { kind: 'coding', request_id: randomUUID(), area_id, project_id, title, goal, depends_on: [],
+      model:'gpt-6.1-terra', reasoning_effort:'medium', coding_task_type:'test' };
     const result = (await fixture.request('/workflow-foundation/director/requests', request)).body;
     expect(result).toMatchObject({ outcome: 'queued' });
     const { rows: [task] } = await pool.query('SELECT * FROM tasks WHERE id=$1', [result.task_id]);
     expect(task.payload.director_coding_scope.status).toBe('frozen');
+    expect(task.payload).toMatchObject({model:'gpt-6.1-terra',reasoning_effort:'medium',coding_task_type:'test'});
     tasks.push(task);
   }
   expect(tasks.map(task => task.payload.director_coding_scope.domain)).toEqual(['ci_tests', 'worktree_tests']);
