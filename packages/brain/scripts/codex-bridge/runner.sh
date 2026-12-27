@@ -193,7 +193,7 @@ coding_pathway_context() {
         echo '首次登记 coding_pathway_selection.actor 必须原样使用原单 claimed_by，不得填 codex:<current_run_id>。领取者为空、与本次派工或已冻结的身份不一致时停止写入并报告。'
         echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。'
         echo '用户叫停、失权、授权不足或需产品决策时停机。'
-        coding_task_scope_context
+        [[ "$DRY_RUN" == true ]] || coding_task_scope_context
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。PR 目标为该默认分支。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
         fi
@@ -408,7 +408,7 @@ while true; do
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
         CODEX_TURN_ARGS+=(-c "model_reasoning_effort=\"${CODEX_REASONING_EFFORT}\"")
     fi
-    prepare_f1_scope_policy || exit 1
+    [[ "$SKILL" != dev || -z "$TASK_ID" ]] || prepare_f1_scope_policy || exit 1
     if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
         SHIPPING_TURN=$(mktemp -d "$SHIPPING_RUN_ROOT/.shipping-turn.XXXXXXXX")
         CODEX_TURN_ARGS+=(--output-last-message "$SHIPPING_TURN/final.json")
