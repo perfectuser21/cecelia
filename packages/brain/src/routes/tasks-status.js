@@ -76,7 +76,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
 
     // Get current task
     const taskResult = await pool.query(
-      `SELECT id, status, claimed_by, executor_kind, task_type, description, project_id,
+      `SELECT id, status, claimed_by, executor_kind, task_type, title, description, project_id, area_id,
               payload->>'orchestrator' AS orchestrator,
               payload->>'review_required' AS review_required_raw,
               review_status, pr_url, pr_merged_at, payload, result

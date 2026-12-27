@@ -1,3 +1,8 @@
+import { pathToFileURL } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { isDeepStrictEqual } from 'node:util';
 import { commerceReads, isCommerce } from './director-commerce.js';
 import { z } from 'zod';
 import { projectTools } from './director-projects.js';
@@ -20,7 +25,7 @@ async function request(env, path, body, method = body ? 'POST' : 'GET') {
   return response.json();
 }
 
-export function managementTools(env) {
+export function managementTools(env, verifiedCompletion) {
   if (env.DIRECTOR_MANAGEMENT_READS !== '1') return {};
   const areaId = uuid.parse(env.DIRECTOR_AREA_ID).toLowerCase();
   const send = request.bind(null, env);
@@ -36,6 +41,21 @@ export function managementTools(env) {
     const row = await get('tasks/' + uuid.parse(id) + (includeMerge ? '?director_project=' + projectId : ''));
     if (row.id !== id || row.project_id !== projectId || (row.area_id != null && row.area_id !== areaId)) {
       throw new Error('任务归属不符');
+    }
+    if (verifiedCompletion && includeMerge) {
+      if (row.payload?.director_request !== true || !row.payload.director_request_id ||
+          Object.hasOwn(row.payload, 'director_read_policy') || row.status !== 'in_progress' ||
+          row.result?.director_delivery || !row.director_merge) throw new Error('不允许机器读取');
+      for (const name of ['ship_terminal', 'handoff']) {
+        const checked = verifiedCompletion[name];
+        const saved = row.result[name];
+        const prior = name === 'ship_terminal' && Array.isArray(saved?.pending_criteria)
+          ? { ...saved, pending_criteria: [] } : saved;
+        if (checked?.task_id !== id || (prior != null && !isDeepStrictEqual(prior, checked))) {
+          throw new Error('任务终态与已核验交接冲突');
+        }
+        row.result[name] = checked;
+      }
     }
     return row;
   }
@@ -69,4 +89,29 @@ export function registerManagement(server, registry) {
       }
     });
   }
+}
+
+export async function readPrivateResult({ request, completion }, env) {
+  if (request.name !== 'get_task_result' || request.arguments.automation || !completion) throw new Error('读取范围不符');
+  const { get_task_result } = managementTools(env, completion);
+  const server = new McpServer({ name: 'cecelia-director', version: '1.0.0' });
+  registerManagement(server, { get_task_result });
+  const client = new Client({ name: 'machine_consumer', version: '1' });
+  const [caller, receiver] = InMemoryTransport.createLinkedPair();
+  await server.connect(receiver);
+  try {
+    await client.connect(caller);
+    const reply = await client.callTool(request);
+    if (reply.isError || reply.content?.length !== 1 || reply.content[0].type !== 'text') throw new Error('机器读取失败');
+    return reply.content[0].text;
+  } finally {
+    await client.close();
+    await server.close();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let input = '';
+  for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
+  process.stdout.write(await readPrivateResult(JSON.parse(input), process.env));
 }

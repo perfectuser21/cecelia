@@ -1,3 +1,4 @@
+import { verifyMachineAuthority } from './director-machine-cases.js';
 import { reservedRequestId, verifyF1Dispatch } from './director-f1-cases.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -492,7 +493,7 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
   } });
   expect(forged.isError).toBe(true);
 });
-
+it('正式入口仅为授权 F1 新单冻结独立机器验收资格', () => verifyMachineAuthority(fixture));
 it('正式入口冻结两份 F1 回执，选取与原子认领均重验当前授权和在途任务', async () => {
   repository = createIntakeRepositoryFixture();
   await verifyF1Dispatch(fixture, repository, enableManagedCodingDispatch);

@@ -20,19 +20,14 @@ import { routeWork } from './work-router.js';
 import { assertInvestigationMapOwnership } from './lib/coding-investigation-relay.js';
 import { continuationSourcePrefix, trustedInvestigationContinuation, investigationSourcePrefix, trustedCodingInvestigation } from './lib/coding-investigation-contract.js';
 import { isCanonicalTaskBranch } from './orchestrator/workspace-spec.js';
-import {
-  assertRouteSnapshotLaunchAuthority,
-  MAP_SCOPE_VALIDATION_VERSION,
-} from './orchestrator/route-snapshot-authority.js';
+import { assertRouteSnapshotLaunchAuthority, MAP_SCOPE_VALIDATION_VERSION } from './orchestrator/route-snapshot-authority.js';
 import { REANCHOR_EVIDENCE_KEYS } from './orchestrator/preflight/base-sha-reanchor.js';
 import { assertTaskKind, deriveTaskKind } from './lib/task-kind.js';
 import { assertScriptPayloadForType } from './lib/script-task-spec.js';
 import { assertTaskTypeHasExecutor, normalizeBorrowedTaskType } from './lib/dispatch-route.js';
 import { getCachedConfig } from './task-type-config-cache.js';
 import { assertGoalIsKeyResult } from './lib/goal-guard.js';
-import {
-  assertOwnerDecisionProtocol, openOwnerDecisionPendingAction, OWNER_DECISION_REASON,
-} from './lib/owner-decision.js';
+import { assertOwnerDecisionProtocol, openOwnerDecisionPendingAction, OWNER_DECISION_REASON } from './lib/owner-decision.js';
 import { addTaskDependencies } from './lib/task-dependencies.js';
 
 const { TOONFLOW, hasToonflowCodingScope, matchesToonflowCodingPayload } = managedRepositories;
@@ -42,9 +37,7 @@ export const trustedDirectorCodingScope = Symbol('trustedDirectorCodingScope');
 function canonicalJson(value) {
   if (Array.isArray(value)) return value.map(canonicalJson);
   if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.keys(value).sort().map((key) => [key, canonicalJson(value[key])]),
-    );
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalJson(value[key])]));
   }
   return value;
 }
@@ -243,7 +236,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       decision.evidence = { ...decision.evidence, coding_investigation_task_id: request.parent_task_id,
         ...(targetScope && { toonflow_target_scope: targetScope }) };
     }
-    const directorScope = options[trustedDirectorCodingScope];
+    const { directorScope, machine } = options[trustedDirectorCodingScope] ?? {};
     if (directorScope !== undefined) {
       const directorIdentity = directorScope.status === 'frozen' && decision.repo === 'cecelia'
         ? { base_repo: 'perfectuser21/cecelia', base_ref: 'refs/heads/main' } : {};
@@ -439,6 +432,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       ],
     );
     const taskId = taskResult.rows[0].id;
+    if (machine) decision.evidence.director_machine = { ...machine, task_id: taskId };
     const receiptResult = await client.query(
       `INSERT INTO work_routing_receipts (task_id,source,source_id,work_kind,change_kind,pipeline,canonical_task_type,default_execution_profile,execution_profile_override,repo,map_scope,impact_contract_required,orchestrator,router_version,route_reason,evidence,map_scope_validation_version,direct_contract_seed,created_at,audio_source_plan_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`,

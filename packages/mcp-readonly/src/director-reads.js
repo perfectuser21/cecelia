@@ -50,11 +50,18 @@ const terminal = identity.extend({
 
 const mergedCandidate = z.object({ head_sha: sha, merge_sha: sha, pr_number: z.int().positive() });
 const automation = z.strictObject({ ...mergedCandidate.shape, director_sha: sha });
-const receipt = z.object({
-  mode: z.literal('authorized_automation').optional(),
+const delivery = z.object({
   task_id: id, project_id: id, head_sha: sha, merge_sha: sha, receipt_id: z.uuid(),
   delivered_at: z.iso.datetime({ offset: true }), channel: z.literal('project_task'),
 });
+
+const receipt = z.union([
+  delivery.extend({ mode: z.literal('authorized_automation').optional() }),
+  delivery.extend({
+    mode: z.literal('machine_consumer'), user_read: z.literal(false), director_sha: sha,
+    pr_number: z.int().positive(), result_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+]);
 
 const publicReasons = new Set([
   'project_director', 'needs_review', 'dependency_failed', 'dependency_blocked', 'map_stale',
@@ -178,6 +185,8 @@ function deliveryResult(row) {
     const r = receipt.parse(row.result.director_delivery);
     if (r.task_id !== row.id || r.project_id !== row.project_id || r.head_sha !== c.head_sha ||
         r.merge_sha !== result.ship_terminal?.merge_sha) throw new Error('投递回执归属不匹配');
+    if (r.mode === 'machine_consumer' && (r.pr_number !== c.pr_number || result.ship_terminal.pending_count !== 0 ||
+        result.handoff?.verdict !== 'PASS' || result.handoff.task_id !== row.id)) throw new Error('机器验收缺少完整交付');
     result.director_delivery = r;
   }
   if (!result.handoff?.task_id || !result.handoff.verdict) result.missing.push('handoff');
@@ -221,7 +230,7 @@ export function readTools({ areaId, get, project, task }) {
       },
     },
     get_task_result: {
-      description: '读取项目任务的时间、候选、合并版本、交接、投递回执和缺项。自动化验收须有服务端对该项目、任务和候选的明确授权，调用方用 automation 指定预期候选和运行版本。要求原工作区读取时须由原工作区调用。投递不证明对话已读或界面已唤醒。',
+      description: '读取项目任务的时间、候选、合并版本、交接、投递回执和缺项。自动化验收须有服务端对该项目、任务和候选的明确授权，调用方用 automation 指定预期候选和运行版本。要求原工作区读取时须由原工作区调用。机器验收仅表示独立进程已读取。投递不证明对话已读或界面已唤醒。',
       inputSchema: z.strictObject({ ...taskRef, automation: automation.optional() }),
       async run({ project_id, task_id, automation }) {
         const row = await task(project_id, task_id, true);

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { requiresDirectorRead, shippingTerminalMatches } from './shipping-evidence.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -90,7 +91,7 @@ test "$root" = "$(readlink -f /opt/cecelia-director/current)"`;
   };
 }
 
-export async function verifyDirectorDelivery(task, pr, { changes = changed, observe = readCurrent } = {}) {
+export async function verifyDirectorDelivery(task, pr, { changes = changed, observe = readCurrent, machine } = {}) {
   const merge = pr.mergeCommit?.oid;
   const touched = await changes(merge).catch(() => refuse('DIRECTOR_SCOPE_UNKNOWN'));
   if (!touched && !requiresDirectorRead(task)) return null;
@@ -98,7 +99,7 @@ export async function verifyDirectorDelivery(task, pr, { changes = changed, obse
   if (!uuid.test(task.id) || !uuid.test(task.project_id) || candidate?.task_id !== task.id
     || candidate.repo !== 'perfectuser21/cecelia' || candidate.head_sha !== pr.headRefOid
     || candidate.pr_url !== pr.url || !sha.test(merge) || !sha.test(pr.headRefOid)) refuse('DIRECTOR_REQUEST_MISMATCH');
-  const { version, events } = await observe(task.id).catch(() => refuse('DIRECTOR_READBACK_UNAVAILABLE'));
+  const { version, invocation, events } = await observe(task.id).catch(() => refuse('DIRECTOR_READBACK_UNAVAILABLE'));
   if (!sha.test(version) || (touched && version !== merge)) refuse('DIRECTOR_VERSION_MISMATCH');
   const allowAutomation = automationAllowed(task, candidate);
   const event = events.findLast(row => row.task_id === task.id && row.project_id === task.project_id
@@ -106,6 +107,9 @@ export async function verifyDirectorDelivery(task, pr, { changes = changed, obse
     && row.merge_sha === merge && row.director_sha === version
     && row.head_sha === candidate.head_sha && row.pr_number === candidate.pr_number && uuid.test(row.receipt_id)
     && Date.parse(row.delivered_at) >= Date.parse(pr.mergedAt) && Date.parse(row.delivered_at) <= Date.now());
+  if (!event && machine && task.payload?.director_request === true && task.payload.director_read_policy == null) {
+    return machine({ version, invocation });
+  }
   if (!event) refuse('DIRECTOR_RESULT_READ_REQUIRED');
   return { director_delivery: {
     task_id: task.id, project_id: task.project_id, head_sha: candidate.head_sha, merge_sha: merge,
@@ -117,9 +121,33 @@ export async function verifyDirectorDelivery(task, pr, { changes = changed, obse
 export async function directorCompletion(task, pr, patch, verifyDirector = verifyDirectorDelivery, options = {}) {
   const required = requiresDirectorRead(task);
   if (!required && !pr.url.startsWith('https://github.com/perfectuser21/cecelia/pull/')) return null;
-  const receipt = await verifyDirector(task, pr);
+  let completion;
+  const checked = () => completion ??= prepareCompletion(task, pr, patch, options);
+  const machine = options.db && (async runtime => {
+    const { machineAuthority } = await import('./director-machine-authority.js');
+    const grant = await machineAuthority(options.db, task);
+    if (!grant) refuse('DIRECTOR_RESULT_READ_REQUIRED');
+    if (pr.state !== 'MERGED' || pr.baseRefName !== 'main' || pr.isCrossRepository !== false
+      || pr.headRefName !== task.payload.branch || !(Date.parse(pr.mergedAt) <= Date.now())) {
+      refuse('DIRECTOR_REQUEST_MISMATCH');
+    }
+    const evidence = checked();
+    const { readMachineResult } = await import('./director-machine-read.js');
+    const delivery = await readMachineResult(task, pr, { ...runtime, completion: evidence })
+      .catch(() => refuse('DIRECTOR_MACHINE_READ_FAILED'));
+    if (!isDeepStrictEqual(grant, await machineAuthority(options.db, task))) refuse('DIRECTOR_MACHINE_REVOKED');
+    const director_delivery = { ...delivery, decision_id: grant.decision_id, request_hash: grant.request_hash };
+    await options.db.query(`INSERT INTO task_events(task_id,event_type,payload)
+      VALUES ($1,'director_machine_consumed',$2::jsonb)`, [task.id, director_delivery]);
+    return { director_delivery };
+  });
+  const receipt = machine ? await verifyDirector(task, pr, { machine }) : await verifyDirector(task, pr);
   if (!receipt && !required) return null;
   if (!receipt?.director_delivery) refuse('DIRECTOR_DELIVERY_MISSING');
+  return { director_delivery: receipt.director_delivery, ...checked() };
+}
+
+function prepareCompletion(task, pr, patch, options) {
   if (options.recoverManagedHandoff && !patch?.handoff && !task.result?.handoff) {
     const acceptance = task.result?.coding_pathway_selection?.acceptance;
     const evidence = task.result?.ship_candidate?.dod_evidence;
@@ -137,7 +165,7 @@ export async function directorCompletion(task, pr, patch, verifyDirector = verif
         docs: task.result.ship_candidate.evidence?.map(item => item?.path).filter(Boolean) },
     }) };
   }
-  return { director_delivery: receipt.director_delivery, ...checkDirectorHandoff(task, pr, patch) };
+  return checkDirectorHandoff(task, pr, patch);
 }
 
 export function checkDirectorHandoff(task, pr, patch) {

@@ -239,15 +239,18 @@ async function reconcileVerifiedMergeInner({
   if (direct) {
     Object.assign(mergeResult, checkDirectorHandoff(initial, observed, mergeResult));
     receipt.previous_terminal = original.result.ship_terminal;
-  } else {
-    Object.assign(mergeResult, await directorCompletion(initial, observed, mergeResult, verifyDirector,
-      { recoverManagedHandoff: managedDelivery }));
+  } else if (!managedDelivery) {
+    Object.assign(mergeResult, await directorCompletion(initial, observed, mergeResult, verifyDirector));
   }
   const client = await pool.connect();
   let completed;
   try {
     await client.query('BEGIN');
-    if (managedDelivery) await verifyManagedDelivery(client, initial, { lock: true, snapshot });
+    if (managedDelivery) {
+      await verifyManagedDelivery(client, initial, { lock: true, snapshot });
+      Object.assign(mergeResult, await directorCompletion(initial, observed, mergeResult, verifyDirector,
+        { recoverManagedHandoff: true, db: client }));
+    }
     let recovery;
     if (historical) {
       const locked = await lockBlockedMerge(client, historyGrant);

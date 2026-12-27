@@ -30,7 +30,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
       if (status !== undefined) {
         const current = await pool.query(
           `SELECT id, status, claimed_by, executor_kind, payload, result,
-                  task_type, description, project_id,
+                  task_type, title, description, project_id, area_id,
                   payload->>'review_required' AS review_required_raw, review_status, pr_url, pr_merged_at,
                   EXISTS (
                     SELECT 1 FROM harness_gaps
@@ -90,6 +90,11 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
             return res.status(422).json({code:'REVIEW_NOT_APPROVED',error:'完成前必须通过审核'});
           }
           stageResult = (await verifyTaskCompletionPr(currentTask, req.body, {workspace:{db:pool}}))?.stageResult;
+          if (stageResult?.director_delivery?.mode === 'machine_consumer' &&
+              ((title !== undefined && title !== currentTask.title) ||
+               (description !== undefined && description !== currentTask.description))) {
+            return res.status(422).json({ code: 'DIRECTOR_REQUEST_MISMATCH' });
+          }
         }
         if (isRelayTerminalStatus(status) && currentTask.status !== status
           && (status !== 'completed' || !usesShippingEvidence(currentTask.result))) {
