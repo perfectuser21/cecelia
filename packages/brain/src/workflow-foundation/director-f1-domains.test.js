@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { automaticF1Domain, disjointF1Paths } from './director-f1-domains.js';
 
 describe('Director F1 自动功能域', () => {
-  const ci = { title: 'CI 检查', goal: '仅改 Cecelia 的 CI/CD 工作流、专用脚本及对应测试，不改工作树治理。核对重复执行。', depends_on: [] };
-  const tree = { title: '工作树盘点', goal: '仅改 Cecelia 的 Git worktree 治理工具及专属测试，不改 CI/CD。盘点历史存量。', depends_on: [] };
+  const ci = { title: 'CI 检查', goal: '修复 CI 工作流失败。', depends_on: [] };
+  const tree = { title: '工作树盘点', goal: '修复工作树治理。', depends_on: [] };
   it('识别明确互斥的受控域', () => {
     expect(automaticF1Domain(ci)?.name).toBe('ci');
     expect(automaticF1Domain(tree)?.name).toBe('worktree');
@@ -34,6 +34,19 @@ describe('Director F1 自动功能域', () => {
     expect(automaticF1Domain({ title:'修复任务',goal:'修复 CI 工作流，依赖数据库迁移完成',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'修复任务',goal:'数据库迁移完成之后修复 CI 工作流',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'修复任务',goal:'待数据库迁移成功后修复 CI 工作流',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'修复任务',goal:'等上游 PR 合入后修复 CI 工作流',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'修复任务',goal:'迁移落地以后修复 CI 工作流',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'修复任务',goal:'修复 CI 工作流、部署脚本',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'修复任务',goal:'修复 CI 工作流和发布脚本',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'修复任务',goal:'修复 CI 工作流，完善部署脚本',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'CI 测试',goal:'补充 CI 回归测试，清理环境',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'CI 测试',goal:'补充 CI 回归测试并清理环境',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'测试任务',goal:'补充 CI 测试并优化登录页面',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'测试任务',goal:'补充 CI 测试。覆盖场景，顺便优化登录页面',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'测试任务',goal:'补充 CI 测试。覆盖场景，优化登录页面',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'测试任务',goal:'补充 CI 测试，验证上游 PR 落地才执行',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'测试任务',goal:'补充 CI 测试及登录页面测试',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'测试任务',goal:'补充 CI 测试，补支付模块测试',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'修复任务',goal:'修复 CI 工作流（同步更新数据库脚本）',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'修复任务',goal:'修复 CI 工作流，维护数据库配置',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ ...ci, depends_on: ['a'] })).toBeNull();
@@ -41,8 +54,8 @@ describe('Director F1 自动功能域', () => {
   it('精确路径与前缀重叠时不能并发', () => {
     expect(disjointF1Paths({ exact_paths: ['scripts/ci/a'], path_prefixes: [] }, automaticF1Domain(ci))).toBe(false);
     expect(disjointF1Paths({ exact_paths: ['other'], path_prefixes: ['scripts/'] }, automaticF1Domain(ci))).toBe(false);
-    const ciTests = automaticF1Domain({title:'CI 测试',goal:'补充 CI 回归测试',depends_on:[]});
-    const treeTests = automaticF1Domain({title:'工作树测试',goal:'补充工作树回归测试',depends_on:[]});
+    const ciTests = automaticF1Domain({title:'CI 测试',goal:'补充 CI 并发回归测试',depends_on:[]});
+    const treeTests = automaticF1Domain({title:'工作树测试',goal:'补充工作树回收测试',depends_on:[]});
     expect(disjointF1Paths(automaticF1Domain(ci), ciTests)).toBe(false);
     expect(disjointF1Paths(automaticF1Domain(tree), treeTests)).toBe(false);
   });
@@ -51,7 +64,7 @@ describe('Director F1 自动功能域', () => {
 describe('冻结写集核验', () => {
   it('拒绝域外及不安全路径，包括重命名旧路径', async () => {
     const { f1WriteSetContains } = await import('./director-f1-domains.js');
-    const scope = automaticF1Domain({title:'CI 检查',goal:'验证 CI 的检查',depends_on:[]});
+    const scope = automaticF1Domain({title:'CI 检查',goal:'修复 CI 工作流',depends_on:[]});
     expect(f1WriteSetContains(scope, ['scripts/ci/a.mjs', '.github/workflows/ci.yml'])).toBe(true);
     expect(f1WriteSetContains(scope, ['scripts/ci/a.mjs', 'scripts/dev/worktree/x'])).toBe(false);
     expect(f1WriteSetContains(scope, ['scripts/ci/../dev/worktree/x'])).toBe(false);

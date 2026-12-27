@@ -24,39 +24,36 @@ export function automaticF1Domain(request) {
   if (!Array.isArray(request?.depends_on) || request.depends_on.length !== 0
     || typeof request.goal !== 'string' || typeof request.title !== 'string') return null;
   const removeExclusions = value => value.replace(/不(?:改|修改|涉及)\s*(?:Git\s*)?(?:工作树(?:治理)?|worktree|CI\s*(?:\/\s*CD)?|版本(?:声明|号)?)/giu, '');
-  const goal = removeExclusions(request.goal.normalize('NFKC'));
-  let text = removeExclusions(`${request.title}。${request.goal}`.normalize('NFKC'));
-  text = text.replace(/[（(]([^()（）]*)[)）]/gu, (whole, content) =>
-    /(?:改|修改|调整|修复|新增|删除|重构|变更|更新|维护|迁移|测试|检查|验证|核验)/u.test(content) ? whole : '');
-  if (!/(?:改|修改|调整|修复|优化|验证|核验|检查|盘点|治理|测试|补)/u.test(text)
-    || /(?:版本声明|版本号|版本同步|(?:更新|修改|调整|升级|变更).{0,6}版本)/u.test(text)
-    || /(?:依赖|前提|等待|待.{0,30}(?:后|完成|成功)|(?:完成|结束|通过|成功|合并|发布)(?:之)?后|之后再|随后|先.{0,25}(?:再|后))/u.test(text)) return null;
-  const domains = [
-    [CI, /\bCI(?:\s*\/\s*CD)?\b/iu],
-    [WORKTREE, /(?:工作树|\bworktree\b)/iu],
-  ].filter(([, pattern]) => pattern.test(text));
+  const goal = request.goal.normalize('NFKC').trim();
+  const text = removeExclusions(`${request.title}。${goal}`.normalize('NFKC'));
+  if (/(?:依赖|前提|等待|上游|才执行|(?:待|等).{0,30}(?:后|再|才|完成|成功)|(?:完成|结束|通过|成功|合并|合入|发布)(?:之|以)?后|之后|以后|随后|先.{0,25}(?:再|后|才))/u.test(text)
+    || /(?:版本声明|版本号|版本同步|(?:更新|修改|调整|升级|变更).{0,6}版本)/u.test(text)) return null;
+  if (/(?:数据库|迁移|共享配置|前端|后端|凭据|网络配置|部署脚本|发布脚本|登录页面|支付模块)/u.test(text)) return null;
+  const domains = [[CI, /\bCI(?:\s*\/\s*CD)?\b/iu], [WORKTREE, /(?:工作树|\bworktree\b)/iu]]
+    .filter(([, pattern]) => pattern.test(text));
   if (domains.length !== 1) return null;
-  if (/(?:更新|维护|修改|调整|迁移|新增|删除|创建|修复).{0,16}(?:数据库|共享配置|前端|后端|凭据|网络配置)/u.test(text)) return null;
-  const target = domains[0][0] === CI ? /\bCI(?:\s*\/\s*CD)?\b/iu : /(?:工作树|\bworktree\b)/iu;
-  const detail = domains[0][0] === CI ? /(?:测试|用例|回归|检查|工作流|脚本|并发|触发|编辑|重复)/u
-    : /(?:测试|用例|回归|盘点|治理|回收|分支|工作树|worktree|脚本|工具)/iu;
-  const intent = /(?:改|修改|调整|修复|优化|验证|核验|检查|盘点|治理|测试|补)/u;
-  if (!goal.split(/[。;,]/u).some(clause => target.test(clause) && detail.test(clause) && intent.test(clause))) return null;
-  if (/(?:工作树|\bworktree\b|\bCI\b).{0,16}(?:及|和|与|以及)(?:共享|配置|数据库|前端|后端|部署|版本)/iu.test(text)) return null;
-  if (/(?:还要|还需|另外|再|并(?!发)|同时还).{0,12}(?:修复|修改|重构|调整|变更|改进|更新|维护|迁移|新增|添加|删除|创建)/u.test(text)) return null;
-  const goalActions = goal.replace(/(?:^|[。;,])\s*覆盖[^。;]*/gu, '');
-  if (/(?:还要|还需|另外|再|并(?!发)|同时|以及).{0,12}(?:修复|修改|重构|调整|变更|改进|更新|维护|迁移|新增|添加|删除|创建)/u.test(`${request.title}。${goalActions}`)) return null;
-  for (const clause of goalActions.split(/[。;,]/u)) {
-    const actionable = clause.replace(/(?:仅|只)(?:修改|改)(?:对应|相关|专属)?(?:测试|回归测试|回归用例|用例)/gu, '')
-      .replace(/不(?:改|修改|涉及)[^,，]*/gu, '');
-    if (!/^\s*覆盖/u.test(actionable) && /(?:修复|修改|重构|调整|变更|改进|更新|维护|新增|删除|创建|迁移)/u.test(actionable)
-      && !target.test(actionable)) return null;
+  const domain = domains[0][0], target = domains[0][1];
+  const sentences = goal.split(/[。;；]/u).map(part => part.trim()).filter(Boolean);
+  if (!sentences.length) return null;
+  const main = removeExclusions(sentences[0]);
+  const testDirective = /^(?:仅为|只为|为|补充|补|新增|添加|编写|增加|验证|核验|检查)/u.test(main)
+    && target.test(main) && /(?:测试|回归|用例)/u.test(main);
+  if (testDirective) {
+    if (/(?:还要|还需|另外|再|并(?!发)|同时还|顺便|一并|兼顾).{0,12}(?:修复|修改|重构|调整|变更|改进|优化|完善|改造|更新|维护|迁移|新增|添加|删除|创建|清理|清除|部署|发布|重启|安装|配置)/u.test(text)) return null;
+    const mainClauses = main.split(/[,，]/u).map(part => part.trim()).filter(Boolean);
+    const subject = domain === CI ? /(?:工作流|构建|并发|编辑|元数据|触发|重复|检查|策略)/u
+      : /(?:盘点|回收|治理|管理|开关|锁|清理|占用|分支)/u;
+    if (!subject.test(mainClauses[0]) || /(?:和|与|以及|及|、)/u.test(mainClauses[0])) return null;
+    if (mainClauses.slice(1).some(part => !/^(?:补(?:充)?(?:缺失|相关|对应|专属|必要)?(?:的)?(?:回归)?(?:测试|用例)|覆盖|在.{0,12}(?:夹具|环境)|仅修改对应测试|只修改对应测试|不改)/u.test(part))) return null;
+    if (/(?:^|[,，])\s*(?:修复|修改|重构|调整|变更|改进|优化|完善|改造|更新|维护|迁移|新增|添加|删除|创建|清理|清除|部署|发布|重启|安装|配置)/u.test(sentences.slice(1).filter(part => /^覆盖/u.test(part)).join('，'))) return null;
+    if (sentences.slice(1).some(part => !/^(?:覆盖|调用现有|用例|仅修改对应测试|只修改对应测试|不改|按原生|提交|提供|独验|跟进)/u.test(part))) return null;
+    return domain === CI ? CI_TESTS : WORKTREE_TESTS;
   }
-  const actions = text.replace(/(?:^|[。;,])\s*覆盖[^。;]*/gu, '')
-    .replace(/(?:仅|只)(?:修改|改)(?:对应|相关|专属)?(?:测试|回归测试|回归用例|用例)/gu, '');
-  const testsOnly = /(?:补充|补|新增|添加|编写|增加).{0,32}(?:测试|回归|用例)/u.test(actions);
-  if (testsOnly && /(?:修复|修改|重构|调整|变更|改进)/u.test(actions)) return null;
-  return testsOnly ? (domains[0][0] === CI ? CI_TESTS : WORKTREE_TESTS) : domains[0][0];
+  if (sentences.length !== 1) return null;
+  const implementation = domain === CI
+    ? /^(?:仅|只)?(?:修复|调整|优化|修改|重构|改进)\s*(?:Cecelia\s*的)?\s*CI(?:\s*\/\s*CD)?\s*(?:的)?\s*(?:工作流|检查|并发策略|脚本)(?:失败|异常|问题|重复触发|重复执行)?$/iu
+    : /^(?:仅|只)?(?:修复|调整|优化|修改|重构|改进)\s*(?:Cecelia\s*的)?\s*(?:Git\s*)?(?:工作树|worktree)\s*(?:的)?\s*(?:治理工具|治理|管理工具|回收工具|盘点工具)(?:失败|异常|问题)?$/iu;
+  return implementation.test(main) ? domain : null;
 }
 
 export function disjointF1Paths(left, right) {
