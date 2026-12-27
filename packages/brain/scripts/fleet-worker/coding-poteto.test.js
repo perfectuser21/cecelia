@@ -1,6 +1,6 @@
 import Module, { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs, { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -188,6 +188,36 @@ describe('正式 Poteto Launcher',()=>{
         expect(existsSync(modelOutput)).toBe(false);
       });
     }
+  });
+  it('旧固定启动器实际加载三份原脚本并恢复核准字节', async () => {
+    const filename=join(dirname(fileURLToPath(import.meta.url)),'coding-poteto.cjs');
+    const legacy=new Module(filename);legacy.filename=filename;legacy.paths=Module._nodeModulePaths(dirname(filename));
+    legacy._compile(execFileSync('git',['show','ecbcd50c:packages/brain/scripts/fleet-worker/coding-poteto.cjs'],{encoding:'utf8'}),filename);
+    await fixture(async ({requestFile,release,options,modelOutput,worktrees,job,getBinding,setWorkspaceResume,getResumeReads}) => {
+      const oldRun=randomUUID(), base=getBinding().base_sha, scope=getBinding().director_coding_scope;
+      const oldRoot=join(worktrees,'registered-products','perfectuser21','cecelia',job.task_id,oldRun);
+      const old=join(oldRoot,'repository'), state=join(dirname(dirname(requestFile)),oldRun);
+      fs.mkdirSync(oldRoot,{recursive:true});fs.mkdirSync(state,{recursive:true});
+      execFileSync('/usr/bin/git',['clone','-q','--no-local',options.ceceliaTransport('https://github.com/perfectuser21/cecelia.git'),old]);
+      git(old,'checkout','-qb',job.branch,base);git(old,'remote','set-url','origin','https://github.com/perfectuser21/cecelia.git');
+      const relative=scope.exact_paths[0], approved='已核准的旧工作区修改\n';fs.writeFileSync(join(old,relative),approved);
+      fs.writeFileSync(join(state,'request.json'),JSON.stringify({...job,run_id:oldRun}));
+      fs.writeFileSync(join(state,'state.json'),JSON.stringify({status:'exited'}));
+      fs.writeFileSync(join(state,'submitted.json'),JSON.stringify({run_id:oldRun,supervisor_pid:2147483647}));
+      setWorkspaceResume({schema_version:'managed-workspace-resume/v1',task_id:job.task_id,old_run_id:oldRun,new_run_id:job.run_id,
+        old_machine_id:job.machine_id,old_account_id:job.account_id,claimed_by:'brain-tick-7',claim_epoch:'fixture-epoch',
+        repo:job.repo,branch:job.branch,base_sha:base,scope,files:[{path:relative,mode:'100644',sha256:createHash('sha256').update(approved).digest('hex')}]});
+      expect(await legacy.exports.launchPoteto(requestFile,options)).toBe(1);
+      const current=join(worktrees,'registered-products','perfectuser21','cecelia',job.task_id,job.run_id,'repository');
+      expect(fs.readFileSync(join(current,relative),'utf8')).toBe(approved);expect(fs.readFileSync(join(old,relative),'utf8')).toBe(approved);
+      expect(getResumeReads()).toBe(3);expect(existsSync(modelOutput)).toBe(false);
+      expect(fs.readFileSync(join(dirname(requestFile),'runner.log'),'utf8')).toContain('coding_managed_hook_unavailable');
+      const adapter=join(dirname(requestFile),'.poteto-adapter');
+      for(const file of ['runner.sh','coding-skill.sh','managed-usage.sh']) {
+        const rel='packages/brain/scripts/codex-bridge/'+file;
+        expect(fs.readFileSync(join(adapter,rel))).toEqual(fs.readFileSync(join(release,rel)));
+      }
+    },{scoped:true,realRunner:true});
   });
   it.each([['current', true], ['legacy', true], ['current', false], ['legacy', false]])('受限 %s 启动器（范围绑定：%s）为原版剧本准备只读镜像和私有临时目录', async (version, scoped) => {
     let launch = launchPoteto;
