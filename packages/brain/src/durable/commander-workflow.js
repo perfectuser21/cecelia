@@ -160,13 +160,12 @@ const executeNativeParent = DBOS.registerStep(async run => {
     }
     const reservation=await env.actionStore.reserve(identity,{deadline_ms:deadlineMs});
     if (reservation.record.deadline_ms!==deadlineMs) return review(run,'commander_action_deadline_invalid');
-    if (!reservation.created) {
-      return reservation.record.state==='settled'
-        ? reservation.record.result
-        : review(run,'commander_native_execution_unknown');
-    }
+    if (!reservation.created&&reservation.record.state==='settled') return reservation.record.result;
+    if (reservation.record.state!=='reserved') return review(run,'commander_native_execution_unknown');
+    const execute=reservation.created?env.executeParent:env.recoverParent;
+    if(typeof execute!=='function')return review(run,'commander_native_execution_unknown');
     if (Date.now()>=run.deadline_ms) return review(run,'commander_deadline_exceeded');
-    const result=await env.executeParent(run,{deadlineMs});
+    const result=await execute(run,{deadlineMs});
     await env.verifySource();
     if(result?.exit_code!==0||typeof result.transcript_path!=='string'||!result.transcript_path)
       return review(run,'commander_native_execution_unknown');
@@ -181,8 +180,9 @@ const executeNativeParent = DBOS.registerStep(async run => {
       ...(result.workflow_verification===undefined?{}:{workflow_verification:result.workflow_verification}),
     };
     return await env.actionStore.settle(identity,output);
-  } catch {
-    return review(run,'commander_native_execution_unknown');
+  } catch(error) {
+    return review(run,/^workflow_(?:recovery|parent)_[a-z_]{1,64}$/.test(error.message)
+      ?error.message:'commander_native_execution_unknown');
   }
 },{name:'commanderFoundationNativeParent'});
 

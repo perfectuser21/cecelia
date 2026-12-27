@@ -1,3 +1,4 @@
+import {privateFile} from './native-recovery.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
@@ -32,7 +33,7 @@ const instructions=[
   '超时、不可修复或环境不支持时回退到 Skill 原有授权流程，保留稳定版和证据，禁止重放外部写操作。',
 ].join('\n');
 
-export async function prepareCapabilities({directory,workspace,runId,deadlineMs,skill}){
+export async function prepareCapabilities({directory,workspace,runId,deadlineMs,skill,recovering=false}){
   const {CECELIA_CAPABILITY_ROOT:root,CECELIA_CAPABILITY_STORE:store,CECELIA_CAPABILITY_DIGEST:digest,
     CECELIA_CAPABILITY_SCOPE:domain,CECELIA_CAPABILITY_TENANT:tenant}=process.env;
   if(!domain||!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(domain)||
@@ -41,9 +42,14 @@ export async function prepareCapabilities({directory,workspace,runId,deadlineMs,
   if(!allowed.length)return;
   const scope=createHash('sha256').update(JSON.stringify([domain,tenant||null])).digest('hex');
   const context=path.join(directory,'capability-context.json');
-  fs.writeFileSync(context,JSON.stringify({root,digest,store,scope,workspace,runId,deadlineMs,allowed}),{flag:'wx',mode:0o400});
+  const expected=JSON.stringify({root,digest,store,scope,workspace,runId,deadlineMs,allowed});
+  if(recovering){
+    if(!fs.existsSync(context))return;
+    if(privateFile(context,65536)!==expected)throw Error('workflow_recovery_capability_drift');
+  }else fs.writeFileSync(context,expected,{flag:'wx',mode:0o400});
   const cli=fileURLToPath(new URL('./capability-cli.mjs',import.meta.url));
   const env={CECELIA_CAPABILITY_CONTEXT:context,CECELIA_CAPABILITY_CLI:cli};
+  if(recovering)return {instructions,env};
   // 启动前固定所有声明版本。只保留 CLI 的脱敏回执，不向模型注入脚本。
   const stop=Math.min(deadlineMs,Date.now()+3000);
   try{

@@ -1,3 +1,4 @@
+import {privateFile} from './native-recovery.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {validateAgentSelection} from './workflow-agent-bindings.mjs';
@@ -5,7 +6,7 @@ import {validateAgentSelection} from './workflow-agent-bindings.mjs';
 // TOML 基本字符串还须转义 DEL。档案正文只进本单文件或标准输入。
 const quote = value => JSON.stringify(value).replace(/\x7f/g,'\\u007f');
 
-export function prepareWorkflowRoles(directory, selection, activityKeys, capabilityInstructions) {
+export function prepareWorkflowRoles(directory, selection, activityKeys, capabilityInstructions, recovering=false) {
   if (selection === undefined) return {args:[], prompt:''};
   validateAgentSelection(selection,activityKeys);
   const parent = selection.agents[selection.agent];
@@ -15,7 +16,7 @@ export function prepareWorkflowRoles(directory, selection, activityKeys, capabil
     '-c', 'agents.max_threads='+String(parent.max_threads),
   ];
   const roles = path.join(directory,'roles');
-  fs.mkdirSync(roles,{mode:0o700});
+  if(!recovering)fs.mkdirSync(roles,{mode:0o700});
   const names = new Map();
   function roleFor(key) {
     const override = Object.hasOwn(selection.activities,key) ? selection.activities[key] : undefined;
@@ -26,7 +27,9 @@ export function prepareWorkflowRoles(directory, selection, activityKeys, capabil
     const name = 'wf_role_'+names.size;
     const file = path.join(roles,name+'.toml');
     const contents = 'model='+quote(model)+'\ndeveloper_instructions='+quote([profile.instructions,capabilityInstructions].filter(Boolean).join('\n'))+'\n';
-    fs.writeFileSync(file,contents,{flag:'wx',mode:0o400});
+    if(recovering){
+      if(privateFile(file,1024*1024)!==contents)throw Error('workflow_recovery_role_drift');
+    }else fs.writeFileSync(file,contents,{flag:'wx',mode:0o400});
     args.push('-c','agents.'+name+'={description='+quote('本单 Activity 使用档案 '+agent)+',config_file='+quote(file)+'}');
     names.set(override,name);
     return name;
