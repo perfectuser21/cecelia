@@ -209,6 +209,18 @@ it('项目任务回执只返回同项目同终态的可回读字段', async () =
   expect((await read({})).result.director_delivery).toEqual(receipt);
   const mode = 'authorized_automation';
   expect((await read({ mode })).result.director_delivery).toEqual({ ...receipt, mode });
+  const machine = { ...receipt, mode: 'machine_consumer', user_read: false, pr_number: candidate.pr_number,
+    result_sha256: 'd'.repeat(64), director_sha: 'a'.repeat(40) };
+  const readMachine = change => {
+    task.mockResolvedValueOnce({ ...row, result: { ship_candidate: candidate, ship_terminal: terminal,
+      handoff: { task_id, verdict: 'PASS' }, director_delivery: { ...machine, consumer_pid: 123, ...change } } });
+    return call('get_task_result', ref);
+  };
+  expect((await readMachine({})).result.director_delivery).toEqual(machine);
+  for (const change of [{ user_read: true }, { pr_number: candidate.pr_number + 1 }, { result_sha256: '' }]) {
+    await expect(readMachine(change)).rejects.toThrow();
+  }
+  await expect(read(machine)).rejects.toThrow();
   await expect(read({ mode: 'unknown' })).rejects.toThrow();
   for (const change of [{ task_id: randomUUID() }, { project_id: randomUUID() },
     { head_sha: 'c'.repeat(40) }, { merge_sha: 'd'.repeat(40) }, { channel: 'chat' },
