@@ -4,6 +4,7 @@ import {readCandidateF1Impact} from '../f1-authority-source/candidate-impact.js'
 import { readF1AuthorityForTask, readF1Registry, registerF1AuthoritySource } from '../f1-authority-source/source.js';
 import { timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -20,6 +21,13 @@ import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCand
 const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
 const SHA = /^[a-f0-9]{40}$/;
+const recoveryRequest = z.strictObject({
+  task_id: z.uuid(),
+  managed_recovery: z.strictObject({
+    claimer: z.string().trim().min(1), claim_epoch: z.string().min(1),
+    run_id: z.uuid(), head_sha: z.string().regex(SHA),
+  }),
+});
 const GITHUB_REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
@@ -286,12 +294,16 @@ export function createCodingMergeGateRouter({ pool,
     }
   });
   router.post('/reconcile', limiter, (req, res, next) => {
-    const authenticate = req.body?.history === undefined ? internalAuthOrLoopback : requireInternalService;
+    const authenticate = req.body?.history === undefined && req.body?.managed_recovery === undefined
+      ? internalAuthOrLoopback : requireInternalService;
     return authenticate(req, res, next);
   }, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      const result = await reconcileMerge({ pool, taskId: req.body?.task_id, history: req.body?.history });
+      const explicit = req.body?.managed_recovery !== undefined;
+      if (explicit && !recoveryRequest.safeParse(req.body).success) throw new TypeError('invalid managed recovery');
+      const result = await reconcileMerge({ pool, taskId: req.body?.task_id, history: req.body?.history,
+        ...(explicit && { managedDelivery: true, managedRecovery: req.body.managed_recovery }) });
       return res.json({ success: true, ...result });
     } catch (error) {
       const input = error instanceof TypeError;

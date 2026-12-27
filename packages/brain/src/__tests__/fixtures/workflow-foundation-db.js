@@ -17,6 +17,8 @@ const fixtureDir=path.join(brain,'scripts/smoke/fixtures/commander-foundation');
 // 在私有空schema用仓库真实表迁移建账，不依赖开发机public库已有结构。
 async function addFoundationTaskSchema(db){
  await db.query(migrationTable('197_system_registry.sql','system_registry'));
+ await db.query(migrationTable('245_add_callback_retry_count_kr_progress_pct.sql','callback_queue'));
+ await db.query(migrationTable('395_workbench_projection.sql','projection_commands'));
  for(const [file,table] of [['283_skill_registry_and_journey_step_links.sql','skill_registry'],['000_base_schema.sql','cecelia_events'],['268_task_events.sql','task_events'],['065_device_locks.sql','device_locks'],['553_task_leases_device_pools.sql','task_leases']])await db.query(migrationTable(file,table));
  await db.query(migrationSql('413_work_routing_receipts.sql'));
  await db.query('CREATE TABLE initiative_runs(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),current_task_id uuid,orchestrator_version text)');
@@ -35,7 +37,7 @@ async function addFoundationTaskSchema(db){
   ADD COLUMN IF NOT EXISTS created_by text,ADD COLUMN IF NOT EXISTS dept text,ADD COLUMN IF NOT EXISTS phase text,
   ADD COLUMN IF NOT EXISTS executor_kind text,ADD COLUMN IF NOT EXISTS parent_task_id uuid,ADD COLUMN IF NOT EXISTS sequence_no integer,
   ADD COLUMN IF NOT EXISTS kind text,ADD COLUMN IF NOT EXISTS tenant_id text,ADD COLUMN IF NOT EXISTS blocked_reason text,ADD COLUMN IF NOT EXISTS blocked_detail jsonb,
-  ADD COLUMN IF NOT EXISTS notion_props jsonb,
+  ADD COLUMN IF NOT EXISTS notion_props jsonb,ADD COLUMN IF NOT EXISTS pr_url text,
   ADD COLUMN IF NOT EXISTS result jsonb,ADD COLUMN IF NOT EXISTS claimed_by text,ADD COLUMN IF NOT EXISTS claimed_at timestamptz,
   ADD COLUMN IF NOT EXISTS status_history jsonb DEFAULT '[]'::jsonb,
   ADD COLUMN IF NOT EXISTS error_message text,ADD COLUMN IF NOT EXISTS summary text,ADD COLUMN IF NOT EXISTS blocked_until timestamptz,ADD COLUMN IF NOT EXISTS notion_synced_at timestamptz,ADD COLUMN IF NOT EXISTS driver_heartbeat_at timestamptz`);

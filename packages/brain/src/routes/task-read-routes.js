@@ -1,5 +1,6 @@
 import { queueLaneSql } from '../task-queue-lanes.js';
 import { parseTaskListQuery } from '../lib/task-list-query.js';
+import { attachManagedDelivery } from '../lib/managed-delivery-status.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
@@ -50,6 +51,7 @@ export function registerTaskReadRoutes(router, pool) {
       params.push(limit, parseInt(offset));
 
       const result = await pool.query(query, params);
+      await attachManagedDelivery(pool, result.rows);
       res.json(result.rows);
     } catch (err) {
       res.status(500).json({ error: 'Failed to list tasks', details: err.message });
@@ -68,6 +70,7 @@ export function registerTaskReadRoutes(router, pool) {
         return res.status(404).json({ error: 'Task not found', id: req.params.id });
       }
       const task = result.rows[0];
+      await attachManagedDelivery(pool, [task], { inspect: true });
       if (task.project_id && req.query?.director_project === task.project_id && task.result?.ship_candidate) {
         const { directorMerge } = await import('../lib/director-delivery.js');
         const { readCompletionPr } = await import('../lib/task-completion-pr.js');

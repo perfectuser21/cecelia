@@ -97,7 +97,10 @@ describe('受管编码进程退出对账', () => {
     await f.run();
     expect(f.writes).toEqual(['pending', 'event']);
     expect(f.reconcileMerge).toHaveBeenCalledOnce();
-    expect(f.reconcileMerge).toHaveBeenCalledWith({ pool: expect.anything(), taskId, managedDelivery: true });
+    expect(f.reconcileMerge).toHaveBeenCalledWith({ pool: expect.anything(), taskId, managedDelivery: true,
+      freshExit: { launch, candidate: f.task.result.ship_candidate, receipt: expect.objectContaining({
+        ...exited, claimed_by: f.task.claimed_by, claimed_at: f.task.claimed_at, retry_safe: false,
+      }) } });
   });
 
   it.each([
