@@ -237,6 +237,20 @@ cat "$TMPDIR/${command}-\${arg##*/}"
 
 const apply = {CECELIA_WORKTREE_APPLY: '1'};
 
+test('每日入口仅接受开关值 1，异常值保留可回收的工作树', t => {
+  const f = dailyFixture(t);
+  writeFileSync(join(f.bin, 'ps'), '#!/bin/sh\nprintf "fixture-process\\n"\n', {mode: 0o755});
+  writeFileSync(join(f.bin, 'lsof'), '#!/bin/sh\nprintf "p%s\\0fcwd\\0n%s\\0\\n" "$PPID" "$PWD"\n', {mode: 0o755});
+  const {path} = f.add(817);
+  for (const value of ['true', '01']) {
+    const output = f.daily({CECELIA_WORKTREE_APPLY: value});
+    assert.match(output, /would-remove/);
+    assert.ok(existsSync(path), `开关值 ${value} 不应回收工作树`);
+  }
+  const output = f.daily(apply);
+  assert.ok(!existsSync(path), output);
+});
+
 test('每日入口拒绝未知参数，显式启用也不回收', t => {
   const f = dailyFixture(t);
   const {path} = f.add(818);
