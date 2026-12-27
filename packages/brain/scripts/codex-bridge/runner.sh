@@ -193,6 +193,10 @@ coding_pathway_context() {
         echo '首次登记 coding_pathway_selection.actor 必须原样使用原单 claimed_by，不得填 codex:<current_run_id>。领取者为空、与本次派工或已冻结的身份不一致时停止写入并报告。'
         echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。'
         echo '用户叫停、失权、授权不足或需产品决策时停机。'
+        if jq -e '.payload.director_coding_scope.domain_version == 1' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
+            echo '本单使用服务端冻结的受限写域。只可变更下列精确文件或目录内的文件；公共版本声明不在本单写域。若任务需要域外变更，停止并报告范围不足。'
+            jq -r '.payload.director_coding_scope | (.exact_paths[] | "文件: " + .), (.path_prefixes[] | "目录: " + .)' <<< "$TASK_SNAPSHOT"
+        fi
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。PR 目标为该默认分支。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
         fi
@@ -320,6 +324,7 @@ echo "🚀 Codex Runner: $SKILL $BRANCH ${TASK_ID:-（无）}"
 echo "   ProjectRoot: $PROJECT_ROOT"
 
 RETRY_COUNT=0
+F1_SCOPE_FIXED=""
 KNOWN_PR=false
 BOUND_MODEL_SELECTION=""
 if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
@@ -405,6 +410,42 @@ while true; do
     CODEX_TURN_ARGS=("${CODEX_PERMISSION_ARGS[@]}")
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
         CODEX_TURN_ARGS+=(-c "model_reasoning_effort=\"${CODEX_REASONING_EFFORT}\"")
+    fi
+    if [[ "$SKILL" == dev && -n "$BOUND_RUN" ]]; then
+        origin=$(git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)
+        if [[ "$origin" == 'https://github.com/perfectuser21/cecelia.git' || "$origin" == 'https://github.com/perfectuser21/cecelia' || "$origin" == 'git@github.com:perfectuser21/cecelia.git' ]]; then
+            if ! TASK_SNAPSHOT=$(curl -fsS --max-time 10 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}?director_scope_run=${BOUND_RUN}"); then
+                echo "coding_f1_scope_authority_unavailable" >&2
+                exit 1
+            fi
+            require_runner_binding
+            scope_now=$(jq -cS --arg run "$BOUND_RUN" '
+              if .director_scope_authority.run_id == $run and (.director_scope_authority | has("scope")) then .director_scope_authority.scope else error("scope unavailable") end' <<< "$TASK_SNAPSHOT") || {
+                echo "coding_f1_scope_authority_unavailable" >&2; exit 1;
+            }
+            if [[ -n "$F1_SCOPE_FIXED" && "$F1_SCOPE_FIXED" != "$scope_now" ]]; then
+                echo "coding_f1_scope_changed" >&2
+                exit 1
+            fi
+            F1_SCOPE_FIXED="$scope_now"
+            if [[ "$scope_now" != null && -z "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+                echo "coding_f1_scope_permission_unavailable" >&2
+                exit 1
+            fi
+        fi
+    fi
+    if [[ "$SKILL" == dev ]] && jq -e '.payload.director_coding_scope.domain_version != null' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
+        if [[ -z "$BOUND_RUN" || -z "${CODEX_MANAGED_ARGS_FILE:-}" || "$F1_SCOPE_FIXED" == "" || "$F1_SCOPE_FIXED" == null ]]; then
+            echo "coding_f1_scope_permission_unavailable" >&2
+            exit 1
+        fi
+    fi
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && "$SKILL" == dev ]]; then
+        if ! scope_policy=$(f1_scope_permission_override); then
+            echo "coding_f1_scope_permission_unavailable" >&2
+            exit 1
+        fi
+        [[ -z "$scope_policy" ]] || CODEX_TURN_ARGS+=(-c "$scope_policy")
     fi
     if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
         SHIPPING_TURN=$(mktemp -d "$SHIPPING_RUN_ROOT/.shipping-turn.XXXXXXXX")

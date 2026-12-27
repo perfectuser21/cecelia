@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import { readDispatchRoutingReceipt, assertDispatchRoutingReceipt } from '../lib/dispatch-receipt-authority.js';
+import { hasScopedManagedCodingAuthority } from '../lib/managed-project-dispatch.js';
 import { queueLaneSql } from '../task-queue-lanes.js';
 import { parseTaskListQuery } from '../lib/task-list-query.js';
 import { attachManagedDelivery } from '../lib/managed-delivery-status.js';
@@ -70,6 +73,25 @@ export function registerTaskReadRoutes(router, pool) {
         return res.status(404).json({ error: 'Task not found', id: req.params.id });
       }
       const task = result.rows[0];
+      if (req.query.director_scope_run !== undefined) {
+        const run = req.query.director_scope_run;
+        if (typeof run !== 'string' || !UUID_RE.test(run) || task.task_type !== 'codex_dev'
+          || task.status !== 'in_progress' || task.payload?.current_run_id !== run) {
+          return res.status(409).json({ error: 'director_scope_identity_invalid' });
+        }
+        const route = await readDispatchRoutingReceipt(pool, task, { latest: true });
+        if (!route) return res.status(409).json({ error: 'director_scope_route_missing' });
+        const bound = route.evidence?.director_coding_scope, current = task.payload?.director_coding_scope;
+        const restricted = bound?.domain_version != null || current?.domain_version != null;
+        if (restricted) {
+          assertDispatchRoutingReceipt(task, route);
+          if (!isDeepStrictEqual(bound, current) || bound?.domain_version !== 1
+            || !await hasScopedManagedCodingAuthority(pool, task)) {
+            return res.status(409).json({ error: 'director_scope_unavailable' });
+          }
+        }
+        task.director_scope_authority = { run_id: run, scope: restricted ? bound : null };
+      }
       await attachManagedDelivery(pool, [task], { inspect: true });
       if (task.project_id && req.query?.director_project === task.project_id && task.result?.ship_candidate) {
         const { directorMerge } = await import('../lib/director-delivery.js');

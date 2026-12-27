@@ -18,7 +18,7 @@ const lock = JSON.parse(readFileSync(new URL('../../../.skills-source.json', imp
 const previous = { ...lock, revision: '3904b6d123e075bd0b38067b1a41a2eb98d8d0dd' };
 
 async function run(t, { candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false,
-  first = {}, second = {}, readErrors = [], stopAt = 4, legacy = false, quota = false, interrupted = false, output = '' } = {}) {
+  first = {}, second = {}, readErrors = [], stopAt = 4, legacy = false, omitExpected = false, authorityScope = null, quota = false, interrupted = false, output = '' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'poteto-managed-pr-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const release = native ? join(root, 'release') : root;
@@ -76,11 +76,16 @@ console.log(process.env.GITHUB_PR);
   if (!native) writeFileSync(join(bin, 'git'), '#!/bin/sh\nprintf "%s\\n" "https://github.com/perfectuser21/cecelia.git"\n', { mode: 0o700 });
   writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
 
-  let reads = 0;
+  let reads = 0, lastTask;
   const methods = [];
   const server = createServer((req, res) => {
-    assert.equal(req.url, `/api/brain/tasks/${taskId}`);
+    const address = new URL(req.url, 'http://fixture');
+    assert.equal(address.pathname, `/api/brain/tasks/${taskId}`);
     methods.push(req.method);
+    if (address.searchParams.has('director_scope_run')) {
+      res.setHeader('content-type', 'application/json');
+      return res.end(JSON.stringify({ ...lastTask, director_scope_authority:{run_id:address.searchParams.get('director_scope_run'),scope:authorityScope} }));
+    }
     if (reads === 1 && readErrors.length) {
       res.statusCode = readErrors.shift();
       return res.end('unavailable');
@@ -92,8 +97,9 @@ console.log(process.env.GITHUB_PR);
     res.setHeader('content-type', 'application/json');
     if (reads === 1 || first.offline) res.statusCode = first.http ?? 200;
     if (reads === 1 && first.raw !== undefined) return res.end(first.raw);
-    res.end(JSON.stringify({ id: taskId, title: '原任务', description: '原验收', status, result,
-      claimed_by: "worker", payload: { branch, current_run_id: "original", repo: "cecelia", ...native?.payload }, ...(reads === 1 ? first.task : second) }));
+    lastTask = { id: taskId, title: '原任务', description: '原验收', status, result,
+      claimed_by: "worker", payload: { branch, current_run_id: "original", repo: "cecelia", ...native?.payload }, ...(reads === 1 ? first.task : second) };
+    res.end(JSON.stringify(lastTask));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -106,7 +112,7 @@ console.log(process.env.GITHUB_PR);
           POTETO_REGISTERED_BASE_REF: 'refs/heads/main', POTETO_REGISTERED_BASE_SHA: head,
           POTETO_WORKSPACE_SHIPPING_RUN_ROOT: root, POTETO_WORKSPACE_SHIPPING_BASE: head,
         }),
-        POTETO_EXPECTED_RUN: legacy ? '' : 'original', POTETO_EXPECTED_OWNER: legacy ? '' : 'worker',
+        POTETO_EXPECTED_RUN: legacy || omitExpected ? '' : 'original', POTETO_EXPECTED_OWNER: legacy || omitExpected ? '' : 'worker',
         CODEX_MAX_RETRIES: '2', BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`,
         CALLS: calls, HOOK_CALLS: hookCalls, GITHUB_CALLS: github, REJECT_REMOTE: String(rejectRemote),
         GITHUB_PR: JSON.stringify({ number: 71, url, headRefName: branch, headRefOid: head, state: 'OPEN',
@@ -137,6 +143,16 @@ function assertNativeDelivery(prompt) {
   assert.doesNotMatch(prompt, /Babysit drive|scripts\/watch-pr|用 engine-ship 将/);
   assert.doesNotMatch(prompt, /ship_candidate\.evidence|dod_evidence/);
 }
+
+test('旧启动器缺少显式运行字段时仍不能绕过冻结写域', async t => {
+  const scope = {resolver:'director-cecelia-f1-v1',status:'frozen',domain_version:1,domain:'ci_tests'};
+  for (const options of [{legacy:true}, {omitExpected:true}]) {
+    const result = await run(t, {...options, native:{payload:{director_coding_scope:scope}}, authorityScope:scope, stopAt:Infinity});
+    assert.equal(result.status, 1);
+    assert.equal(result.prompts.length, 0);
+    assert.match(result.stderr, /coding_f1_scope_permission_unavailable/);
+  }
+});
 
 test('受管 Workspace 只看护一次，受保护合并仍交宿主', async t => {
   const result = await run(t, { candidateAt: Infinity, workspace: true, stopAt: 2 });
@@ -224,7 +240,7 @@ test('受管 Runner 读回过期租期或权限错误即停机', async t => {
     const result = await run(t, options);
     assert.notEqual(result.status, 0);
     assert.equal(result.prompts.length, 1);
-    assert.deepEqual(result.methods, ['GET', 'GET']);
+    assert.deepEqual(result.methods, ['GET', 'GET', 'GET']);
   }
 });
 
@@ -238,7 +254,7 @@ test('非受管 Runner 在原单改派、暂停、取消后不再启动下一轮
   for (const second of [{ claimed_by: 'other' }, { status: 'paused' }, { status: 'cancelled' }]) {
     const result = await run(t, { legacy: true, second });
     assert.equal(result.prompts.length, 1);
-    assert.deepEqual(result.methods, ['GET', 'GET']);
+    assert.deepEqual(result.methods, ['GET', 'GET', 'GET']);
   }
 });
 

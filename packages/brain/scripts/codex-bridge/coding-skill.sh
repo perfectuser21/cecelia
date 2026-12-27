@@ -157,3 +157,65 @@ record_managed_shipping() {
     done
     rm -f "$SHIPPING_RUN_ROOT/shipping-request.json"
 }
+
+f1_scope_permission_override() {
+    node -e '
+      const fs = require("node:fs"), path = require("node:path"), {execFileSync} = require("node:child_process");
+      const task = JSON.parse(fs.readFileSync(0,"utf8")), payload = task.payload ?? {}, scope = payload.director_coding_scope;
+      if (scope?.domain_version == null) process.exit(0);
+      const domains = {
+        ci: {exact_paths:[".github/workflows/ci.yml"],path_prefixes:["scripts/ci/"]},
+        ci_tests: {exact_paths:["scripts/ci/__tests__/basic-workflow.test.mjs","scripts/ci/__tests__/basic-concurrency.test.mjs"],path_prefixes:["scripts/ci/__tests__/director-ci/"]},
+        worktree_tests: {exact_paths:["scripts/dev/__tests__/accepted-worktree.test.mjs","scripts/dev/__tests__/janitor-daily.test.mjs","scripts/dev/hooks/__tests__/worktree-manage-scan-main-guard.test.sh"],path_prefixes:["scripts/dev/__tests__/worktree/"]},
+        worktree: {exact_paths:["scripts/ops/cecelia-worktrees.sh","scripts/dev/__tests__/accepted-worktree.test.mjs","scripts/dev/__tests__/janitor-daily.test.mjs","scripts/dev/hooks/__tests__/worktree-manage-scan-main-guard.test.sh"],path_prefixes:["scripts/dev/worktree/","scripts/ops/__tests__/cecelia-worktrees/","scripts/dev/__tests__/worktree/"]},
+      };
+      const rule = domains[scope.domain];
+      if (!rule || scope.domain_version !== 1 || scope.resolver !== "director-cecelia-f1-v1" || scope.status !== "frozen"
+          || task.area_id !== "bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358" || task.project_id !== "b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1"
+          || payload.base_repo !== "perfectuser21/cecelia" || scope.request_id !== payload.director_request_id
+          || JSON.stringify(payload.depends_on) !== "[]" || JSON.stringify(scope.exact_paths) !== JSON.stringify(rule.exact_paths)
+          || JSON.stringify(scope.path_prefixes) !== JSON.stringify(rule.path_prefixes)) throw Error("scope_invalid");
+      const repo = fs.realpathSync(process.argv[1]), args = JSON.parse(fs.readFileSync(process.argv[2],"utf8"));
+      const raw = args.find(value => typeof value === "string" && value.startsWith("permissions="));
+      if (!raw || !raw.includes("\"extends\"=\":workspace\"") || !raw.includes("\"network\"={\"enabled\"=true}")) throw Error("policy_invalid");
+      const entries = [...raw.matchAll(/("(?:\\\\.|[^"\\\\])*")="(read|write|deny)"/g)];
+      const access = Object.fromEntries(entries.map(entry => [JSON.parse(entry[1]), entry[2]]));
+      if (access[repo] !== "write") throw Error("repo_policy_invalid");
+      const roots = Object.keys(access).filter(key => access[key] === "write" && key !== repo && repo.startsWith(key + path.sep));
+      if (roots.length !== 1) throw Error("worktree_policy_invalid");
+      const root = roots[0], gitRaw = execFileSync("git", ["-C", repo, "rev-parse", "--git-common-dir"], {encoding:"utf8"}).trim();
+      const common = fs.realpathSync(path.resolve(repo,gitRaw));
+      if (!common.startsWith(root + path.sep) || !common.endsWith(path.sep + "source" + path.sep + ".git")) throw Error("gitdir_invalid");
+      const deny = Object.entries(access).filter(([, mode]) => mode === "deny").map(([key]) => key);
+      const overlaps = (a,b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
+      const add = target => { if (deny.some(item => overlaps(target,item))) throw Error("scope_private_overlap"); access[target] = "write"; };
+      for (const [key, value] of Object.entries(access)) if (value === "write") access[key] = "read";
+      const prepare = (relative, directory) => {
+        const parts = relative.replace(/\/$/, "").split("/");
+        if (parts.some(part => !part || part === "." || part === ".." || part === ".git")) throw Error("path_invalid");
+        let current = repo;
+        for (let i = 0; i < parts.length; i++) {
+          current = path.join(current,parts[i]);
+          const needDirectory = directory || i < parts.length - 1;
+          if (!fs.existsSync(current)) {
+            if (!needDirectory) throw Error("path_missing");
+            fs.mkdirSync(current);
+          }
+          const info = fs.lstatSync(current);
+          if (info.isSymbolicLink() || (needDirectory ? !info.isDirectory() : !info.isFile())) throw Error("path_invalid");
+        }
+        return current;
+      };
+      for (const file of rule.exact_paths) add(prepare(file,false));
+      for (const prefix of rule.path_prefixes) add(prepare(prefix,true));
+      add(common);
+      for (const marker of [`.dev-lock.${payload.branch}`, `.dev-mode.${payload.branch}`]) {
+        if (!/^\.dev-(?:lock|mode)\.cp-[a-zA-Z0-9._-]+$/.test(marker)) throw Error("branch_invalid");
+        add(path.join(repo,marker));
+      }
+      const toml = value => typeof value === "object" && value !== null && !Array.isArray(value)
+        ? `{${Object.entries(value).map(([key, entry]) => `${JSON.stringify(key)}=${toml(entry)}`).join(",")}}`
+        : JSON.stringify(value);
+      process.stdout.write(`permissions=${toml({commander_activity:{extends:":read-only",filesystem:access,network:{enabled:true}}})}`);
+    ' "$PROJECT_ROOT" "$CODEX_MANAGED_ARGS_FILE" <<< "$TASK_SNAPSHOT"
+}

@@ -1,5 +1,6 @@
 import { projectOccupantSql, exitCheckIdOrNullSql, allPeersExited } from './project-slot.js';
 import managed from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { disjointF1Paths } from '../workflow-foundation/director-f1-domains.js';
 import { F1_RESOLVER } from '../workflow-foundation/director-scope.js';
 import { isDeepStrictEqual } from 'node:util';
 import { PROJECT_READ_ONLY_REVIEW_TYPES } from './task-type-registry.js';
@@ -80,7 +81,7 @@ async function independentSameRepoPeer(db, peer, task, repo, trustedScopes) {
     const candidate = payload.director_coding_scope;
     const other = peer.evidence?.director_coding_scope;
     return isDirectorF1(task) && isDirectorF1(occupant) && other?.resolver === F1_RESOLVER
-      && candidate.request_id !== other.request_id && hasDisjointScope(candidate.exact_paths, other.exact_paths)
+      && candidate.request_id !== other.request_id && disjointF1Paths(candidate, other)
       && await hasScopedManagedCodingAuthority(db, occupant);
   }
 

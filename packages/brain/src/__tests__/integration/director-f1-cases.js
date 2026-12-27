@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import express from 'express';
+import httpRequest from 'supertest';
+import { registerTaskReadRoutes } from '../../routes/task-read-routes.js';
 import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
 import { claimDispatchCandidate } from '../../lib/project-dispatch.js';
 import { expect, it, vi } from 'vitest';
@@ -217,8 +220,8 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   vi.stubEnv('DIRECTOR_INTAKE_WRITE', env.DIRECTOR_INTAKE_WRITE);
   vi.stubEnv('DIRECTOR_PROJECT_ROUTES', env.DIRECTOR_PROJECT_ROUTES);
   const goals = [
-    ['优化 CI/CD 重复执行问题', '仅改 Cecelia 的 CI/CD 工作流、专用脚本及对应测试，不改工作树治理。结合近期运行记录核对同一提交和等价输入的重复执行，保留必需检查及合法重试。'],
-    ['治理历史工作树存量', '仅改 Cecelia 的 Git worktree 治理工具及专属测试，不改 CI/CD。盘点历史存量，提供默认 dry-run、按项复核和幂等回收，保护活跃任务与未合并工作树。'],
+    ['补充 CI 复合编辑事件的回归测试', '补充 CI 复合编辑事件的回归测试，覆盖同时修改目标分支与标题正文的场景。'],
+    ['补充工作树每日回收开关异常值的回归测试', '补充工作树每日回收开关异常值的回归测试，在隔离夹具下验证 true、01 等异常值仍保留。'],
   ];
   const tasks = [];
   for (const [title, goal] of goals) {
@@ -229,6 +232,7 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
     expect(task.payload.director_coding_scope.status).toBe('frozen');
     tasks.push(task);
   }
+  expect(tasks.map(task => task.payload.director_coding_scope.domain)).toEqual(['ci_tests', 'worktree_tests']);
   const [first, second] = tasks.map(task => task.payload.director_coding_scope.exact_paths);
   expect(first.length).toBeGreaterThan(0);
   expect(second.length).toBeGreaterThan(0);
@@ -239,4 +243,36 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   const next = await selectNextDispatchableTask(null, []);
   expect(next.id).not.toBe(candidate.id);
   expect(tasks.map(task => task.id)).toContain(next.id);
+  expect((await claimDispatchCandidate(pool, next, 'fixture-worker-2')).rowCount).toBe(1);
+  const submit = async (title, goal, depends_on = []) => {
+    const request = { kind:'coding', request_id:randomUUID(), area_id, project_id, title, goal, depends_on };
+    const result = (await fixture.request('/workflow-foundation/director/requests', request)).body;
+    expect(result.outcome, JSON.stringify(result)).toBe('queued');
+    return (await pool.query('SELECT * FROM tasks WHERE id=$1', [result.task_id])).rows[0];
+  };
+  const conflicting = await submit('补充 CI 检查测试', '补充 CI 检查测试。');
+  expect(conflicting.payload.director_coding_scope.domain).toBe('ci_tests');
+  expect((await claimDispatchCandidate(pool, conflicting, 'fixture-worker-3')).rowCount).toBe(0);
+  const unknown = await submit('核验系统', '核验未确定范围的功能。');
+  expect(unknown.payload.director_coding_scope.status).toBe('serial');
+  const multi = await submit('CI 检查', '补充 CI 测试。还要给工作树加测试。');
+  expect(multi.payload.director_coding_scope.status).toBe('serial');
+  const dependency = await submit('含依赖的 CI 检查', '补充 CI 测试。', [candidate.id]);
+  expect(dependency.payload.director_coding_scope.status).toBe('serial');
+  expect(tasks[0].payload.director_coding_scope.exact_paths).not.toContain('.github/workflows/ci.yml');
+  const run = randomUUID();
+  await pool.query(`UPDATE tasks SET status='in_progress', payload=jsonb_set(payload,'{current_run_id}',to_jsonb($2::text)) WHERE id=$1`, [candidate.id, run]);
+  const app = express(), routes = express.Router();
+  registerTaskReadRoutes(routes, pool);
+  app.use('/tasks', routes);
+  const read = () => httpRequest(app).get(`/tasks/${candidate.id}`).query({director_scope_run:run});
+  const verified = await read();
+  expect(verified.status).toBe(200);
+  expect(verified.body.director_scope_authority.scope).toEqual(candidate.payload.director_coding_scope);
+  await pool.query(`UPDATE tasks SET payload=payload-'director_coding_scope' WHERE id=$1`, [candidate.id]);
+  expect((await read()).status).toBe(409);
+  await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{director_coding_scope}',$2::jsonb) WHERE id=$1`,
+    [candidate.id, candidate.payload.director_coding_scope]);
+  await pool.query("UPDATE execution_grants SET state='revoked'");
+  expect((await read()).status).toBe(409);
 }
