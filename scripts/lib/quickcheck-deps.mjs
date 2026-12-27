@@ -1,19 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, relative } from 'node:path';
 
-const [action, temporary, gitDir, commonDir, base] = process.argv.slice(2);
+const [temporary, gitDir, commonDir, base] = process.argv.slice(2);
 const scratch = realpathSync(temporary);
 const snapshot = join(scratch, 'repo');
 const stat = path => lstatSync(path, { throwIfNoEntry: false });
 const linked = realpathSync(gitDir) !== realpathSync(commonDir);
-const canCache = linked && stat(realpathSync(gitDir)).dev === stat(scratch).dev;
-const cache = join(gitDir, 'quickcheck-deps');
-const marker = '.quickcheck-deps-v1';
 const lock = readFileSync('package-lock.json');
-const key = createHash('sha256').update(lock).update(process.version + process.platform + process.arch).digest('hex');
 const { packages } = JSON.parse(lock);
 const workspaces = Object.keys(packages).filter(path => !path.split('/').includes('node_modules'));
 if (!workspaces.includes('') || workspaces.some(path => path && !/^(apps|packages)\/[\w-]+$/.test(path))) {
@@ -80,19 +75,6 @@ function reusable(root) {
   }
 }
 
-function transfer(directory, restore) {
-  for (const [index, path] of workspaces.entries()) {
-    const workspace = join(snapshot, path);
-    if (realpathSync(workspace) !== workspace) throw Error(workspace);
-    const modules = join(workspace, 'node_modules');
-    const slot = join(directory, String(index));
-    const [from, to] = restore ? [slot, modules] : [modules, slot];
-    if (!stat(from)) continue;
-    if (!stat(from).isDirectory() || stat(to)) throw Error(from);
-    renameSync(from, to);
-  }
-}
-
 function prepare() {
   const root = process.cwd();
   if (linked && reusable(root)) return root;
@@ -102,16 +84,6 @@ function prepare() {
   git('-C', snapshot, 'update-ref', 'refs/remotes/origin/main', base);
   git('-C', snapshot, 'checkout', '--quiet', '--detach', head);
   if (!lock.equals(readFileSync(join(snapshot, 'package-lock.json')))) throw Error('当前锁文件与 HEAD 不一致');
-  if (canCache && stat(cache)?.isDirectory() && stat(join(cache, marker))?.isFile()) {
-    const savedKey = readFileSync(join(cache, marker), 'utf8');
-    const saved = join(scratch, 'saved');
-    if (/^[a-f0-9]{64}$/.test(savedKey)) renameSync(cache, saved);
-    if (savedKey === key) {
-      transfer(saved, true);
-      if (reusable(snapshot)) return snapshot;
-      transfer(saved, false);
-    }
-  }
   execFileSync('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline'], {
     cwd: snapshot, stdio: ['ignore', 2, 2],
   });
@@ -119,12 +91,4 @@ function prepare() {
   return snapshot;
 }
 
-if (action === 'prepare') {
-  process.stdout.write(prepare());
-} else if (action === 'save' && canCache && !stat(cache)) {
-  const pending = join(scratch, 'pending');
-  mkdirSync(pending);
-  transfer(pending, false);
-  writeFileSync(join(pending, marker), key);
-  renameSync(pending, cache);
-}
+process.stdout.write(prepare());

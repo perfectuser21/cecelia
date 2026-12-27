@@ -126,7 +126,6 @@ while IFS= read -r path; do
 done <<< "$CHANGED_FILES"
 
 (
-  scratch=
   unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE NODE_PATH
   if { $full || $brain || $dashboard || $quickcheck || ! $isolated; } &&
      { [[ -f package.json && -f package-lock.json ]] || git cat-file -e "$BASE_REF:package-lock.json" 2>/dev/null; }; then
@@ -134,8 +133,9 @@ done <<< "$CHANGED_FILES"
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/quickcheck.XXXXXXXX") || exit 1
     trap 'rm -rf -- "$scratch"' EXIT
     trap 'exit 1' INT TERM
-    deps=( "$scratch" "$_GIT_DIR" "$_GIT_COMMON" "$BASE_REF" )
-    REPO_ROOT=$(node scripts/lib/quickcheck-deps.mjs prepare "${deps[@]}") || exit 1
+    REPO_ROOT=$(node scripts/lib/quickcheck-deps.mjs "$scratch" "$_GIT_DIR" "$_GIT_COMMON" "$BASE_REF") || exit 1
+    export MANUAL_UI_REPORT="${MANUAL_UI_REPORT:-$scratch/playwright.json}"
+    export MANUAL_UI_OUTPUT="${MANUAL_UI_OUTPUT:-$scratch/artifacts}"
   fi
   if $dashboard; then run_preflight apps/dashboard npm run build; fi
   if $full; then
@@ -147,10 +147,7 @@ done <<< "$CHANGED_FILES"
     fi
     if (( ${#tests[@]} )); then run_preflight . node --test "${tests[@]}"; fi
   fi
-  [[ "$PASS" == true ]] || exit 1
-  if [[ -n "$scratch" && -d "$scratch/repo" ]]; then
-    node scripts/lib/quickcheck-deps.mjs save "${deps[@]}" || exit 1
-  fi
+  [[ "$PASS" == true ]]
 ) || PASS=false
 
 END_TIME=$(date +%s)

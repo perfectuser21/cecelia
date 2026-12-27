@@ -12,6 +12,8 @@ it('两个工作树独立恢复路由，重复运行可复用，锁变化后拒�
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
     TMPDIR: root, npm_config_offline: 'true', npm_config_cache: join(root, 'npm-cache') };
   for (const key of Object.keys(env)) if (key.startsWith('GIT_') && !key.startsWith('GIT_CONFIG_')) delete env[key];
+  delete env.MANUAL_UI_REPORT;
+  delete env.MANUAL_UI_OUTPUT;
   const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env });
   const check = (cwd: string) => promisify(execFile)('bash', ['scripts/quickcheck.sh'], { cwd, env });
   function put(path: string, content: string) {
@@ -75,6 +77,11 @@ exec "${execFileSync('which', ['npm'], {encoding: 'utf8'}).trim()}" "$@"
       const router = require('node:module').createRequire(require.resolve('react-router-dom/package.json'));
       console.log('DOM=' + router('react-router/dom'));
     `.trim());
+    put(join(main, 'scripts/ci/run-basic-check.mjs'), `
+      import '../../apps/dashboard/probe.cjs';
+      console.log('REPORT=' + process.env.MANUAL_UI_REPORT);
+      console.log('OUTPUT=' + process.env.MANUAL_UI_OUTPUT);
+    `.trim());
     commit(main);
     const stale = 'apps/dashboard/node_modules/react-router-dom/package.json';
     put(join(main, stale), '{"version":"6.30.4"}');
@@ -82,11 +89,18 @@ exec "${execFileSync('which', ['npm'], {encoding: 'utf8'}).trim()}" "$@"
       git(main, 'worktree', 'add', '-qd', peer);
       put(join(peer, 'node_modules/local/keep'), peer);
     }
+    const paths = new Set<string>();
     const results = await Promise.allSettled(peers.map(check));
     for (const result of results) {
       if (result.status === 'rejected') throw result.reason;
       expect(result.value.stdout).toContain('DOM=7.0.0');
+      for (const key of ['REPORT', 'OUTPUT']) {
+        const path = result.value.stdout.split('\n').find(line => line.startsWith(key + '='))?.slice(key.length + 1);
+        expect(path).toBeTruthy();
+        paths.add(path!);
+      }
     }
+    expect(paths.size).toBe(4);
     for (const peer of peers) {
       const admin = git(peer, 'rev-parse', '--absolute-git-dir').toString().trim();
       execFileSync('python3', ['-B', '-c',
@@ -97,7 +111,11 @@ exec "${execFileSync('which', ['npm'], {encoding: 'utf8'}).trim()}" "$@"
     git(main, 'worktree', 'add', '-qd', clean);
     execFileSync('npm', ['ci', '--ignore-scripts'], { cwd: clean, env });
     const before = readFileSync(installs, 'utf8');
-    expect((await check(clean)).stdout).toContain('DOM=7.0.0');
+    const custom = await promisify(execFile)('bash', ['scripts/quickcheck.sh'], { cwd: clean,
+      env: { ...env, MANUAL_UI_REPORT: 'chosen.json', MANUAL_UI_OUTPUT: 'chosen-dir' } });
+    expect(custom.stdout).toContain('DOM=7.0.0');
+    expect(custom.stdout).toContain('REPORT=chosen.json');
+    expect(custom.stdout).toContain('OUTPUT=chosen-dir');
     expect(readFileSync(installs, 'utf8')).toBe(before);
     const [one, two] = peers;
     lock(one, '7.1.0');
