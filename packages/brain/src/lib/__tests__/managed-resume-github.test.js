@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+vi.mock('../../github-credentials.js',()=>({resolveGitHubToken:async()=>{throw Error('test credentials prohibited');}}));
+beforeEach(()=>vi.stubGlobal('fetch',async()=>{throw Error('test network prohibited');}));
+afterEach(()=>vi.unstubAllGlobals());
+import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
 import { verifyManagedResumeGithub, readManagedResumeGithub } from '../managed-resume-github.js';
 
 const input = {repo:'perfectuser21/cecelia', branch:'cp-test', base:'a'.repeat(40)};

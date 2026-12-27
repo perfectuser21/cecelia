@@ -16,6 +16,7 @@ beforeAll(async () => {
     CREATE TABLE task_events(task_id uuid,event_type text,payload jsonb);
     CREATE TABLE task_runs(task_id uuid,run_id text,status text,ended_at timestamptz,context jsonb,result jsonb);
     CREATE TABLE work_routing_receipts(id uuid,task_id uuid,evidence jsonb,supersedes_receipt_id uuid);
+    CREATE TABLE task_leases(task_id uuid,claimer text,claimed_at timestamptz,released_at timestamptz,source text,lease_until timestamptz);
     CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);`);
 });
 afterAll(async () => { if (pool) await pool.end(); if (admin) { await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end(); } });

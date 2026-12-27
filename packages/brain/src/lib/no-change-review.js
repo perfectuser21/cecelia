@@ -66,7 +66,7 @@ export function verifyNoChangeReport(task, report, reportBytes, liveMain, author
 }
 
 /** Caller owns the transaction; read-only, does not decide status or manufacture authority. */
-export async function lockNoChangeSource(db, input) {
+export async function lockNoChangeSource(db, input, {prResume=false} = {}) {
   const report = validateNoChangeInput(input);
   const { rows: auth } = await db.query(`SELECT a.id FROM tasks a
     JOIN work_routing_receipts ar ON ar.task_id=a.id AND ar.id::text=a.payload->>'routing_receipt_id'
@@ -111,10 +111,11 @@ export async function lockNoChangeSource(db, input) {
       AND t.task_type='codex_dev' AND t.executor_kind='external-worker' AND t.claimed_by<>'interactive-dev-skill'
       AND t.payload->>'orchestrator'='codex-bridge' AND t.payload->>'executor'='codex'
       AND t.payload->>'work_kind'='coding_mutation' AND t.payload->>'repo'='cecelia'
-      AND t.pr_url IS NULL AND t.pr_merged_at IS NULL AND t.pr_status IS NULL
-      AND t.payload->>'pr_url' IS NULL AND t.result->>'pr_url' IS NULL
+      AND t.pr_merged_at IS NULL
+      AND ($5::boolean OR (t.pr_url IS NULL AND t.pr_status IS NULL
+        AND t.payload->>'pr_url' IS NULL AND t.result->>'pr_url' IS NULL))
       AND NOT (t.payload ?| ARRAY['stop_requested','cancel_requested','owner_hold'])
-      AND t.result->'ship_candidate' IS NULL
+      AND ($5::boolean OR t.result->'ship_candidate' IS NULL)
       AND t.result->'ship_terminal' IS NULL AND t.result->'coding_no_change_verification' IS NULL
       AND r.status='failed' AND r.ended_at BETWEEN r.started_at AND clock_timestamp()
       AND r.error_message='managed_coding_worker_exited' AND r.result->'exit_code'=r.result#>'{managed_coding_exit,exit_code}'
@@ -135,7 +136,7 @@ export async function lockNoChangeSource(db, input) {
       AND NOT EXISTS(SELECT 1 FROM task_events x WHERE x.task_id=t.id AND x.event_type IN
         ('stop_requested','cancel_requested','owner_hold','owner_stop','user_stopped'))
       AND NOT EXISTS(SELECT 1 FROM task_leases x WHERE x.task_id=t.id AND x.released_at IS NULL) FOR UPDATE OF t,r,w`,
-  [input.task_id,input.claimer,input.claim_epoch,input.run_id]);
+  [input.task_id,input.claimer,input.claim_epoch,input.run_id,prResume]);
   if (rows.length !== 1) deny();
   const task=rows[0], p=task.payload, receipt=task.exit_receipt;
   const identity=launchIdentity(task,input.run_id,task.coding_launch,{allowWorkspaceInspect:task.workspace_resume_inspect===true});

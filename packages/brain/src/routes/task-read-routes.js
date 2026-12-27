@@ -9,7 +9,20 @@ import { verifiedDirectorManagedExit } from '../lib/director-managed-exit-read.j
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
 
-export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOptions = {} } = {}) {
+export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOptions = {}, managedPrCandidateOptions = {} } = {}) {
+  router.get('/:id/managed-pr-candidate', async (req, res) => {
+    res.set('Cache-Control','no-store');
+    if (!UUID_RE.test(req.params.id) || Object.keys(req.query).join(',') !== 'run_id'
+      || typeof req.query.run_id !== 'string' || !UUID_RE.test(req.query.run_id)) return res.status(400).json({error:'managed_pr_candidate_invalid'});
+    try {
+      const read = managedPrCandidateOptions.readProof ?? (await import('../lib/managed-pr-candidate-proof.js')).readManagedPrCandidate;
+      return res.json(await read(pool,req.params.id,req.query.run_id,managedPrCandidateOptions));
+    } catch(error) {
+      return ['MANAGED_PR_CANDIDATE_UNCONFIRMED','MANAGED_WORKSPACE_RESUME_UNCONFIRMED'].includes(error.code)
+        ? res.status(409).json({error:'managed_pr_candidate_unconfirmed'})
+        : res.status(503).json({error:'managed_pr_candidate_unavailable'});
+    }
+  });
   router.get('/:id/managed-workspace-resume', async (req, res) => {
     res.set('Cache-Control','no-store');
     if (!UUID_RE.test(req.params.id) || Object.keys(req.query).join(',') !== 'run_id'
