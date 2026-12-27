@@ -428,3 +428,13 @@ it('可信受管退出公开固定原因与下一步，不透露回执和私有�
     diagnostic:{stage:'worker_execution',next_step:'review_execution_evidence'}});
   expect(JSON.stringify(data)).not.toContain('机密');
 });
+
+it.each([
+  {managed_coding_exit:undefined}, {managed_coding_exit:{state:'unconfirmed'}},
+  {managed_coding_exit:{state:'verified_exited'},blocked_reason:'other'},
+  {managed_coding_exit:{state:'verified_exited'},task_type:'research'},
+])('未核实或不匹配的退出状态保持隐藏 %j',async patch=>{
+  const {task,call}=fixture();
+  task.mockResolvedValueOnce({...row,status:'blocked',task_type:'codex_dev',blocked_reason:'managed_coding_worker_exited',...patch});
+  expect((await call('get_task_result',ref)).task.reason).toBe('reason_unavailable');
+});
