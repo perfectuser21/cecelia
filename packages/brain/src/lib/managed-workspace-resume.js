@@ -5,7 +5,6 @@ import { readResumeHistory, verifyResumeActivation } from './managed-resume-hist
 import { readTaskCodingSelection } from './coding-pathway-completion.js';
 import { identityFields } from './managed-coding-exit-identity.js';
 import { noRuntimeWriter } from './coding-slot-history.js';
-import { f1WriteSetContains } from '../workflow-foundation/director-f1-domains.js';
 import { directorRequestOptions } from '../workflow-foundation/director.js';
 import { digest as requestDigest } from '../orchestrator/commander-decision.js';
 import { readManagedResumeGithub } from './managed-resume-github.js';
