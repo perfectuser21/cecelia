@@ -323,6 +323,22 @@ const protectedCases = {
   },
   依赖内容修改: ({ cwd }) => writeFileSync(join(cwd, 'node_modules/.package-lock.json'), '用户修改'),
 
+  合并复核时新增外链: ({ home, bin, pr, cwd }) => {
+    const root = join(home, '.codex-team1/artifacts');
+    mkdirSync(root, { recursive: true });
+    return () =>
+      writeFileSync(
+        join(bin, 'gh'),
+        `#!/bin/sh
+if [ -f "$HOME/seen" ]; then
+  ln -s '${join(cwd, 'node_modules')}' '${join(root, 'consumer')}'
+else
+  touch "$HOME/seen"
+fi
+echo '${JSON.stringify(pr)}'
+`,
+      );
+  },
   回读短暂变成通过: ({ task, bin }) => {
     const passed = JSON.stringify(task);
     task.result.handoff.verdict = 'FAIL';
