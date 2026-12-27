@@ -4,7 +4,7 @@ import { reconcileManagedCodingExit } from '../../lib/managed-coding-exit-reconc
 
 export const exitFixtureSql = `
   CREATE TABLE callback_queue(task_id uuid,run_id text,processed_at timestamptz);
-  CREATE TABLE task_leases(task_id uuid,released_at timestamptz,lease_until timestamptz);
+  CREATE TABLE task_leases(task_id uuid,released_at timestamptz,lease_until timestamptz,claimer text,claimed_at timestamptz);
   CREATE TABLE capacity_reservations(task_id uuid,status text);
   CREATE TABLE headed_task_takeovers(task_id uuid,previous_run_id text);
   CREATE TABLE kernel_controller_sessions(task_id uuid,status text);

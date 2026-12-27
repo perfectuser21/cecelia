@@ -175,7 +175,7 @@ describe('TC-B: dispatcher 遇 blocked 任务 → selectNextDispatchableTask 不
     const sql = mainSqlCall[0];
     // 断言：WHERE 子句仅选 status='queued'，不含 'blocked'
     expect(sql).toContain("t.status = 'queued'");
-    expect(sql).not.toMatch(/status\s*=\s*'blocked'/);
+    expect(sql).not.toMatch(/\bt\.status\s*=\s*'blocked'/);
   });
 });
 

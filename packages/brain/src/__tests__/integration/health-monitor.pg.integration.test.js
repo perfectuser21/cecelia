@@ -15,8 +15,10 @@ beforeEach(async () => {
   assertAutoPoolTestDatabase(DB_DEFAULTS);
   ({ pool, close } = await taskLeaseFixture());
   await pool.query(readFileSync(new URL('../../../migrations/043_dispatch_events.sql', import.meta.url), 'utf8'));
-  await pool.query(`ALTER TABLE tasks ADD created_at timestamptz DEFAULT now()-interval '1 day';
-    CREATE TABLE callback_queue(processed_at timestamptz, retry_count int);
+  await pool.query(`ALTER TABLE tasks ADD created_at timestamptz DEFAULT now()-interval '1 day',
+      ADD blocked_reason text, ADD blocked_at timestamptz, ADD blocked_until timestamptz;
+    CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);
+    CREATE TABLE callback_queue(task_id uuid,processed_at timestamptz, retry_count int);
     CREATE TABLE cecelia_events(event_type text, source text, payload jsonb)`);
 });
 afterEach(async () => { await close?.(); });
@@ -62,7 +64,8 @@ it('只扣除当前运行的可靠退出回执', async () => {
     [id, run, { coding_launch: { ...identity, schema_version: 'fleet-coding-start/v1', status: 'accepted' } }]);
   const inspect = async () => ({ ...identity, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1 });
   expect((await reconcileManagedCodingExit({ pool, taskId: id }, { inspect, emit: vi.fn() })).status).toBe('failed');
-  await pool.query("UPDATE tasks SET updated_at=now()-interval '4 hours'");
+  expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[id])).rows[0].status).toBe('blocked');
+  await pool.query("UPDATE tasks SET status='in_progress',blocked_reason=NULL,blocked_at=NULL,updated_at=now()-interval '4 hours'");
   expect((await runLayer2HealthCheck(pool)).checks.stuck_tasks).toMatchObject({ value: 0, exited: 1 });
   await pool.query("UPDATE tasks SET claimed_at=now()");
   expect((await runLayer2HealthCheck(pool)).checks.stuck_tasks.value).toBe(1);
