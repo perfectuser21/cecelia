@@ -1,3 +1,4 @@
+import { managedDeliveryCases } from '../helpers/managed-delivery-cases.js';
 import { createHmac, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
@@ -32,7 +33,8 @@ beforeAll(async () => {
     ADD COLUMN project_id uuid, ADD COLUMN description text, ADD COLUMN review_status text, ADD COLUMN reviewed_by text`);
   await pool.query(`CREATE TABLE callback_queue(task_id uuid,processed_at timestamptz);
     CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);
-    CREATE TABLE task_leases(task_id uuid,released_at timestamptz,claimer text,claimed_at timestamptz)`);
+    CREATE TABLE task_leases(task_id uuid,released_at timestamptz,claimer text,claimed_at timestamptz,source text DEFAULT 'claim',lease_until timestamptz);
+    ALTER TABLE tasks ADD title text, ADD priority text, ADD area_id uuid, ADD created_at timestamptz DEFAULT NOW()`);
   await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
     VALUES($1,'codex_dev','in_progress','external-worker','owner',NOW(),$2,'{}')`,
   [taskId, { base_repo: identity.repo, branch: identity.branch, current_run_id: runId }]);
@@ -451,3 +453,5 @@ it.each(['阶段验收未完成', '缺少独立复验'])('旧候选%s时不预�
   expect(await events('legacy_managed_delivery_attempt')).toHaveLength(0);
   expect(inspect.mock.calls.some(([input]) => input.task_id === id)).toBe(false);
 });
+
+managedDeliveryCases(() => pool, legacyDelivery);
