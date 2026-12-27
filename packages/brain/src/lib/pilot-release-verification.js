@@ -27,6 +27,33 @@ export async function preparePilotReleaseValidation(snapshot,report,options={}){
 export function pilotPlanBody(report){
  return Object.fromEntries(['scope','source','definition_versions','expected_usages','required_assertions','assertion_source',...(report.implementation_source_set?['implementation_source_set']:[])].map(k=>[k,report[k]]));
 }
+// 引用方可能仍运行自己的旧档案。只从活动所属工作流核对实现，不能借其他工作流的同名文件。
+export function archivedActivitySkill(workflows,activity,binding,activities){
+ const b=binding,source=b.resolved_source;
+ if(b.kind!=='skill'||b.purpose!==undefined||b.repo!=='perfectuser21/zenithjoy-workspace'
+  ||b.scope!=='activity'||b.status!=='verified'||b.field!=='implementation_bindings'||!Number.isInteger(b.index)
+  ||!sha(b.revision)||!hash(b.content_sha256)||b.digest!=='sha256:'+b.content_sha256
+  ||source?.repo!=='perfectuser21/zenithjoy-skills'||!sha(source.revision)||!source.path
+  ||!b.name||!b.version||!b.raw||b.raw.purpose!==undefined
+  ||!['kind','repo','path','revision','name','version'].every(k=>b.raw[k]===b[k])
+  ||!b.raw.resolved_source||!same(source,b.raw.resolved_source))return false;
+ const owners=workflows.filter(w=>w.payload?.activities?.some(link=>!link.source_ref
+  &&link.activity_version_id===activity.id&&link.activity_id===activity.activity_id));
+ if(owners.length!==1)return false;
+ const w=owners[0].payload,doc=w.contract,ref=doc?.runtime?.profile_ref;
+ if(doc?.runtime?.kind!=='commander-foundation-v1'||ref?.repo!==b.repo||ref.revision!==b.revision)return false;
+ const item=doc.activities?.find(a=>a.key&&activity.payload.definition_key===w.key+'.'+a.key);
+ if(!item?.implementation_bindings?.[b.index]||!same(item.implementation_bindings[b.index],b.raw))return false;
+ const hosts=w.activities.filter(link=>!link.source_ref).flatMap(link=>
+  activities.find(a=>a.id===link.activity_version_id&&a.activity_id===link.activity_id)?.payload.implementation_bindings??[]);
+ const matches=hosts.filter(h=>h.purpose==='foundation_host'&&h.path===b.path);
+ if(matches.length!==1)return false;
+ const h=matches[0];
+ return h.status==='verified'&&h.scope==='activity'&&h.raw?.purpose==='foundation_host'
+  &&['kind','repo','path','revision','digest'].every(k=>h[k]===b[k]&&h.raw[k]===b[k])
+  &&h.name===b.name&&h.version===b.version&&h.content_sha256===b.content_sha256
+  &&!!h.resolved_source&&same(h.resolved_source,source)&&!!h.raw.resolved_source&&same(h.raw.resolved_source,source);
+}
 export function buildPilotReleasePlan({scope,repo,revision,definitions,assertions,authoringSnapshot,authoringProof}){
  let implementationSources;
  if(authoringSnapshot||authoringProof){
@@ -47,7 +74,9 @@ export function buildPilotReleasePlan({scope,repo,revision,definitions,assertion
   }));
  }
  const referenced=new Set((definitions?.workflows||[]).flatMap(w=>(w.payload?.activities||[]).map(r=>r.activity_version_id)));
- for(const a of definitions?.activities||[])if(referenced.has(a.id)&&!(a.payload?.implementation_bindings||[]).some(b=>b.scope==='activity'&&['code','skill'].includes(b.kind)&&b.status==='verified'&&(implementationSources||(b.repo===repo&&b.revision===revision))&&sha(b.revision)&&typeof b.path==='string'&&b.path.length&&/^sha256:[0-9a-f]{64}$/.test(b.digest||'')))gap('pilot_activity_implementation_missing',{activity_id:a.activity_id,activity_definition_version_id:a.id});
+ for(const a of definitions?.activities||[])if(referenced.has(a.id)&&!(a.payload?.implementation_bindings||[]).some(b=>b.scope==='activity'&&['code','skill'].includes(b.kind)&&b.status==='verified'
+  &&(implementationSources||(b.repo===repo&&(b.revision===revision||archivedActivitySkill(definitions.workflows,a,b,definitions.activities))))
+  &&sha(b.revision)&&typeof b.path==='string'&&b.path.length&&/^sha256:[0-9a-f]{64}$/.test(b.digest||'')))gap('pilot_activity_implementation_missing',{activity_id:a.activity_id,activity_definition_version_id:a.id});
  for(const w of definitions?.workflows||[]){
   if(!uuid(w.payload?.capability_id)||!Array.isArray(w.payload?.activities)||!w.payload.activities.length){gap('pilot_workflow_identity_missing',{id:w.id});continue;}
   for(const ref of w.payload.activities){

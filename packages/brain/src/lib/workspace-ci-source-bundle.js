@@ -145,6 +145,9 @@ const INACTIVE_INFRA_GATES=new Map([
  ['8dd3cc059e7cb98ee53612fa43ab29d0cd159bfb4b61df04ec167468331edccc',{provider:'7506360d6d5f1fb9b09d9c987f02963b0c69367fd7f04e8bc275bdcbe8aeccb3',env:'f5c969e480ba5006f3d4ae65825ca39dbbea4ac047f6026209cf8f1ea32a0850'}],
  ['a7cf68049d8b7b1818b49df2e2e3336a08b1365824728759ad2304574c38e5ed',{provider:'7506360d6d5f1fb9b09d9c987f02963b0c69367fd7f04e8bc275bdcbe8aeccb3',env:'f5c969e480ba5006f3d4ae65825ca39dbbea4ac047f6026209cf8f1ea32a0850'}],
 ]);
+const PINNED_CACHE='eb1dc63d5ecada26209cb0bb880d0a5025542bbbe23190308b5d4401ead3ebe3';
+const PINS_PATH='scripts/ci/workflow-skill-pins.mjs';
+const PINS_DIGEST='d237776f655b663b14f9bf97ee9ad2992ac4bb4824324b07a00b8f917fb6ec4f';
 const OLD_CACHE='b1f25afef715d230f573068a8cf1c54a65345e3583edebb91ab9bd8785df6ebd',CI_CACHE='edbefc06a20f7029b31bd936713f9606f454a17c33cf8bc714d39b50c7d0e661';
 const FUTURE_GATE='a7cf68049d8b7b1818b49df2e2e3336a08b1365824728759ad2304574c38e5ed';
 const FUTURE_RUNNER='90a85c5d4be0cd7e56fa62f2eef28d428c59b967475877e608f0817cc33c10d9';
@@ -200,7 +203,7 @@ function modernSkillInitializer(yaml,spec,job,step,source,inactiveInfra=false){
   if(downloads.length!==1||steps.indexOf(download)>=at||download.if!==undefined||download['continue-on-error']||download.with.name!=="pilot-release-snapshot-${{ inputs.scope || 'cecelia-kr' }}-${{ inputs.head_revision || github.sha }}")reject();
  }
  const pilotCurrent=!impact&&sha(Buffer.from(JSON.stringify(canonicalConfig(job))))==='8be19e341e3436979d5cd5f7676e5bc961653df768f309a59148edbad5690ea5';
- const allowedCaches=inactiveInfra.future||inactiveInfra.currentExplicit?[CI_CACHE]:inactiveInfra.gate==='266b100f50dbc01ac9a4859ffe2013940ec39342dca66d833a21affadf7ce9f7'||pilotCurrent?[OLD_CACHE,CI_CACHE]:[OLD_CACHE];
+ const allowedCaches=inactiveInfra.future||inactiveInfra.currentExplicit?[CI_CACHE,PINNED_CACHE]:inactiveInfra.gate==='266b100f50dbc01ac9a4859ffe2013940ec39342dca66d833a21affadf7ce9f7'||pilotCurrent?[OLD_CACHE,CI_CACHE,PINNED_CACHE]:[OLD_CACHE];
  return [MODERN_SKILL_INITIALIZER,...MODERN_SKILL_INPUTS].map(path=>({path,selector:`jobs.${spec.calleeJob}.steps.fixed_skill_cache_exact_contract`,reviewedCache:path===MODERN_SKILL_INITIALIZER?allowedCaches:null}));
 }
 function reviewedSkillCache(source,allowedCaches){
@@ -209,7 +212,9 @@ function reviewedSkillCache(source,allowedCaches){
  if(!allowedCaches.includes(sha(source)))fail('CALLEE_SKILL_CACHE_SOURCE_UNPROVEN',{path:MODERN_SKILL_INITIALIZER});
  let ast;try{ast=parse(source.toString(),{ecmaVersion:'latest',sourceType:'module'});}catch{fail('CALLEE_SKILL_CACHE_SOURCE_UNPROVEN',{path:MODERN_SKILL_INITIALIZER});}
  const imports=ast.body.filter(n=>n.type==='ImportDeclaration'&&n.source.value.startsWith('.')).map(n=>posix.normalize(posix.join(posix.dirname(MODERN_SKILL_INITIALIZER),n.source.value))).sort();
- if(imports.join(',')!==[...MODERN_SKILL_INPUTS].sort().join(','))fail('CALLEE_SKILL_CACHE_SOURCE_UNPROVEN',{path:MODERN_SKILL_INITIALIZER});
+ const extra=sha(source)===PINNED_CACHE?[PINS_PATH]:[];
+ if(imports.join(',')!==[...MODERN_SKILL_INPUTS,...extra].sort().join(','))fail('CALLEE_SKILL_CACHE_SOURCE_UNPROVEN',{path:MODERN_SKILL_INITIALIZER});
+ return extra;
 }
 function calleeProof(yaml,spec,admissionScopesRequested=false){
  const inputs=yaml?.on?.workflow_call?.inputs;
@@ -290,7 +295,20 @@ export async function extractWorkspaceCiSourceBundle({workspace,brain,readSource
    const calleeSide={repo:BRAIN,revision:callerEvidence.brainRevision};
    const callee=await yaml(calleeSide,path),runners=calleeProof(callee.value,spec,callerEvidence.admissionScopesRequested);
    relations.push({consumer:caller.source,input:callee.source,kind:'fixed_reusable_workflow',selector:`jobs.${spec.callerJob}.uses+tooling_revision`});
-   for(const runner of runners){const code=await read(calleeSide,runner.path);if(runner.reviewedCache){const bytes=await readSource({...calleeSide,path:runner.path});if(sha(bytes)!==code.content_sha256)fail('SOURCE_CHANGED_DURING_READ',{repo:calleeSide.repo,path:runner.path});reviewedSkillCache(bytes,runner.reviewedCache);}relations.push({consumer:callee.source,input:code,kind:'fixed_job_node_source',selector:runner.selector});}
+   for(const runner of runners){
+    const code=await read(calleeSide,runner.path);
+    const bind=input=>relations.push({consumer:callee.source,input,kind:'fixed_job_node_source',selector:runner.selector});
+    if(runner.reviewedCache){
+     const bytes=await readSource({...calleeSide,path:runner.path});
+     if(sha(bytes)!==code.content_sha256)fail('SOURCE_CHANGED_DURING_READ',{repo:calleeSide.repo,path:runner.path});
+     for(const path of reviewedSkillCache(bytes,runner.reviewedCache)){
+      const parser=await read(calleeSide,path);
+      if(parser.content_sha256!==PINS_DIGEST)fail('CALLEE_SKILL_CACHE_SOURCE_UNPROVEN',{path});
+      bind(parser);
+     }
+    }
+    bind(code);
+   }
   }
   if(brainRevisions.some(revision=>!bindings.some(b=>b.repo===BRAIN&&b.revision===revision)))fail('SOURCE_IDENTITY_UNUSED');
  }catch(e){gaps.push({code:e.code||'SOURCE_PROTOCOL_INVALID',...(e.details||{})});}

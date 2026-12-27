@@ -1,9 +1,11 @@
 /** 可信发布入口验证已声明固定宿主全集；不执行被测仓库自己的校验代码。 */
 import yaml from 'js-yaml';
 import {createHash} from 'node:crypto';
-import {readFixedImplementationBinding} from '../../packages/brain/src/workflow-authoring/fixed-git-source.js';
+import {readFixedGitFile,readFixedImplementationBinding} from '../../packages/brain/src/workflow-authoring/fixed-git-source.js';
+import {validateImplementationBindings} from '../../packages/brain/src/lib/implementation-bindings.js';
 import {resolveAgentWorkflowSkills} from '../../packages/brain/src/workflow-foundation/contracts.js';
-import {pilotPlanHash} from '../../packages/brain/src/lib/pilot-release-verification.js';
+import {archivedActivitySkill,pilotPlanHash} from '../../packages/brain/src/lib/pilot-release-verification.js';
+import {parseWorkflowSkillPins} from './workflow-skill-pins.mjs';
 const REPO='perfectuser21/zenithjoy-workspace',SKILLS='services/phone-adb-controller/skills/';
 const SHARED_READBACK='services/phone-adb-controller/registered-activity/business-readback-verifier.mjs';
 const sha=x=>createHash('sha256').update(x).digest('hex');
@@ -12,6 +14,13 @@ const key=b=>JSON.stringify([b.kind,b.repo,b.revision,b.path,b.digest]);
 const safe=p=>typeof p==='string'&&/^[-A-Za-z0-9_./]+$/.test(p)&&!p.startsWith('/')&&!p.split('/').some(x=>!x||x==='.'||x==='..');
 const need=(v,suffix)=>{if(!v)throw Object.assign(Error('PILOT_FOUNDATION_'+suffix),{code:'PILOT_FOUNDATION_'+suffix});};
 const host=b=>b?.purpose==='foundation_host';
+async function workflowPins(revision,options){
+ const source={repo:REPO,revision,path:'product-map/workflow-skill-sources.json'};
+ const reader=options?.readFile??options?.readBusinessFile;
+ const text=reader?await reader(source,{allowMissing:true}):await readFixedGitFile(source,{...options,allowMissing:true});
+ need(text===null||((typeof text==='string'||Buffer.isBuffer(text))&&Buffer.byteLength(text)<=1024*1024),'SKILL_ORIGIN');
+ return parseWorkflowSkillPins(text);
+}
 function declaration(b){
  const keys=['digest','kind','path','purpose','repo','revision',...(b?.resolved_source?['resolved_source']:[])].sort();
  need(b&&same(Object.keys(b).sort(),keys)&&host(b),'DECLARATION');
@@ -82,6 +91,7 @@ async function verifySkillOrigin({doc,ref,profile,workflow,lock,components,read}
 export async function verifyPilotFoundationBindings(snapshot,sourceOptions){
  const approved=new Set(),activities=snapshot.definitions.activities;
  const read=async b=>(await readFixedImplementationBinding(b,sourceOptions)).bytes;
+ let pins;
  for(const workflow of snapshot.definitions.workflows){
   const doc=workflow.payload.contract;
   if(doc?.runtime?.kind!=='commander-foundation-v1')continue;
@@ -97,6 +107,14 @@ export async function verifyPilotFoundationBindings(snapshot,sourceOptions){
   const slots=doc.activities.map(a=>a.key??a.ref?.split('.')[1]);
   need(new Set(slots).size===slots.length&&same(profile.contract?.activities?.map(a=>a.key),slots)
    &&same(Object.keys(p.skill_runtime.activities).sort(),[...slots].sort())&&refs?.length===slots.length,'ACTIVITY_SET');
+  const lock=async revision=>JSON.parse(await read({kind:'code',repo:REPO,revision,path:'.skills-source.json'}));
+  const old=await lock(ref.revision),current=await lock(snapshot.revision);
+  pins??=await workflowPins(snapshot.revision,sourceOptions);
+  const name=workflow.payload.key;
+  const revision=Object.hasOwn(pins,name)?pins[name]:current.revision;
+  need(['version','repository','profile','loader_sha256'].every(k=>old[k]!==undefined&&old[k]===current[k])
+   &&typeof current.revision==='string'&&/^[a-f0-9]{40}$/.test(current.revision)
+   &&old.revision===revision,'SKILL_ORIGIN');
   const collected=[];
   for(let i=0;i<doc.activities.length;i++){
    const item=doc.activities[i],link=refs[i];
@@ -118,15 +136,20 @@ export async function verifyPilotFoundationBindings(snapshot,sourceOptions){
    }
    const skills=bindings.filter(b=>b.kind==='skill'&&!host(b));
    need(skills.length===1,'BUSINESS_SKILL');const b=skills[0],executed=p.skill_runtime.activities[slots[i]]?.skill;
-   need(b.repo===REPO&&b.revision===snapshot.revision&&b.raw?.revision==='contract'&&b.status==='verified'&&b.scope==='activity'
+   const currentSkill=b.revision===snapshot.revision&&b.raw?.revision==='contract';
+   need(b.repo===REPO&&(currentSkill?(item.ref||revision===current.revision):archivedActivitySkill(snapshot.definitions.workflows,a,b,activities))
+    &&b.status==='verified'&&b.scope==='activity'
     &&executed===b.path&&p.files[executed]===b.digest?.slice(7),'EXECUTED_SKILL');
-   need(sha(await read(b))===p.files[executed],'EXECUTED_SKILL');
+   const content=await read(b);
+   need(sha(content)===p.files[executed],'EXECUTED_SKILL');
+   if(!currentSkill&&!item.ref){
+    const [actual]=await validateImplementationBindings({implementation_bindings:[b.raw]},async()=>content.toString('utf8'));
+    need(actual.status==='verified'&&actual.name===b.name&&actual.version===b.version,'EXECUTED_SKILL');
+    approved.add(b);
+   }
   }
   need(wanted.size===expected.length&&collected.length===wanted.size&&new Set(collected.map(key)).size===collected.length
    &&collected.every(b=>wanted.has(key(b))),'COMPONENT_SET');
-  const lock=async revision=>JSON.parse(await read({kind:'code',repo:REPO,revision,path:'.skills-source.json'}));
-  const old=await lock(ref.revision),current=await lock(snapshot.revision);
-  need(['version','repository','revision','profile','loader_sha256'].every(k=>old[k]!==undefined&&old[k]===current[k]),'SKILL_ORIGIN');
   await verifySkillOrigin({doc,ref,profile,workflow:workflow.payload.key,lock:old,components:collected,read});
   for(const b of collected)approved.add(b);
  }

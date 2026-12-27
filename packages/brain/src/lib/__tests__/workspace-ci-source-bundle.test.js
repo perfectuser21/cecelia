@@ -110,10 +110,11 @@ it.each([
 it.each(['scripts/ci/prepare-fixed-skill-cache.mjs','scripts/ci/fixed-local-git.mjs','packages/brain/src/lib/implementation-ci-snapshot.js'])('缺固定初始化依赖%s保持unknown',async path=>{const proof=await officialPilotBundle(()=>{},path);expect(proof.status).toBe('unknown');});
 
 const MODERN='scripts/ci/implementation-skill-source.mjs';
-const modernInputs=[MODERN,'scripts/ci/fixed-local-git.mjs','packages/brain/src/lib/implementation-ci-snapshot.js','packages/brain/src/lib/device-patrol-admission.js'];
+const pinsPath='scripts/ci/workflow-skill-pins.mjs';
+const modernInputs=[MODERN,pinsPath,'scripts/ci/fixed-local-git.mjs','packages/brain/src/lib/implementation-ci-snapshot.js','packages/brain/src/lib/device-patrol-admission.js'];
 const modernStep=(y,job='verify')=>y.jobs[job].steps.find(s=>String(s.run||'').includes('tooling/'+MODERN));
 const modernBundle=(mutate=()=>{},missing=null,options={})=>officialPilotBundle(mutate,missing,{...options,modern:true});
-it('真实现代Pilot与Impact完整缓存封套及三直接imports冻结，来源证明仍非执行或main信任',async()=>{
+it('真实现代Pilot与Impact完整缓存封套及四个直接依赖冻结，来源证明仍非执行或main信任',async()=>{
  const proof=await modernBundle();expect(proof.status,JSON.stringify(proof.gaps)).toBe('verified');
  expect(proof.admission.status).toBe('unknown');expect(proof.executable).toBe(false);
  for(const name of ['pilot-release-verification','implementation-impact'])for(const path of modernInputs)expect(proof.consumer.input_relations).toContainEqual(expect.objectContaining({consumer:expect.objectContaining({path:`.github/workflows/${name}.yml`}),input:expect.objectContaining({path}),kind:'fixed_job_node_source'}));
@@ -122,6 +123,11 @@ it('真实现代Pilot与Impact完整缓存封套及三直接imports冻结，来�
 
 });
 it.each(modernInputs)('现代缓存缺真实固定输入%s必须unknown',async path=>{const proof=await modernBundle(()=>{},path);expect(proof.status).toBe('unknown');expect(proof.executable).toBe(false);});
+it('解析器源码被替换时拒绝证明多版本缓存',async()=>{
+ const proof=await modernBundle(()=>{},null,{changeSource:(bytes,path)=>path===pinsPath?Buffer.from(bytes+'\nexport const changed=true;'):bytes});
+ expect(proof.status).toBe('unknown');
+ expect(proof.gaps).toContainEqual({code:'CALLEE_SKILL_CACHE_SOURCE_UNPROVEN',path:pinsPath});
+});
 const modernMutations=[
  ['remove initializer',y=>{const s=modernStep(y);y.jobs.verify.steps.splice(y.jobs.verify.steps.indexOf(s),1);}],
  ['changed shell',y=>modernStep(y).run+='echo unsafe\n'],
