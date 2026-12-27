@@ -14,6 +14,9 @@ test('独立发行的 daily 从旧部署仓读取运维目标，仅从发行目�
     mkdirSync(dirname(target), {recursive: true});
     copyFileSync(resolve(WORKTREE_MANAGE, '../../..', file), target);
   }
+  const entry = join(release, 'scripts/ops/janitor.sh');
+  writeFileSync(entry, readFileSync(entry, 'utf8').replaceAll('/tmp', '$HOME/tmp'));
+  mkdirSync(join(f.home, 'tmp'));
   const legacy = join(f.home, 'perfect21', 'cecelia-deploy-main');
   f.git('clone', '-q', '--local', f.repo, legacy);
   f.git('-C', legacy, 'remote', 'set-url', 'origin', 'https://github.com/perfectuser21/cecelia.git');
