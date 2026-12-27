@@ -72,6 +72,14 @@ describe('合并前原单校验入口', () => {
     expect(pool.query).not.toHaveBeenCalled();
   });
 
+  it('仅交 PR 的授权不能换取合并许可', async () => {
+    const row = accepted();
+    row.payload.delivery_scope = 'pr_only';
+    pool.query.mockResolvedValue({ rows: [row] });
+    await getCandidate(match).expect(409, { verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
+    expect(fetchGithub).not.toHaveBeenCalled();
+  });
+
   it('认证通过才查原单，返回不含验收文件正文的精确通过回执', async () => {
     await request(app).get(path).query(match).expect(401);
     expect(pool.query).not.toHaveBeenCalled();
