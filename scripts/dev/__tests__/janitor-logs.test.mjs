@@ -94,3 +94,23 @@ test('daily 删除失败时只计实际删除数，文件仍在', t => {
     chmodSync(root, 0o755);
   }
 });
+
+test('daily 按实际结果统计开发残留和会话，不将卷用量变化算成释放量', t => {
+  const {f, run} = dailyFixture(t);
+  const projects = join(f.home, '.claude/projects');
+  mkdirSync(projects, {recursive: true});
+  const stale = [join(f.repo, '.prd-a\nb'), join(projects, 'a\nb.jsonl')];
+  for (const path of stale) {
+    writeFileSync(path, '旧记录');
+    utimesSync(path, 1, 1);
+  }
+  for (const [args, cleaned] of [[['--dry-run'], 0], [[], 1]]) {
+    const result = run(...args);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(result.stdout.includes('检测 1 个残留文件 / 清理 ' + cleaned), result.stdout);
+    assert.ok(result.stdout.includes('检测 1 个 JSONL 文件 / 清理 ' + cleaned), result.stdout);
+    assert.doesNotMatch(result.stdout, /释放:/);
+    assert.match(result.stdout, /当前:/);
+    for (const path of stale) assert.equal(existsSync(path), cleaned === 0);
+  }
+});
