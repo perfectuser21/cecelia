@@ -53,7 +53,7 @@ export async function currentF1Scope(db, task, route) {
     || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(frozen.projection_run_id)) return null;
   const historical = await resolveF1Scope(db, request, grant, { projectionRunId:frozen.projection_run_id });
   if (!isDeepStrictEqual(historical, frozen)) return null;
-  const comparable = ({ projection_run_id, projection_digest, digest: scopeDigest, ...rest }) => rest;
+  const comparable = ({ projection_run_id: _run, projection_digest: _projection, digest: _scope, ...rest }) => rest;
   if (!isDeepStrictEqual(comparable(current), comparable(frozen))) return null;
   if (!await validF1Projection(db, frozen) || !await validF1Projection(db, current)) return null;
   return frozen;
