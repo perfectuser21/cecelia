@@ -45,11 +45,13 @@ async function snapshot({repo,branch,base,scope},read) {
  if(pr?.number!==candidate.number)fail();
  if(!Number.isSafeInteger(pr?.number)||pr.number<1||pr.state!=='open'||pr.draft!==false
   ||pr.html_url!==`https://github.com/${repo}/pull/${pr.number}`||pr.head?.ref!==branch||pr.head?.sha!==head
-  ||pr.head?.repo?.full_name!==repo||pr.base?.ref!=='main'||pr.base?.sha!==main||pr.base?.repo?.full_name!==repo
+  ||pr.head?.repo?.full_name!==repo||pr.base?.ref!=='main'||typeof pr.base?.sha!=='string'||!sha.test(pr.base.sha)||pr.base?.repo?.full_name!==repo
   ||!Number.isSafeInteger(pr.changed_files)||pr.changed_files<1||pr.changed_files>=3000)fail();
- const [headAncestor,mainAncestor,comparison,fileRows]=await Promise.all([
+ const [headAncestor,mainAncestor,comparison,fileRows,prBaseAncestor]=await Promise.all([
   read(`repos/${repo}/compare/${base}...${head}`),read(`repos/${repo}/compare/${base}...${main}`),
-  read(`repos/${repo}/compare/${main}...${head}`),pages(read,`repos/${repo}/pulls/${pr.number}/files?`,30)]);
+  read(`repos/${repo}/compare/${main}...${head}`),pages(read,`repos/${repo}/pulls/${pr.number}/files?`,30),
+  pr.base.sha===main?null:read(`repos/${repo}/compare/${pr.base.sha}...${main}`)]);
+ if(pr.base.sha!==main){const c=prBaseAncestor?.data;if(c?.base_commit?.sha!==pr.base.sha||c?.merge_base_commit?.sha!==pr.base.sha||c.status!=='ahead')fail();}
  for(const result of [headAncestor,mainAncestor]) {
   const c=result?.data;if(c?.base_commit?.sha!==base||c?.merge_base_commit?.sha!==base||!['ahead','identical'].includes(c.status))fail();
  }
@@ -62,12 +64,13 @@ async function snapshot({repo,branch,base,scope},read) {
   ||!f1WriteSetContains(scope,files.map(file=>file.path)))fail();
  await validateTrees(repo,head,files,read);
  files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
- return {repo,branch,base,number:pr.number,url:pr.html_url,head,main,merge_base:compare.merge_base_commit.sha,files};
+ return {repo,branch,base,number:pr.number,url:pr.html_url,head,main,merge_base:compare.merge_base_commit.sha,files,pr_base_sha:pr.base.sha};
 }
 export async function verifyManagedPrResumeGithub(input,read) {
  if(!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(input?.repo??'')
   ||!/^cp-[A-Za-z0-9._-]{1,120}$/.test(input?.branch??'')||!sha.test(input?.base??'')||typeof read!=='function'||!input.scope||typeof input.scope!=='object')fail();
- const first=await snapshot(input,read),second=await snapshot(input,read);if(!isDeepStrictEqual(first,second))fail();return first;
+ const first=await snapshot(input,read),second=await snapshot(input,read);if(!isDeepStrictEqual(first,second))fail();
+ const {pr_base_sha:_pr_base_sha,...result}=first;return result;
 }
 export async function readManagedPrResumeGithub(input,options={}) {
  if((process.env.NODE_ENV==='test'||process.env.VITEST||process.env.NODE_TEST_CONTEXT)&&(!options.tokenFn||!options.fetchFn))fail();
