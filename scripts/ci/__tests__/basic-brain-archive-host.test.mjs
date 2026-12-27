@@ -279,3 +279,13 @@ for sig, committed in [(signal.SIGTERM, False), (signal.SIGHUP, False), (signal.
         assert (target / 'image.tar.gz').read_bytes() == b'partial'
 `);
 });
+
+test('可用块为零时仍拒绝归档并计入补足预留的缺口', () => {
+  check(isolatedArchive + `
+disk.f_blocks, disk.f_bfree, disk.f_bavail = 1000, 200, 0
+with patch('os.statvfs', return_value=disk), contextlib.redirect_stderr(io.StringIO()) as log:
+    rejects(archive, request)
+    assert 'phase=current available_bytes=0 required_bytes=420478976 shortfall_bytes=957349888' in log.getvalue(), log.getvalue()
+    assert not list(base.iterdir())
+`);
+});
