@@ -3,6 +3,53 @@ import { expect, it } from 'vitest';
 
 export function managedExitProjectCases({ fixture, task, select, pendingExit }) {
 
+async function blockedEmptyExit(resultSql = 'NULL') {
+  const {id,run,db} = await pendingExit();
+  await db.query(`UPDATE tasks SET status='blocked',blocked_reason='managed_coding_worker_exited',
+    result=${resultSql} WHERE id=$1`,[id]);
+  await db.query(`UPDATE task_runs SET status='failed',ended_at=NOW(),error_message='managed_coding_worker_exited',
+    result=result||jsonb_build_object('exit_code',result#>'{managed_coding_exit,exit_code}')
+    WHERE task_id=$1 AND run_id=$2`,[id,run]);
+  return {id,run,db};
+}
+
+it.each([['SQL NULL','NULL'],['空对象',"'{}'::jsonb"]])(
+  '可信退出且结果为%s时，真实选路并认领同项目后继', async (_name,resultSql) => {
+    const {claimDispatchCandidate} = await import('../../lib/project-dispatch.js');
+    const {id,db} = await blockedEmptyExit(resultSql);
+    const next = await task({payload:{repo:'cecelia'}});
+    const before = (await db.query('SELECT status,result FROM tasks WHERE id=$1',[id])).rows[0];
+    const candidate = await select([]);
+    expect(candidate?.id).toBe(next);
+    expect((await claimDispatchCandidate(db,candidate,'runner')).rows[0]?.id).toBe(next);
+    expect((await db.query('SELECT status,result FROM tasks WHERE id=$1',[id])).rows[0]).toEqual(before);
+  });
+
+it.each([
+  ['执行路径错误', `UPDATE tasks SET payload=jsonb_set(payload,'{orchestrator}', '"other"') WHERE id=$1`],
+  ['工作类型错误', `UPDATE tasks SET payload=jsonb_set(payload,'{work_kind}', '"other"') WHERE id=$1`],
+  ['结果为 JSON null', `UPDATE tasks SET result='null'::jsonb WHERE id=$1`],
+  ['结果有其他产出', `UPDATE tasks SET result='{"artifact":"evidence"}'::jsonb WHERE id=$1`],
+  ['结果含 null 选路字段', `UPDATE tasks SET result='{"coding_pathway_selection":null}'::jsonb WHERE id=$1`],
+  ['选路无 actor', `UPDATE tasks SET result='{"coding_pathway_selection":{}}'::jsonb WHERE id=$1`],
+  ['选路 actor 不符', `UPDATE tasks SET result='{"coding_pathway_selection":{"actor":"other"}}'::jsonb WHERE id=$1`],
+  ['负载含 PR', `UPDATE tasks SET payload=payload||'{"pr_url":"https://example.test/pr"}'::jsonb WHERE id=$1`],
+  ['已释放租约', `INSERT INTO task_leases(task_id,lease_until,released_at) VALUES($1,now()-interval '1 hour',now())`],
+  ['停止事件', `INSERT INTO task_events(task_id,event_type) VALUES($1,'stop_requested')`],
+  ['取消指令', `INSERT INTO projection_commands(entity_id,entity_type,command_type) VALUES($1,'tasks','cancel_requested')`],
+  ['存在 PR', `UPDATE tasks SET pr_url='https://github.com/perfectuser21/cecelia/pull/42' WHERE id=$1`],
+  ['活跃租约', `INSERT INTO task_leases(task_id,lease_until) VALUES($1,now()+interval '1 hour')`],
+  ['其他运行在途', `INSERT INTO task_runs(task_id,run_id,status) VALUES($1,gen_random_uuid()::text,'running')`],
+  ['未处理回调', `INSERT INTO callback_queue(task_id) VALUES($1)`],
+  ['停止请求', `UPDATE tasks SET payload=payload||'{"stop_requested":true}'::jsonb WHERE id=$1`],
+  ['容量占用', `INSERT INTO capacity_reservations VALUES($1,'active')`],
+])('空结果原单存在%s时仍阻断后继', async (_name,sql) => {
+  const {id,db} = await blockedEmptyExit();
+  await db.query(sql,[id]);
+  await task({payload:{repo:'cecelia'}});
+  expect(await select([])).toBeNull();
+});
+
 it('历史无候选退出经定向核验后释放同项目串行位置，后继可真实认领', async () => {
   const { recoverExitedManagedCoding } = await import('../../lib/managed-coding-exit-targeted.js');
   const { claimDispatchCandidate } = await import('../../lib/project-dispatch.js');
