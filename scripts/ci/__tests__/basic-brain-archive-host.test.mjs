@@ -247,6 +247,7 @@ with patch('os.statvfs', return_value=disk), contextlib.redirect_stderr(io.Strin
 
 test('真实中断只清理本轮未提交的 staging，保留其他目录和已提交归档', () => {
   check(isolatedArchive + `
+disk.f_blocks = 9000
 other = base / '.pending-other'
 other.mkdir()
 (other / 'keep').write_bytes(b'keep')
