@@ -724,16 +724,12 @@ if ! $DRY_RUN; then
 fi
 log "  ✓ 截断 $truncated 个日志"
 
-# 2. /tmp/cecelia-*.log 旧运行日志（>3天删除）
 log "[2/$TOTAL_STEPS] Cecelia 旧运行日志..."
-if ! $DRY_RUN; then
-  deleted=$(find /tmp -maxdepth 1 -name "cecelia-*.log" -mtime +3 -delete -print 2>/dev/null | wc -l | tr -d ' ')
-  deleted2=$(find /tmp -maxdepth 1 \( -name "cecelia-err.*" -o -name "cecelia-out.*" \) -mtime +1 -delete -print 2>/dev/null | wc -l | tr -d ' ')
+if log_report=$(janitor_old_logs /tmp "$DRY_RUN" 2>&1); then
+  log "  $log_report"
 else
-  deleted=$(find /tmp -maxdepth 1 -name "cecelia-*.log" -mtime +3 -print 2>/dev/null | wc -l | tr -d ' ')
-  deleted2=0
+  step_fail "2" "$log_report"
 fi
-log "  ✓ 检测 $((deleted + deleted2)) 个日志 / 清理 $((DRY_RUN && echo 0 || echo $((deleted + deleted2))))"
 
 # 3. Claude JSONL 会话记录（>7天删除）
 log "[3/$TOTAL_STEPS] Claude 会话记录..."
@@ -1049,7 +1045,11 @@ AFTER=$(df "$DISK_VOL" 2>/dev/null | tail -1 | awk '{print $3}' || echo "0")
 FREED_MB=$(( (BEFORE - AFTER) / 1024 ))
 CURRENT=$(df -h "$DISK_VOL" 2>/dev/null | tail -1 | awk '{print $3 "/" $2 " (" $5 ")"}' || echo "N/A")
 log ""
-log "=== 清扫完成 ==="
+if [[ "$FAILED_STEPS" == *"步骤2 "* ]]; then
+  log "=== 清扫存在错误 ==="
+else
+  log "=== 清扫完成 ==="
+fi
 log "释放: ${FREED_MB}MB | 当前: $CURRENT"
 
 # ── 磁盘告警：超70%时 POST Brain ──────────────────────────────────────────
@@ -1081,7 +1081,7 @@ FAILED_STEPS_TRIM="${FAILED_STEPS:-}"
 echo "${TS},${USAGE_PCT:-0},${AVAIL_GB:-0},${wt_cleaned:-0},0,${FAILED_STEPS_TRIM}" >> "${HOME}/janitor-ledger.csv" 2>/dev/null || true
 
 # ── 最终退出码 ──────────────────────────────────────────────────────────────
-if $DRY_RUN; then
+if $DRY_RUN && [[ "$FAILED_STEPS" != *"步骤2 "* ]]; then
   log "=== dry-run 完成，退出 0 ==="
   exit 0
 fi
