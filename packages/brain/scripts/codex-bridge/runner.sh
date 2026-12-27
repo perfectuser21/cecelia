@@ -70,7 +70,7 @@ PROJECT_ROOT="${CODEX_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-topl
 DEV_SKILL_PATH="$REPO_ROOT/.claude/skills/dev/SKILL.md"
 
 if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
-    if ! source "$SCRIPT_DIR/coding-skill.sh" || ! prepare_coding_skill; then
+    if [[ ! -f "$SCRIPT_DIR/coding-skill.sh" ]] || ! source "$SCRIPT_DIR/coding-skill.sh" || ! prepare_coding_skill; then
         echo "coding_skill_source_unavailable: 固定版本的开发 Skill 未通过安装与校验" >&2
         exit 1
     fi
