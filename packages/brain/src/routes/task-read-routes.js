@@ -8,7 +8,21 @@ import { attachManagedDelivery } from '../lib/managed-delivery-status.js';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
 
-export function registerTaskReadRoutes(router, pool) {
+export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOptions = {} } = {}) {
+  router.get('/:id/managed-workspace-resume', async (req, res) => {
+    res.set('Cache-Control','no-store');
+    if (!UUID_RE.test(req.params.id) || Object.keys(req.query).join(',') !== 'run_id'
+      || typeof req.query.run_id !== 'string' || !UUID_RE.test(req.query.run_id)) return res.status(400).json({error:'managed_workspace_resume_invalid'});
+    try {
+      const {readManagedWorkspaceResume}=await import('../lib/managed-workspace-resume-read.js');
+      const manifest=await readManagedWorkspaceResume(pool,req.params.id,req.query.run_id,managedWorkspaceResumeOptions);
+      return manifest ? res.json(manifest) : res.status(204).end();
+    } catch(error) {
+      return error.code==='MANAGED_WORKSPACE_RESUME_UNCONFIRMED'
+        ? res.status(409).json({error:'managed_workspace_resume_unconfirmed'})
+        : res.status(503).json({error:'managed_workspace_resume_unavailable'});
+    }
+  });
   // GET /tasks — 列出任务
   router.get('/', async (req, res) => {
     const parsed = parseTaskListQuery(req.query, { defaultLimit: 200 });

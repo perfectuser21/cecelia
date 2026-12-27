@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
 # 从 Brain 读取原任务，按固定开发技能执行。
 # 用法：runner.sh --branch <branch> [--task-id <id>] [--skill <skill>] [--dry-run]
-
 set -euo pipefail
-
 BRANCH=""
 TASK_ID=""
 DRY_RUN=false
 SKILL="dev"
-
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --branch) BRANCH="$2"; shift 2 ;;
@@ -18,7 +15,6 @@ while [[ $# -gt 0 ]]; do
         *) echo "未知参数: $1" >&2; exit 1 ;;
     esac
 done
-
 if [[ -z "$BRANCH" && -z "$TASK_ID" ]]; then
     echo "用法: $0 --branch <branch> [--task-id <id>] [--skill <skill>] [--dry-run]" >&2
     echo "  --branch   功能分支名（如 cp-03131205-xxx-cx）" >&2
@@ -27,7 +23,6 @@ if [[ -z "$BRANCH" && -z "$TASK_ID" ]]; then
     echo "  --dry-run  不实际调用 codex-bin，只打印会执行的命令" >&2
     exit 1
 fi
-
 if [[ -z "${CODEX_BIN:-}" ]]; then
     if [[ -x /opt/homebrew/bin/codex-bin ]]; then
         CODEX_BIN=/opt/homebrew/bin/codex-bin
@@ -62,20 +57,16 @@ fi
 CODEX_MAX_RETRIES="${CODEX_MAX_RETRIES:-10}"
 BRAIN_API_URL="${BRAIN_API_URL:-http://localhost:5221}"
 export CECELIA_HEADLESS=true
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 PROJECT_ROOT="${CODEX_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$REPO_ROOT")}"
-
 DEV_SKILL_PATH="$REPO_ROOT/.claude/skills/dev/SKILL.md"
-
 if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
     if [[ ! -f "$SCRIPT_DIR/coding-skill.sh" ]] || ! source "$SCRIPT_DIR/coding-skill.sh" || ! prepare_coding_skill; then
         echo "coding_skill_source_unavailable: 固定版本的开发 Skill 未通过安装与校验" >&2
         exit 1
     fi
 fi
-
 CODEX_ACCOUNT_LIST=()
 if [[ -n "${CODEX_HOMES:-}" ]]; then
     IFS=':' read -ra CODEX_ACCOUNT_LIST <<< "$CODEX_HOMES"
@@ -89,12 +80,9 @@ else
         echo "   账号 $((i+1)): ${CODEX_ACCOUNT_LIST[$i]}"
     done
 fi
-
 CURRENT_ACCOUNT_IDX=0
 export CODEX_HOME="${CODEX_ACCOUNT_LIST[0]}"
-
 TASK_SNAPSHOT=""
-
 read_task() {
     local -a flags=(-fsS --max-time "${1:-5}")
     if [[ -n "${POTETO_EXPECTED_RUN:-$BOUND_RUN}" ]]; then
@@ -135,6 +123,14 @@ if [[ ! -x "$CODEX_BIN" && "$DRY_RUN" == "false" ]]; then
     echo "❌ Codex CLI 不存在或不可执行: ${CODEX_BIN:-codex}" >&2
     echo "  请安装 Codex CLI: brew install codex" >&2
     exit 1
+fi
+
+
+if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false && -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+    require_runner_binding
+    export MANAGED_RESUME_TASK_SNAPSHOT="$TASK_SNAPSHOT"
+    MANAGED_RESUME_REVIEW=$(source "$SCRIPT_DIR/managed-usage.sh" --workspace-restore) || exit 1
+    unset MANAGED_RESUME_TASK_SNAPSHOT
 fi
 
 CODEX_SESSION_ID="CODEX_${TASK_ID:-$(date +%s)}"
@@ -192,6 +188,7 @@ coding_pathway_context() {
         echo '通过 /dev 读取固定版 P-Stack，由 Poteto Mode 选择研发方法。以 BRAIN_API_URL 读回原单和授权范围。'
         echo '首次登记 coding_pathway_selection.actor 必须原样使用原单 claimed_by，不得填 codex:<current_run_id>。领取者为空、与本次派工或已冻结的身份不一致时停止写入并报告。'
         echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。'
+        printf '每个子代理调用必须显式传入 model=%s、reasoning_effort=%s、fork_turns=none，不得依赖继承或回退。\n' "$CODEX_MODEL" "$CODEX_REASONING_EFFORT"
         echo 'managed_delivery.lease_valid 仅表示交付恢复租约条件，不是运行执行权。自动派发可无租约；检查原单认领者、当前 run、停止请求和 execution_authority。observed_running 是当次运行观察，不是额外授权；blocked 或身份变化时停止写入。'
         echo '用户叫停、失权、授权不足或需产品决策时停机。'
         [[ "$DRY_RUN" == true ]] || coding_task_scope_context
@@ -302,6 +299,7 @@ $entry
 - 目标分支: ${branch}（远端 origin）
 - 工作目录: $project_root
 $(task_materials)
+${MANAGED_RESUME_REVIEW:-}
 遵守原任务授权和目标仓库保护，任务状态和验收证据以原单读回为准。
 $(coding_pathway_context "$skill" "$task_id")
 PROMPT

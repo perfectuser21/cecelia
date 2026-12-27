@@ -48,7 +48,11 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
   let scopeAuthority = true, scopedAuthority = null;
   let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: 'brain-tick-7' };
   let binding = { base_repo: job.repo, branch: job.branch };
-  const brain = createServer((_req,res)=>{
+  const brain = createServer((req,res)=>{
+    if (req.url===`/api/brain/tasks/${job.task_id}/managed-workspace-resume?run_id=${job.run_id}`) {
+      res.writeHead(currentRunId===job.run_id?204:409); res.end(); return;
+    }
+    if (req.url.includes('/managed-workspace-resume')) { res.writeHead(404); res.end(); return; }
     res.setHeader('content-type','application/json');
     const result = codingReceipt(job.task_id);
     result.coding_pathway_selection.actor = task.claimed_by;
