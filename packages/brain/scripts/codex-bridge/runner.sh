@@ -187,10 +187,10 @@ fi
 coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
-        echo '通过 /dev 读取固定版 P-Stack 的 Poteto Mode 和适用 PLAY。以 BRAIN_API_URL 读回原单 coding_pathway_selection，首次登记，恢复时沿用已登记的 PLAY 和版本。完整交付授权下读取同版 autonomous-run 与适用的 autopilot-full。'
+        echo '通过 /dev 读取固定版 P-Stack，由 Poteto Mode 选择研发方法。以 BRAIN_API_URL 读回原单和授权范围。'
         echo '首次登记 coding_pathway_selection.actor 必须原样使用原单 claimed_by，不得填 codex:<current_run_id>。领取者为空、与本次派工或已冻结的身份不一致时停止写入并报告。'
         echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。受保护分阶段运行仅限本轮授权。'
-        echo '遇到 needs_rebase，保留原分支产出与原 PR，在原授权内按 P-Stack 同步基线并重新验证。技术中断先读回再接续，不另建单。用户叫停、失权、授权不足或需产品决策时停机。'
+        echo '用户叫停、失权、授权不足或需产品决策时停机。'
         echo '交付须有未参与实现者的独立评审和最新基线与候选完整 HEAD 的双版实测证据（ship_candidate.evidence、dod_evidence），不得代验。缺证、CI 或审批未通过不得合并。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。PR 目标为该默认分支。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
@@ -273,7 +273,7 @@ managed_pr_context() {
         printf '%s\n' "$state"
         return
     fi
-    printf '恢复原 PR %s（HEAD %s，状态 %s）。核对原任务需求、实际验收项和已有证据。OPEN 时修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
+    printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原单与原候选的关联，勿重复开 PR。\n' "$url" "$head" "$state"
 }
 
 read_managed_shipping_request() {
@@ -338,7 +338,7 @@ build_prompt() {
     if [[ -n "$task_id" ]]; then entry="$entry --task-id $task_id"; fi
     if [[ "$KNOWN_PR" == true ]]; then entry='沿用原任务执行者，不重新认领原单。'; fi
     if [[ -n "${7:-}" ]]; then
-        printf '恢复上一次中断的 /%s（第 %s 轮），从缺失证据继续。%s %s\n' "$skill" "$7" "$5" "$6"
+        printf '恢复上一次中断的 /%s（第 %s 次启动）。%s %s\n' "$skill" "$7" "$5" "$6"
     fi
     cat << PROMPT
 $entry
@@ -346,7 +346,7 @@ $entry
 - 目标分支: ${branch}（远端 origin）
 - 工作目录: $project_root
 $(task_materials)
-仅按原任务和本轮授权处理可恢复错误并跟进交付，遵守受保护交接边界。任务状态和验收证据以原单读回为准。核实 PR 终态，合并后读回目标分支和约定结果再结单。
+遵守原任务授权和目标仓库保护，任务状态和验收证据以原单读回为准。
 $(coding_pathway_context "$skill" "$task_id")
 PROMPT
 }
@@ -488,6 +488,10 @@ while true; do
         fi
     fi
 
+    if [[ $CODEX_EXIT_CODE -eq 0 && "$SKILL" == dev && -n "$TASK_ID" && -z "$SHIPPING_RUN_ROOT" ]] && uses_native_shipping; then
+        echo 'coding_delivery_unconfirmed: Codex 已退出，原单尚未确认交付，保留现场' >&2
+        exit 1
+    fi
     if [[ $CODEX_EXIT_CODE -ne 0 ]]; then
         echo "  ⚠️  codex-bin exec 返回非零 (exit=$CODEX_EXIT_CODE)，继续检查完成条件..." >&2
     fi

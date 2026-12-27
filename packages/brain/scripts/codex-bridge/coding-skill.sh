@@ -24,7 +24,8 @@ uses_native_shipping() {
           .version == 1 and .repository == "perfectuser21/zenithjoy-skills" and .profile == "cecelia"
           and .loader_sha256 == "cdaa1161d4f90f6453ff910e87009f389141afd21b62dc92ed101819bda4541c"
           and (.revision | IN("3904b6d123e075bd0b38067b1a41a2eb98d8d0dd",
-                              "91f5920e79a11b5b6da2054dd47cb89866032487")))
+                              "91f5920e79a11b5b6da2054dd47cb89866032487",
+                              "ce0ea7e19ac91122a30ac802e5311bcbf8424006")))
     ' "$PROJECT_ROOT/.skills-source.json" >/dev/null 2>&1 || return 1
     jq -es --arg id "$TASK_ID" --arg branch "$BRANCH" --arg run "${POTETO_EXPECTED_RUN:-}" \
         --arg owner "${POTETO_EXPECTED_OWNER:-}" '

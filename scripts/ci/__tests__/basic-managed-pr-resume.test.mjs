@@ -18,7 +18,7 @@ const lock = JSON.parse(readFileSync(new URL('../../../.skills-source.json', imp
 const previous = { ...lock, revision: '3904b6d123e075bd0b38067b1a41a2eb98d8d0dd' };
 
 async function run(t, { candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false,
-  first = {}, second = {}, readErrors = [], stopAt = 4, legacy = false, quota = false } = {}) {
+  first = {}, second = {}, readErrors = [], stopAt = 4, legacy = false, quota = false, interrupted = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'poteto-managed-pr-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const release = native ? join(root, 'release') : root;
@@ -53,6 +53,7 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
   writeFileSync(codex, `#!${process.execPath}
 require('node:fs').copyFileSync('.dev-mode.${branch}', process.env.CALLS + '.marker');
 require('node:fs').appendFileSync(process.env.CALLS, JSON.stringify(process.argv.at(-1)) + '\\n');
+if (${interrupted}) process.exit(1);
 if (${quota} && require('node:fs').readFileSync(process.env.CALLS, 'utf8').trim().split('\\n').length <= 3) {
   console.error('Quota exceeded');
   process.exit(1);
@@ -125,6 +126,7 @@ console.log(process.env.GITHUB_PR);
 function assertNativeDelivery(prompt) {
   assert.doesNotMatch(prompt, /watchdog|MERGE_READY|PrepPRD|coding_pathway_prep_prd|toonflow_follow_up/i);
   assert.match(prompt, /Poteto Mode/);
+  assert.doesNotMatch(prompt, /autonomous-run|autopilot-full|沿用已登记的 PLAY|从缺失证据继续|OPEN 时修复|合并后读回目标分支和约定结果再结单/);
   assert.match(prompt, /coding_pathway_selection/);
   assert.match(prompt, /独立评审.*双版实测/);
   assert.doesNotMatch(prompt, /Babysit drive|scripts\/watch-pr|用 engine-ship 将/);
@@ -145,14 +147,14 @@ test('新进程恢复已有候选时第一轮直奔原 PR 的 CI 修复', async 
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.github.length > 0);
   assertNativeDelivery(result.prompts[0]);
-  assert.match(result.prompts[0], /autonomous-run.*autopilot-full/);
+
   assert.match(result.prompts[0], new RegExp(head));
   assert.ok(result.prompts[0].includes(url));
   assert.doesNotMatch(result.prompts[0], /必须从头执行|\/dev --task-id/);
 });
 
 test('第一次交候选后中断，第二轮复用同一 PR 和验收', async t => {
-  const result = await run(t, { candidateAt: 2 });
+  const result = await run(t, { interrupted: true, candidateAt: 2 });
   assert.equal(result.status, 0, result.stderr);
   assertNativeDelivery(result.prompts[0]);
   assert.doesNotMatch(result.prompts[0], /request_merge/);
@@ -164,7 +166,7 @@ test('第一次交候选后中断，第二轮复用同一 PR 和验收', async t
 });
 
 test('受管 Runner 在交候选后遇到 Brain 503，恢复同一 PR 且不重复运行', async t => {
-  const result = await run(t, { candidateAt: 2, readErrors: [503] });
+  const result = await run(t, { interrupted: true, candidateAt: 2, readErrors: [503] });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.prompts.length, 2);
   assert.ok(result.prompts[1].includes(url));
@@ -194,8 +196,15 @@ for (const [label, task, second] of [
   });
 }
 
+test('原生 Codex 正常返回时只读回原单，不因缺少结单记录重新调用模型', async t => {
+  const result = await run(t, { stopAt: Infinity, native: {} });
+  assert.notEqual(result.status, 0);
+  assert.equal(result.prompts.length, 1);
+  assert.ok(result.methods.every(method => method === 'GET'));
+});
+
 test('受管 Runner 重试耗尽停机，不直接改写调度方原单状态', async t => {
-  const result = await run(t, { stopAt: Infinity });
+  const result = await run(t, { stopAt: Infinity, interrupted: true });
   assert.notEqual(result.status, 0);
   assert.equal(result.prompts.length, 2);
   assert.ok(result.methods.every(method => method === 'GET'), result.methods.join(','));
@@ -267,7 +276,7 @@ test('受管恢复前暂停、改派或换运行批次均停止，不再发起�
 
 test('同版 Cecelia 的真实 Git 分支只写任务和会话身份，保留已有工作树锁', async t => {
   const existingLock = JSON.stringify({ task_id: taskId, branch, owner_session: 'private' });
-  const result = await run(t, { native: { existingLock }, candidateAt: 2 });
+  const result = await run(t, { native: { existingLock }, interrupted: true, candidateAt: 2 });
   assert.equal(result.status, 0, result.stderr);
   const marker = readFileSync(result.marker, 'utf8');
   assert.doesNotMatch(marker, /^step_/m);
@@ -279,7 +288,7 @@ test('同版 Cecelia 的真实 Git 分支只写任务和会话身份，保留已
 });
 
 test('两端同为上一版时仍使用原生交付', async t => {
-  const result = await run(t, { native: { lock: previous, release: previous } });
+  const result = await run(t, { stopAt: 2, native: { lock: previous, release: previous } });
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(readFileSync(result.marker, 'utf8'), /^step_/m);
 });
@@ -303,7 +312,7 @@ test('旧发行、身份不全、分支或来源不符及受管产品仍保留�
 
 test('新发行恢复旧任务时原标记逐字保留', async t => {
   const marker = `dev\nbranch: ${branch}\ntask_id: ${taskId}\nstep_4_ship: done\n`;
-  const result = await run(t, { native: { marker } });
+  const result = await run(t, { stopAt: 2, native: { marker } });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(result.marker, 'utf8'), marker);
   assert.equal(readFileSync(result.original, 'utf8'), marker);

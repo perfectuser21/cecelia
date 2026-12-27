@@ -1,9 +1,9 @@
 import { directorCompletion } from './director-delivery.js';
 import {verifyWorkspaceInstallation} from './workspace-candidate-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { requiresDirectorRead, shippingTerminalIdentityMatches, usesShippingEvidence } from './shipping-evidence.js';
-import { assessCodingCompletion, independentReview, requiresIndependentReview } from './coding-pathway-completion.js';
-import { checkCodingDelivery } from './coding-delivery-readback.js';
+import { prOnlyReceipt, requiresDirectorRead, shippingTerminalIdentityMatches, usesShippingEvidence } from './shipping-evidence.js';
+import { readShippingEvidence, assessCodingCompletion, independentReview, requiresIndependentReview } from './coding-pathway-completion.js';
+import { checkCodingDelivery, readOpenPrChecks, checksPass } from './coding-delivery-readback.js';
 import { QA_STAGE_SEAL } from './poteto-independent-e2e.js';
 import { verifyStageSuccessor as readVerifiedSuccessor } from './stage-production-closure.js';
 import { canReadDeploymentSettlement } from './deploy-retention-runtime.js';
@@ -67,16 +67,37 @@ async function requireStageDeployment(task, url, pr, readDeployment, verifySucce
   return { merge_sha: mergedSha, release_sha: liveSha, confirmed_at: receipt.confirmed_at };
 }
 
-export async function readCompletionPr(url, timeout = 10000) {
-  const {stdout}=await run('gh',['pr','view',url,'--json','url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit'],{timeout,maxBuffer:65536});
+const completionFields = 'url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit';
+const readyFields = completionFields + ',baseRefOid,reviewDecision,autoMergeRequest,isDraft,mergeable,mergeStateStatus';
+export async function readCompletionPr(url, timeout = 10000, fields = completionFields) {
+  const {stdout}=await run('gh',['pr','view',url,'--json',fields],{timeout,maxBuffer:65536});
   return JSON.parse(stdout);
+}
+
+async function verifyOpenPr(task, url, readPr, readChecks) {
+  const terminal = prOnlyReceipt(task, readShippingEvidence(task));
+  if (!terminal || task.status !== 'in_progress' || task.pr_merged_at || task.result.ship_terminal
+    || (task.payload.base_ref && task.payload.base_ref !== 'refs/heads/main')) refuse('PR_MERGE_UNVERIFIED',url);
+  const ready = pr => pr?.url === url && pr.state === 'OPEN' && pr.mergedAt === null && pr.mergeCommit === null
+    && pr.headRefOid === terminal.head_sha && pr.baseRefOid === terminal.base_sha && pr.baseRefName === 'main'
+    && pr.headRefName === task.payload.branch && pr.isCrossRepository === false
+    && pr.isDraft === false && pr.autoMergeRequest === null && pr.mergeable === 'MERGEABLE'
+    && pr.mergeStateStatus === 'CLEAN' && ['', 'APPROVED'].includes(pr.reviewDecision);
+  // GitHub 的检查结果按 PR 查询，前后都要绑定同一对提交。
+  const read = () => readPr(url, 10000, readyFields).catch(() => unavailable(url));
+  if (!ready(await read())) pending(url);
+  const checks = await readChecks(url).catch(() => unavailable(url));
+  if (!checksPass(checks) || !ready(await read())) pending(url);
+  return {url, headSha:terminal.head_sha, stageResult:{ship_terminal:terminal}};
 }
 
 // 显式PR字段表示交付；开发任务也消费嵌套交付线索。评审/研究的嵌套PR只作引用。
 // 合并事实仅采信既有数据库记录或GitHub精确URL的MERGED读回。
 export async function verifyTaskCompletionPr(task, request={}, { readStageDeployment = readProductionStageDeployment,
-  verifyStageSuccessor = readVerifiedSuccessor, verifyDelivery = checkCodingDelivery, verifyDirector, workspace, durablePostMerge = false, readPr = readCompletionPr }={}) {
+  verifyStageSuccessor = readVerifiedSuccessor, verifyDelivery = checkCodingDelivery, verifyDirector, workspace, durablePostMerge = false, readPr = readCompletionPr, readChecks = readOpenPrChecks }={}) {
   const shipping = usesShippingEvidence(task.result);
+  const prOnly = task.payload?.delivery_scope === 'pr_only';
+  if (prOnly && (!shipping || Object.hasOwn(request.result ?? {}, 'ship_terminal'))) refuse('PR_MERGE_UNVERIFIED');
   const delivery = shipping || developmentTypes.has(task.task_type) || task.payload?.work_kind === 'coding_mutation';
   const verification = shipping ? task.result.ship_candidate : delivery ? task.result?.coding_pathway_verification : null;
   const expectedHead=verification?.head_sha;
@@ -96,6 +117,7 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   const urls=[...new Set(reported)];
   if(urls.length!==1)refuse('PR_MERGE_UNVERIFIED');
   const url=urls[0];
+  if (prOnly) return verifyOpenPr(task, url, readPr, readChecks);
   const toonflow = managedRepositories.hasToonflowCodingScope(task.payload?.map_scope);
   const { TOONFLOW } = managedRepositories;
   const registered = managedRepositories.isRegisteredCodingTask(task);

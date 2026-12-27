@@ -126,7 +126,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
         expect(prompt).toMatch(/不一致.*停止写入/);
         expect(launch.args.at(-1)).toContain(join(root, '.claude/skills/dev/SKILL.md'));
       }
-      expect(launches[1].args.at(-1)).toContain('恢复时沿用已登记的 PLAY 和版本');
+      expect(launches[1].args.at(-1)).not.toMatch(/沿用已登记的 PLAY|autonomous-run|autopilot-full/);
       const [actual] = launches;
       expect(actual.cwd).toBe(workspace);
       expect(actual.args[0]).toBe('exec');

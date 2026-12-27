@@ -75,6 +75,16 @@ describe('task-tasks routes — queued dispatch wake', () => {
     app = createApp();
   });
 
+  it('原单保留仅交 PR 授权，同名在途单不能复用另一交付范围', async () => {
+    const body = coding({ title: '仅交候选', task_type:'dev', payload:{headed_manual:'true',delivery_scope:'pr_only'} });
+    mockPool.query.mockResolvedValue({ rows: [] });
+    const created = await request(app).post('/tasks').send(body).expect(201);
+    expect(created.body.payload.delivery_scope).toBe('pr_only');
+    mockPool.query.mockResolvedValue({ rows: [{id:'existing',status:'in_progress',payload:{}}] });
+    await request(app).post('/tasks').send(body).expect(409);
+    expect(mockCreateRoutedTask).toHaveBeenCalledOnce();
+  });
+
   it('新建 queued 任务提交后请求一次异步派发', async () => {
     mockPool.query.mockResolvedValue({ rows: [] });
     const res = await request(app).post('/tasks').send(coding({ title: 'Wake queued task' }));

@@ -465,6 +465,23 @@ export function historicalIndependentSql({toonflowScope, nonblank, revision, dig
 
 const terminalIdentity = ['task_id', 'repo', 'actor', 'pr_number', 'pr_url', 'head_sha'];
 
+export function prOnlyReceipt(task, evidence) {
+  if (task.payload?.delivery_scope !== 'pr_only' || !evidence?.verifier || evidence.pending_criteria.length
+    || requiresDirectorRead(task) || !headedTask(task)) return null;
+  const repo = task.payload.base_repo ?? (task.payload.repo?.includes('/') ? task.payload.repo : 'perfectuser21/' + task.payload.repo);
+  if (!text(task.payload.repo) || repo !== task.result.ship_candidate.repo) return null;
+  const { branch } = task.result.ship_candidate;
+  if (!task.payload.branch || (branch != null && branch !== task.payload.branch)) return null;
+  const identity = Object.fromEntries(terminalIdentity.map(key => [key, task.result.ship_candidate[key]]));
+  return {schema_version:1, ...identity, pr_state:'OPEN', base_sha:evidence.base, pending_criteria:[]};
+}
+
+export function deliveryMatches(task, evidence, terminal, readback) {
+  if (task.payload?.delivery_scope !== 'pr_only') return shippingTerminalMatches(task.result, terminal);
+  const receipt = prOnlyReceipt(task, evidence);
+  return readback && receipt && isDeepStrictEqual(task.result.ship_terminal, receipt);
+}
+
 export function shippingTerminalIdentityMatches(result, terminal) {
   const candidate = result.ship_candidate;
   if (!terminal || terminal.schema_version !== 1 || terminal.pr_state !== 'MERGED'
