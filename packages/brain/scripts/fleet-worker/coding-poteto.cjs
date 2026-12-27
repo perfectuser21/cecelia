@@ -9,7 +9,7 @@ const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 
 const { TOONFLOW, managedRuntimeFailure, matchesToonflowCodingPayload, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
-const { validCodingStart } = require('./coding-http.cjs');
+const { validCodingStart, codingModelSelection } = require('./coding-http.cjs');
 const { requireProtectedParents } = require('./coding-runner.cjs');
 const PROFILE = '/usr/local/etc/cecelia/poteto-runner.json';
 const CECELIA = 'perfectuser21/cecelia';
@@ -368,16 +368,7 @@ async function launchPoteto(requestFile, {
   });
   const task = response.ok ? await response.json() : null;
   if (task?.id !== job.task_id || task.payload?.current_run_id !== job.run_id) throw Error('poteto_brain_binding_mismatch');
-  const model = Object.hasOwn(task.payload, 'model') ? task.payload.model : 'gpt-6.1-terra';
-  const effortByType = cfg.task_reasoning_effort ?? {};
-  if (!effortByType || typeof effortByType !== 'object' || Array.isArray(effortByType)
-    || Object.entries(effortByType).some(([key, value]) => !/^[a-z][a-z0-9_]{0,63}$/.test(key)
-      || !['medium', 'high', 'xhigh'].includes(value))) throw Error('poteto_reasoning_configuration_invalid');
-  const effort = Object.hasOwn(task.payload, 'reasoning_effort') ? task.payload.reasoning_effort
-    : effortByType[task.task_type] ?? 'medium';
-  if (model !== 'gpt-6.1-terra' || !['medium', 'high', 'xhigh'].includes(effort)) {
-    throw Error('poteto_model_selection_invalid');
-  }
+  const { model, effort } = codingModelSelection(task, cfg);
   const failure = managedRuntimeFailure(task.payload, cfg);
   if (failure) throw Object.assign(Error(failure.reason), { exitCode: failure.code });
   const boundRepo = task.payload.base_repo ?? task.payload.repo;
@@ -499,7 +490,6 @@ async function launchPoteto(requestFile, {
     fs.closeSync(log);
   }
 }
-
 if (require.main === module) {
   launchPoteto(process.argv[2]).then(code => { process.exitCode = code; }, error => {
     process.exitCode = error.exitCode ?? 1;

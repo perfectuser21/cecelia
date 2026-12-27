@@ -16,9 +16,9 @@ it('启动前要求匹配且受信的失败阻断 Hook', () => {
     writeFileSync(join(root, 'hooks.json'), JSON.stringify(config));
     const cli = join(root, 'codex');
     writeFileSync(cli, `#!${process.execPath}\nconst rl=require('node:readline').createInterface({input:process.stdin});\nrl.on('line',line=>{const q=JSON.parse(line);console.log(JSON.stringify(q.id===1?{id:1,result:{}}:{id:2,result:{data:[{hooks:[{eventName:'preToolUse',source:'user',sourcePath:${JSON.stringify(join(root,'hooks.json'))},matcher:${JSON.stringify(matcher)},handlerType:'command',enabled:true,async:false,trustStatus:process.env.TEST_TRUST,command:${JSON.stringify(command)}}]}]}}));});\n`, { mode: 0o700 });
-    const runner = readFileSync(fileURLToPath(new URL('../codex-bridge/runner.sh', import.meta.url)), 'utf8');
+    const runner = readFileSync(fileURLToPath(new URL('../codex-bridge/coding-skill.sh', import.meta.url)), 'utf8');
     const start = runner.indexOf('require_managed_model_hook() {');
-    const end = runner.indexOf('\nTASK_SNAPSHOT=""', start);
+    const end = runner.indexOf('\nprepare_coding_skill() (', start);
     let fn = runner.slice(start, end);
     fn = fn.replace(/const match = .*\.exec\(candidates\[0\]\.command\);/, `const match = candidates[0].command === ${JSON.stringify(command)} ? [null, ${JSON.stringify(hook)}] : null;`)
       .replace('stat.uid !== 0 || stat.mode & 0o022', '![0, process.getuid()].includes(stat.uid)');

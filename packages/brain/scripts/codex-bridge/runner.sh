@@ -93,60 +93,6 @@ fi
 CURRENT_ACCOUNT_IDX=0
 export CODEX_HOME="${CODEX_ACCOUNT_LIST[0]}"
 
-require_managed_model_hook() {
-    node - "$CODEX_BIN" "$CODEX_HOME" "$PROJECT_ROOT" <<'NODE'
-const { spawn } = require('node:child_process');
-const fs = require('node:fs');
-const crypto = require('node:crypto');
-const path = require('node:path');
-const [bin, home, cwd] = process.argv.slice(2);
-const matcher = '^(Agent|spawn_agent|collaborationspawn_agent)$';
-const expectedHash = '778152a9f6ae556f90b3573d88da7d2836bf4365744d08d65a8921e5c11008b9';
-let finished = false, buffer = '';
-const child = spawn(bin, ['app-server'], { cwd, env: { ...process.env, CODEX_HOME: home }, stdio: ['pipe', 'pipe', 'ignore'] });
-const fail = () => { if (!finished) { finished = true; clearTimeout(timer); child.kill(); process.exitCode = 1; } };
-const timer = setTimeout(fail, 10000);
-child.on('error', fail);
-child.on('exit', () => { if (!finished) fail(); });
-child.stdout.setEncoding('utf8');
-child.stdout.on('data', chunk => {
-  buffer += chunk;
-  if (buffer.length > 1048576) return fail();
-  let pos;
-  while ((pos = buffer.indexOf('\n')) >= 0) {
-    const line = buffer.slice(0, pos); buffer = buffer.slice(pos + 1);
-    let message;
-    try { message = JSON.parse(line); } catch { return fail(); }
-    if (message.id === 1 && message.result) {
-      child.stdin.write(JSON.stringify({ id: 2, method: 'hooks/list', params: { cwds: [cwd] } }) + '\n');
-    } else if (message.id === 2) {
-      try {
-        const hooksPath = fs.realpathSync(path.join(home, 'hooks.json'));
-        const config = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
-        const definitions = config.hooks.PreToolUse.filter(entry => entry.matcher === matcher)
-          .flatMap(entry => entry.hooks).filter(entry => entry.type === 'command' && entry.onFailure === 'block');
-        const candidates = message.result.data.flatMap(entry => entry.hooks).filter(hook => hook.eventName === 'preToolUse'
-          && hook.source === 'user' && hook.sourcePath === hooksPath && hook.matcher === matcher
-          && hook.handlerType === 'command' && hook.enabled === true && hook.async === false && hook.trustStatus === 'trusted');
-        if (definitions.length !== 1 || candidates.length !== 1 || definitions[0].command !== candidates[0].command) throw Error();
-        const match = /^\/opt\/homebrew\/bin\/node (\/usr\/local\/libexec\/cecelia\/managed-coding-policy\/[a-f0-9]{40}\/coding-model-policy\.cjs)$/.exec(candidates[0].command);
-        if (!match || fs.realpathSync(match[1]) !== match[1]) throw Error();
-        for (let dir = match[1]; dir !== '/'; dir = path.dirname(dir)) {
-          const stat = fs.lstatSync(dir);
-          if (stat.uid !== 0 || stat.mode & 0o022) throw Error();
-        }
-        if (crypto.createHash('sha256').update(fs.readFileSync(match[1])).digest('hex') !== expectedHash) throw Error();
-        finished = true; clearTimeout(timer); child.kill();
-      } catch { fail(); }
-    } else if ((message.id === 1 || message.id === 2) && message.error) fail();
-  }
-});
-child.stdin.write(JSON.stringify({ id: 1, method: 'initialize', params: {
-  clientInfo: { name: 'cecelia_validation', title: 'Cecelia', version: '1.0' }, capabilities: { experimentalApi: true },
-} }) + '\n');
-NODE
-}
-
 TASK_SNAPSHOT=""
 
 read_task() {
