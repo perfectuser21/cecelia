@@ -141,7 +141,7 @@ export async function directorCompletion(task, pr, patch, verifyDirector = verif
       VALUES ($1,'director_machine_consumed',$2::jsonb)`, [task.id, director_delivery]);
     return { director_delivery };
   });
-  const receipt = await verifyDirector(task, pr, { machine });
+  const receipt = machine ? await verifyDirector(task, pr, { machine }) : await verifyDirector(task, pr);
   if (!receipt && !required) return null;
   if (!receipt?.director_delivery) refuse('DIRECTOR_DELIVERY_MISSING');
   return { director_delivery: receipt.director_delivery, ...checked() };
