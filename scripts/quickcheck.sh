@@ -128,7 +128,9 @@ done <<< "$CHANGED_FILES"
 (
   scratch=
   unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE NODE_PATH
-  if [[ -f package.json ]] && { $full || $brain || $dashboard || $quickcheck || ! $isolated; }; then
+  if { $full || $brain || $dashboard || $quickcheck || ! $isolated; } &&
+     { [[ -f package.json && -f package-lock.json ]] || git cat-file -e "$BASE_REF:package-lock.json" 2>/dev/null; }; then
+    [[ -f package.json && -f package-lock.json ]] || { echo '[QuickCheck] 缺少依赖清单或锁文件' >&2; exit 1; }
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/quickcheck.XXXXXXXX") || exit 1
     trap 'rm -rf -- "$scratch"' EXIT
     trap 'exit 1' INT TERM
