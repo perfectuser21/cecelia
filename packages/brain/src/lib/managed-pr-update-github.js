@@ -11,7 +11,6 @@ async function request(repo,path,method='GET',body,deps={}) {
  if(!res.ok)fail();return res.json();
 }
 export async function submitManagedPrUpdate({repo,number,head},deps) {
- if((process.env.NODE_ENV==='test'||process.env.VITEST||process.env.NODE_TEST_CONTEXT)&&(!deps?.tokenFn||!deps?.fetchFn))fail();
  if(!Number.isSafeInteger(number)||number<1||!sha.test(head??''))fail();
  return request(repo,`pulls/${number}/update-branch`,'PUT',{expected_head_sha:head},deps);
 }
