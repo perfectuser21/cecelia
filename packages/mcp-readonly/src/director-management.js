@@ -48,7 +48,10 @@ export function managementTools(env, verifiedCompletion) {
           row.result?.director_delivery || !row.director_merge) throw new Error('不允许机器读取');
       for (const name of ['ship_terminal', 'handoff']) {
         const checked = verifiedCompletion[name];
-        if (checked?.task_id !== id || (row.result[name] != null && !isDeepStrictEqual(row.result[name], checked))) {
+        const saved = row.result[name];
+        const prior = name === 'ship_terminal' && Array.isArray(saved?.pending_criteria)
+          ? { ...saved, pending_criteria: [] } : saved;
+        if (checked?.task_id !== id || (prior != null && !isDeepStrictEqual(prior, checked))) {
           throw new Error('任务终态与已核验交接冲突');
         }
         row.result[name] = checked;

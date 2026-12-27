@@ -75,7 +75,11 @@ export async function verifyMachineAuthority(fixture) {
     const forge = async (row, patch) => (await pool.query('UPDATE tasks SET payload=$2 WHERE id=$1 RETURNING *',
       [row.id, { ...row.payload, ...patch }])).rows[0];
     expect(await verify(await forge(old, { director_machine: frozen, routing_receipt_id: task.payload.routing_receipt_id }))).toBeNull();
-    for (const title of ['须原工作区读取', '由原会话处理', '要求真人读取', '必须由我确认']) expect(await verify(await create(title))).toBeNull();
+    for (const title of [
+      '须原工作区读取', '由原会话处理', '要求真人读取', '必须由我确认', '必须我看过',
+      '只允许主理人亲自签收', '要求人工复核', '必须由用户查看结果后再结单',
+      '禁止机器验收', '必须人工签收，禁止自动验收', '只能由发起会话本人核验', 'human review required',
+    ]) expect(await verify(await create(title)), title).toBeNull();
     for (const patch of [{ director_read_policy: 'original_workspace' }, { director_read_policy: 'other' },
       { director_coding_scope: { status: 'frozen' } }, { current_run_id: randomUUID() },
       { branch: 'cp-forged' }, { director_request_hash: 'a'.repeat(64) }]) {

@@ -54,6 +54,14 @@ it('独立进程消费正式 MCP 工具完整输出并确认，机器读取不�
   expect(row.result).not.toHaveProperty('ship_terminal');
 });
 
+it('同一合并终态补齐待验项后可读取，已存终态的身份不得变化', async () => {
+  const { run, row, options } = fixture();
+  row.result.ship_terminal = { ...options.completion.ship_terminal, pending_criteria: ['发布'] };
+  await expect(run()).resolves.toMatchObject({ mode: 'machine_consumer', user_read: false });
+  row.result.ship_terminal.actor = 'other';
+  await expect(run()).rejects.toThrow();
+});
+
 it.each([
   ['已存结果冲突', f => { f.row.result.handoff = { task_id: f.row.id, verdict: 'FAIL' }; }],
   ['消费拒绝单方声明', f => { f.deps.call = async () => '{"user_read":false,"mode":"machine_consumer"}'; }],

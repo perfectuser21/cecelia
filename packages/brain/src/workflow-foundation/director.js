@@ -163,7 +163,12 @@ export async function directorTask(pool, query, requestId) {
 
 const machineDecision = '0eaa0f22-0366-44ce-a988-bec854665175';
 const sourceDecision = '1e2175fc-4053-41f3-8b94-eb942a8a163d';
-const personalRead = /原(?:始)?(?:工作区|会话|对话)|真人|人工(?:验收|读取|确认)|(?:本人|用户|人类|由我)(?:亲自|本人|手动|确认|读取|验收)|original[_-]?(workspace|session)|human[_-]?(only|read|approval)/i;
+const personalRead = [
+  /(?:原始?|发起|最初|指定)(?:的)?(?:工作区|会话|对话)|真人|人工|主理人|本人|发起人|亲自/,
+  /(?:用户|人类|我).{0,10}(?:手动|确认|读|验收|复核|签收|查看|看过|核验|批准)/,
+  /(?:禁止|不许|不得|不可|不允许|拒绝|禁用|无需|不要|不能|不接受|严禁).{0,8}(?:机器|自动|后台|代读|代签|代验)/,
+  /original[_-]?(workspace|session)|human|manual(read|review|approval)|(?:no|without)(?:machine|auto)/i,
+];
 const approvals = {
   [machineDecision]: '84c66a87700759f1c400ce29487a302241a2c80213e921e6bf7255cadad0448b',
   [sourceDecision]: '4e4e6fdb849b03937df2f5b468820070e747b669fd4003148362668f2b1511c0',
@@ -174,7 +179,7 @@ export async function directorMachineScope(db, request, grant, scope) {
   if (project_id !== 'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1' || area_id !== 'bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358'
     || grant?.coding?.map_node !== 'F1' || scope?.map_node !== 'F1'
     || (grant.coding.request_map_nodes?.[request_id] ?? 'F1') !== 'F1'
-    || personalRead.test([title, goal].join(' ').normalize('NFKC').replace(/\s+/g, ''))) return null;
+    || personalRead.some(rule => rule.test((title + goal).normalize('NFKC').replace(/\s+/g, '')))) return null;
   const { rows } = await db.query(`SELECT id,topic,decision,reason,to_jsonb(d)->>'author' AS author
     FROM decisions d WHERE id=ANY($1::uuid[]) AND status='active' AND superseded_by IS NULL
       AND to_jsonb(d)->>'made_by'='user' FOR SHARE`, [Object.keys(approvals)]);
