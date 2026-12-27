@@ -1,5 +1,6 @@
 import fcntl
 import hashlib
+import multiprocessing
 import os
 import socket
 import stat
@@ -135,7 +136,8 @@ def snapshot(trees, path):
             blocked.update(hits)
 
     if len(jobs) > 64:
-        with ProcessPoolExecutor(max_workers=4) as pool:
+        # Linux 的 forkserver 在池关闭后仍引用工作树，独立子进程退出后再核对所有占用。
+        with ProcessPoolExecutor(max_workers=4, mp_context=multiprocessing.get_context("spawn")) as pool:
             collect(pool.map(scan, jobs))
     else:
         collect(map(scan, jobs))
