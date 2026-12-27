@@ -160,6 +160,8 @@ cmd_init_or_check() {
             _claude_sid=$(_resolve_claude_session_id)
             [[ -z "$_claude_sid" ]] && _claude_sid="${CLAUDE_SESSION_ID:-unknown}"
             write_routing_dev_lock "$dev_lock_file" "$current_branch" "$_claude_sid" "$project_root"
+            write_dev_marker "$project_root" "$current_branch" "$_claude_sid"
+            freeze_native_owner "$project_root"
             echo "✅ .dev-lock 已创建（owner_session=${_claude_sid}）"
         fi
         local owner

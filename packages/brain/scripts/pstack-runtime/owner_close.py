@@ -41,20 +41,64 @@ def evidence(path, limit=4096, heartbeat=False):
         return data, f"{stamp}:{hashlib.sha256(data).hexdigest()}"
 
 
-def supervisor(request):
+def native_owner(request):
     state = request["state"]
     root = Path.home() / ".local/state/pstack"
-    require(str(UUID(state["id"])) == state["id"] and root == Path.cwd(), "监督目录不符")
-    file = root / (state["id"] + ".json")
-    runtime = json.loads(evidence(file, 8 * 1024 * 1024)[0])
-    lock, stamp = evidence(file.with_suffix(".json.lock"))
-    guard = file.with_suffix(".json.flock")
-    expected = "starting" if request["action"] == "freeze" else "completed"
-    require(runtime["status"] == expected and os.getppid() == runtime["lockPid"] == json.loads(lock)
-            and all(runtime[k] == state[k] for k in ("id", "cwd", "branch", "repo", "owner", "epoch"))
-            and not evidence(guard)[0] and cleanup.missing(file.with_suffix(".json.stop")),
-            "监督者、停机请求或客户端状态变化")
-    return dict(root=directory(root), pid=runtime["lockPid"], lock=stamp, guard=str(cleanup.stamp(guard)[:2]))
+    require(Path.cwd() == root and stat.S_IMODE(root.lstat().st_mode) == 0o700,
+            "原生归还凭证目录不可靠")
+    for suffix in (".json", ".json.lock", ".json.flock", ".json.stop"):
+        require(cleanup.missing(root / (state["id"] + suffix)), "旧监督任务不能由原生入口接管")
+    receipt = Path(os.environ["WATCHDOG_CLAIM_RECEIPT"])
+    data, proof = evidence(receipt)
+    require(receipt.resolve(strict=True) == receipt and stat.S_IMODE(receipt.lstat().st_mode) == 0o600,
+            "非本人私有回执")
+    claim = json.loads(data)
+    require(claim["id"] == state["id"] and claim["executor_kind"] == "headed-session"
+            and claim["claimed_by"] == state["owner"] and claim["claim_epoch"] == state["epoch"]
+            and claim["claimed_at"] == state["claimed_at"], "认领回执变化")
+    # 主仓 create 后可从同版任务树归还，不能换用其他实现。
+    producer = {source.name: hashlib.sha256(source.read_bytes()).hexdigest()
+                for source in [Path(__file__), Path(cleanup.__file__), Path(projections.__file__),
+                               Path(references.__file__), HERE / "reference_events.py"]}
+    return dict(root=directory(root), receipt=str(receipt), proof=proof, producer=producer)
+
+
+def native_request():
+    action = sys.argv[1]
+    owner = os.environ["CECELIA_TASK_ID"]
+    require(action in ("freeze", "release") and str(UUID(owner)) == owner
+            and os.environ.get("CECELIA_REPO") == "cecelia" and not os.environ.get("CECELIA_RUN_ID"),
+            "仅支持原生有头任务")
+    root = Path.home() / ".local/state/pstack"
+    if action == "freeze":
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory(root)
+    os.chdir(root)
+    session = os.environ["CODEX_THREAD_ID"]
+    claim = json.loads(evidence(Path(os.environ["WATCHDOG_CLAIM_RECEIPT"]))[0])
+    task = json.loads(cleanup.run("curl", "-q", "-fsS", "--noproxy", "*",
+                                  f"http://localhost:5221/api/brain/tasks/{owner}"))
+    payload = task["payload"]
+    branch = payload["branch"]
+    path = Path.home() / "worktrees/cecelia" / branch
+    require(payload["base_sha"] == os.environ["CECELIA_BASE_SHA"]
+            and payload["routing_receipt_id"] == os.environ["CECELIA_ROUTING_RECEIPT_ID"]
+            and payload.get("delivery_scope") != "pr_only", "任务范围或路由不匹配")
+    state = dict(id=owner, branch=branch, cwd=str(path), repo="cecelia", owner=claim["claimed_by"],
+                 epoch=claim["claim_epoch"], claimed_at=claim["claimed_at"])
+    request = dict(action=action, task=task, session=session, state=state, actor=state["owner"])
+    native_owner(request)
+    file = root / (owner + ".owner")
+    if action == "freeze":
+        require(str(path) == sys.argv[2] and task["claimed_at"] == claim["claimed_at"]
+                and datetime.fromisoformat(claim["lease_until"].replace("Z", "+00:00")) > datetime.now(timezone.utc),
+                "初始路径或认领不符")
+        with file.open("xb") as stream:
+            frozen = run(request)
+            stream.write(json.dumps(frozen).encode())
+        return dict(status="frozen")
+    request["snapshot"] = json.loads(evidence(file, 8 * 1024 * 1024)[0])
+    return run(request)
 
 
 def heartbeat(request, path, main):
@@ -99,7 +143,7 @@ def identity(request, path, main, admin):
     require(actor and actor == selection["actor"] and state["owner"] and state["epoch"]
             and task.get("claim_epoch") in (None, state["epoch"])
             and session and session != "unknown" and re.fullmatch("[a-zA-Z0-9_-]{1,128}", session),
-            "缺少原会话或监督身份")
+            "缺少原会话或领取身份")
     light = heartbeat(request, path, main)
     lock_data, lock_stamp = evidence(path / f".dev-lock.{branch}", heartbeat=light)
     lock = json.loads(lock_data)
@@ -108,10 +152,12 @@ def identity(request, path, main, admin):
                          session_id=lock["session_id"], created_at=lock["created_at"])
             and lock["created_at"] and re.fullmatch(r"headed-[1-9][0-9]*-" + re.escape(branch), lock["session_id"]),
             "开发锁与原单或原会话不符")
+    if request["action"] == "freeze":
+        require(lock["session_id"] == f"headed-{os.getppid()}-{branch}", "锁不属于本次初始化")
     marker, marker_stamp = evidence(path / f".dev-mode.{branch}", heartbeat=light)
     require(cleanup.task_id(path, branch) == owner and f"session_id: {session}" in marker.decode().splitlines(),
             "开发标记与原单或原会话不符")
-    return dict(supervisor=supervisor(request), owner=state["owner"], epoch=state["epoch"],
+    return dict(native=native_owner(request), owner=state["owner"], epoch=state["epoch"],
                 task=owner, actor=actor, session=session,
                 selection=selection, payload=payload, heartbeat=light,
                 lock=lock_stamp, marker=marker_stamp, tree=directory(path), primary=directory(main),
@@ -225,7 +271,7 @@ def archive(request, path, main, branch, outputs, delivery):
     lock = path / f".dev-lock.{branch}"
     check_locks(path, main, branch)
     before = lock.lstat()
-    require(supervisor(request) == identity["supervisor"] and directory(path) == identity["tree"]
+    require(native_owner(request) == identity["native"] and directory(path) == identity["tree"]
             and evidence(lock, heartbeat=identity["heartbeat"])[1] == identity["lock"]
             and evidence(path / f".dev-mode.{branch}", heartbeat=identity["heartbeat"])[1] == identity["marker"], "归还前身份已变化")
     lock.rename(target / lock.name)
@@ -276,7 +322,8 @@ def run(request):
 
 if __name__ == "__main__":
     try:
-        result = run(json.load(sys.stdin))
+        os.umask(0o077)
+        result = native_request()
     except cleanup.Protect as error:
         result = dict(status="protected", reason=str(error))
     except Exception as error:

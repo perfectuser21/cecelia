@@ -195,7 +195,8 @@ def create(path, base):
     with TemporaryDirectory() as tmp:
         stage = Path(tmp) / "stage"
         stage.mkdir()
-        inputs = dependencies(path, base, stage, Path(tmp) / "install")
+        # QuickCheck 自带隔离安装。只有显式需要本地依赖的开发任务才创建可核验副本。
+        inputs = dependencies(path, base, stage, Path(tmp) / "install") if os.getenv("CECELIA_PROJECT_DEPS") == "1" else {}
         skills(path, stage, Path(tmp) / "source")
         root = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:

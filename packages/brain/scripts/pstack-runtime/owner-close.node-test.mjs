@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   openSync,
@@ -14,30 +14,27 @@ import {
   writeFileSync,
   unlinkSync,
 } from 'node:fs';
-import { createServer } from 'node:http';
 import { join, relative } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import {
   nativeWorktreeFixture,
   WORKTREE_MANAGE,
 } from '../../../../scripts/dev/__tests__/fixtures/native-worktree-fixture.mjs';
 
-function install({ repo, home, env, git }) {
+function copyRuntime({ repo, git }) {
   const source = 'packages/brain/scripts/pstack-runtime';
-  for (const item of [source, '.skills-source.json', 'scripts/dev/worktree/accepted_cleanup.py']) {
+  for (const item of [source, '.skills-source.json', 'scripts/dev/worktree']) {
     cpSync(fileURLToPath(new URL('../../../../' + item, import.meta.url)), join(repo, item), { recursive: true });
   }
   git('add', '.');
   git('commit', '-qm', 'runtime');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  execFileSync(process.execPath, [join(repo, source, 'install.mjs')], { cwd: repo, env });
-  return join(home, '.local/bin/pstack-runtime.mjs');
+  return join(repo, 'scripts/dev/worktree/worktree-manage.sh');
 }
 
-async function delivery(t, change, prepare, pulse = false, guardian = false) {
+async function delivery(t, change, prepare, guardian = false) {
   const f = nativeWorktreeFixture({ cecelia: true });
   t.after(f.dispose);
   const { home, repo, bin, git } = f;
@@ -47,7 +44,11 @@ async function delivery(t, change, prepare, pulse = false, guardian = false) {
   const remote = 'perfectuser21/cecelia';
   git('remote', 'add', 'origin', 'https://github.com/' + remote + '.git');
   writeFileSync(join(repo, '.gitignore'), '.dev-mode.*\n.dev-lock.*\nnode_modules/\n.cache/\n');
-  const root = { name: 'fixture', version: '1.0.0', workspaces: ['packages/*'] };
+  const root = {
+    name: 'fixture',
+    version: '1.0.0',
+    workspaces: ['packages/*'],
+  };
   const demo = { name: 'demo', version: '1.0.0' };
   mkdirSync(join(repo, 'packages/demo'), { recursive: true });
   writeFileSync(join(repo, 'package.json'), JSON.stringify(root));
@@ -68,7 +69,7 @@ async function delivery(t, change, prepare, pulse = false, guardian = false) {
   );
   git('add', '.');
   git('commit', '-qam', 'base');
-  const entry = change ? fileURLToPath(new URL('./cli.mjs', import.meta.url)) : install(f);
+  const entry = copyRuntime(f);
   const base = git('rev-parse', 'HEAD');
 
   mkdirSync(join(repo, 'node_modules/demo'), { recursive: true });
@@ -82,27 +83,10 @@ async function delivery(t, change, prepare, pulse = false, guardian = false) {
     CECELIA_TASK_ID: id,
     CECELIA_ROUTING_RECEIPT_ID: routing,
     CECELIA_BASE_SHA: base,
-    PSTACK_FULL_DELIVERY: '1',
-    PSTACK_RUNTIME: 'codex',
     WATCHDOG_CLAIM_RECEIPT: join(home, 'claim'),
-    PSTACK_CODEX_BIN: join(bin, 'codex'),
+    CECELIA_PROJECT_DEPS: '1',
   };
   let branch = 'cp-close';
-  if (guardian) {
-    execFileSync('bash', [WORKTREE_MANAGE, 'create', 'close'], {
-      cwd: repo,
-      env: { ...env, WORKTREE_BASE: join(home, 'worktrees'), GIT_ALLOW_PROTOCOL: 'file' },
-      stdio: 'pipe',
-    });
-    branch = f.guardians()[0].branch;
-  }
-  const cwd = join(home, 'worktrees/cecelia', branch);
-  const lock = join(cwd, '.dev-lock.' + branch);
-  if (!guardian) {
-    git('worktree', 'add', '-qb', branch, cwd);
-    execFileSync('bash', [WORKTREE_MANAGE, 'init-or-check'], { cwd, env });
-  }
-  assert.ok(existsSync(lock));
   const claim = {
     id,
     executor_kind: 'headed-session',
@@ -112,7 +96,9 @@ async function delivery(t, change, prepare, pulse = false, guardian = false) {
     lease_seconds: 3600,
     lease_until: new Date(Date.now() + 3600000).toISOString(),
   };
-  writeFileSync(env.WATCHDOG_CLAIM_RECEIPT, JSON.stringify(claim), { mode: 0o600 });
+  writeFileSync(env.WATCHDOG_CLAIM_RECEIPT, JSON.stringify(claim), {
+    mode: 0o600,
+  });
   const task = {
     ...claim,
     status: 'in_progress',
@@ -134,65 +120,35 @@ async function delivery(t, change, prepare, pulse = false, guardian = false) {
       },
     },
   };
-  const server = createServer(async (req, res) => {
-    let data = '';
-    for await (const chunk of req) data += chunk;
-    if (req.url.endsWith('/heartbeat'))
-      return res.end(
-        JSON.stringify({ ...claim, ok: true, heartbeat_count: 1, pstack_owner: JSON.parse(data).pstack_owner }),
-      );
-    if (req.url.endsWith(id)) return res.end(JSON.stringify(task));
-    res.writeHead(404).end();
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
-  env.BRAIN_API_URL = 'http://127.0.0.1:' + server.address().port;
   writeFileSync(
-    env.PSTACK_CODEX_BIN,
-    `#!/usr/bin/env node
-if(process.argv.includes('--version')) console.log('codex-cli 1.0');
-else require('readline').createInterface({input:process.stdin}).on('line',line=>{
-  const {id,method,params}=JSON.parse(line);
-  if(!id)return;
-  if(method==='thread/goal/set') {
-    require('fs').writeFileSync(process.env.HOME+'/alive',String(process.pid));
-    if (require('fs').existsSync(process.env.HOME+'/pulse')) {
-      console.log(JSON.stringify({id,result:{goal:params}}));
-      return;
-    }
-    const timer=setInterval(()=>{
-      if(require('fs').existsSync(process.env.HOME+'/done')){
-        clearInterval(timer);
-        console.log(JSON.stringify({id,result:{goal:{...params,status:'complete'}}}));
-      }
-    },30);
-    return;
-  }
-  console.log(JSON.stringify({id,result:{thread:{id:'thread',cwd:process.cwd(),ephemeral:false}}}));
-});
+    join(bin, 'curl'),
+    `#!/bin/sh
+set -- "$HOME"/worktrees/cecelia/cp-*
+echo '${JSON.stringify(task)}' | jq --arg branch "$(basename "$1")" '.payload.branch=$branch'
 `,
-    { mode: 0o700 },
+    { mode: 0o755 },
   );
-  if (pulse) writeFileSync(join(home, 'pulse'), '');
-  prepare?.({ ...f, cwd, lock, env });
-  const cli = async (action) =>
-    JSON.parse(
-      (
-        await promisify(execFile)(process.execPath, [entry, action, id], {
-          cwd: action === 'start' ? cwd : home,
-          env,
-          timeout: 30000,
-        })
-      ).stdout,
-    );
-  t.after(async () => {
-    if (existsSync(cwd)) await cli('stop').catch(() => {});
-  });
-  assert.equal((await cli('start')).status, 'running');
-  for (let i = 0; i < 200 && !existsSync(join(home, 'alive')); i++) await sleep(50);
-  const pid = Number(readFileSync(join(home, 'alive')));
+  if (guardian) {
+    execFileSync('bash', [entry, 'create', 'close'], {
+      cwd: repo,
+      env: {
+        ...env,
+        WORKTREE_BASE: join(home, 'worktrees'),
+        GIT_ALLOW_PROTOCOL: 'file',
+      },
+      stdio: 'pipe',
+    });
+    branch = f.guardians()[0].branch;
+  }
+  const cwd = join(home, 'worktrees/cecelia', branch);
+  const lock = join(cwd, '.dev-lock.' + branch);
+  if (!guardian) {
+    git('worktree', 'add', '-qb', branch, cwd);
+    prepare?.({ ...f, cwd, lock, env, entry });
+    execFileSync('bash', [join(cwd, 'scripts/dev/worktree/worktree-manage.sh'), 'init-or-check'], { cwd, env });
+  }
   assert.ok(existsSync(lock));
-  process.kill(pid, 0);
+  task.payload.branch = branch;
   if (guardian === 'released') {
     const light = f.guardians()[0];
     renameSync(light.file, join(home, 'released'));
@@ -206,20 +162,37 @@ else require('readline').createInterface({input:process.stdin}).on('line',line=>
       await sleep(50);
     }
   }
-  git('-C', cwd, 'commit', '-q', '--allow-empty', '-m', 'candidate');
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ ...root, version: '1.0.1' }));
+  git('-C', cwd, 'commit', '-qam', 'candidate');
   const head = git('-C', cwd, 'rev-parse', 'HEAD');
   git('merge', '--ff-only', branch);
   const url = 'https://github.com/' + remote + '/pull/42';
-  const receipt = { task_id: id, actor: claim.claimed_by, repo: remote, head_sha: head, pr_number: 42, pr_url: url };
+  const receipt = {
+    task_id: id,
+    actor: claim.claimed_by,
+    repo: remote,
+    head_sha: head,
+    pr_number: 42,
+    pr_url: url,
+  };
   Object.assign(task.result, {
     merged: true,
     pr_state: 'MERGED',
     pr_url: url,
     ship_candidate: { ...receipt, branch },
-    ship_terminal: { ...receipt, merge_sha: head, pending_criteria: [], pr_state: 'MERGED' },
+    ship_terminal: {
+      ...receipt,
+      merge_sha: head,
+      pending_criteria: [],
+      pr_state: 'MERGED',
+    },
     handoff: { task_id: id, verdict: 'PASS', not_done: [] },
   });
-  Object.assign(task, { status: 'completed', claimed_by: null, claimed_at: null });
+  Object.assign(task, {
+    status: 'completed',
+    claimed_by: null,
+    claimed_at: null,
+  });
   const pr = {
     number: 42,
     html_url: url,
@@ -230,8 +203,17 @@ else require('readline').createInterface({input:process.stdin}).on('line',line=>
     base: { ref: 'main', repo: { full_name: remote } },
   };
   const dependency = join(cwd, 'node_modules/demo');
-  if (!change || pulse) assert.equal(realpathSync(dependency), join(cwd, 'packages/demo'));
-  const firstRead = change?.({ ...f, task, pr, cwd, lock, branch, dependency });
+  if (change && !prepare) assert.equal(realpathSync(dependency), join(cwd, 'packages/demo'));
+  const firstRead = change?.({
+    ...f,
+    env,
+    task,
+    pr,
+    cwd,
+    lock,
+    branch,
+    dependency,
+  });
   for (const [name, data] of [
     ['curl', task],
     ['gh', pr],
@@ -239,44 +221,54 @@ else require('readline').createInterface({input:process.stdin}).on('line',line=>
     writeFileSync(join(bin, name), "#!/bin/sh\necho '" + JSON.stringify(data) + "'\n", { mode: 0o755 });
   }
   if (typeof firstRead === 'function') firstRead();
-  writeFileSync(join(home, 'done'), '');
-  let state;
-  for (let i = 0; i < 300; i++) {
-    await sleep(100);
-    try {
-      state = await cli('status');
-    } catch (error) {
-      if (error.stderr.trim() === 'stop_not_confirmed') continue;
-      throw error;
-    }
-    if (!state.running) break;
-  }
-  assert.equal(state.running, false);
-  assert.equal(state.status, 'completed');
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
-  return { ...f, cwd, lock, branch, head, state };
+  const returnOwner = () => {
+    const result = f.run('bash', [join(cwd, 'scripts/dev/worktree/worktree-manage.sh'), 'return-owner'], env);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    return JSON.parse(result.stdout.trim().split('\n').at(-1));
+  };
+  const state = returnOwner();
+  return { ...f, cwd, lock, branch, head, state, returnOwner };
 }
 
-test('受监督交付归还原锁，已有入口回收一次并保留分支', async (t) => {
-  const { run, cwd, lock, branch, head, git, base, state } = await delivery(t);
+test('原生交付归还原锁，已有入口回收一次并保留分支', async (t) => {
+  const { run, cwd, lock, branch, head, git, base, state, returnOwner } = await delivery(t);
   assert.equal(existsSync(lock), false, '结单后开发锁仍在 ' + JSON.stringify(state));
-  assert.equal(state.worktreeClose.status, 'archived');
-  assert.ok(existsSync(join(state.worktreeClose.archive, '.dev-lock.' + branch)));
+  assert.equal(state.status, 'archived');
+  assert.ok(existsSync(join(state.archive, '.dev-lock.' + branch)));
   assert.equal(existsSync(join(cwd, 'node_modules')), false);
-  const cleanup = () => run('bash', [WORKTREE_MANAGE, 'cleanup'], { CLEANUP_LOCK_DIR: join(base, 'cleanup') });
+  assert.equal(returnOwner().status, 'protected');
+  const cleanup = () =>
+    run('bash', [WORKTREE_MANAGE, 'cleanup'], {
+      CLEANUP_LOCK_DIR: join(base, 'cleanup'),
+    });
   const first = cleanup();
   assert.equal(existsSync(cwd), false, first.stdout + first.stderr);
   assert.equal(cleanup().status, 0);
   assert.equal(git('rev-parse', branch), head);
 });
 
-test('心跳先读回完成，确认客户端退出后归档', async (t) => {
-  const { lock, state } = await delivery(t, () => {}, undefined, true);
-  assert.equal(state.worktreeClose?.status, 'archived', JSON.stringify(state));
+test('默认初始化不安装整份依赖，原生结单仍归还本人锁', async (t) => {
+  const { state, lock } = await delivery(
+    t,
+    ({ cwd }) => assert.equal(existsSync(join(cwd, 'node_modules')), false),
+    ({ env }) => delete env.CECELIA_PROJECT_DEPS,
+  );
+  assert.equal(state.status, 'archived', JSON.stringify(state));
   assert.equal(existsSync(lock), false);
 });
 
-test('不接管监督前已有的同名依赖目录', async (t) => {
+test('已有锁不会在补齐认领回执后补冻', async (t) => {
+  const { lock, state } = await delivery(t, undefined, ({ cwd, env, entry }) => {
+    execFileSync('bash', [entry, 'init-or-check'], {
+      cwd,
+      env: { ...env, WATCHDOG_CLAIM_RECEIPT: '' },
+    });
+  });
+  assert.ok(existsSync(lock));
+  assert.equal(state.status, 'protected');
+});
+
+test('不接管建锁前已有的同名依赖目录', async (t) => {
   const { lock, cwd, state } = await delivery(
     t,
     () => {},
@@ -285,20 +277,39 @@ test('不接管监督前已有的同名依赖目录', async (t) => {
       writeFileSync(join(cwd, 'node_modules/private'), '保留');
     },
   );
-  assert.equal(state.worktreeClose.status, 'protected');
+  assert.equal(state.status, 'protected');
   assert.ok(existsSync(lock));
   assert.equal(readFileSync(join(cwd, 'node_modules/private'), 'utf8'), '保留');
 });
 
 for (const mode of ['released', 'active']) {
   test('真实 create 本人心跳' + mode, async (t) => {
-    const { lock, state } = await delivery(t, () => {}, undefined, false, mode);
+    const { lock, state } = await delivery(t, () => {}, undefined, mode);
     assert.equal(existsSync(lock), mode === 'active', JSON.stringify(state));
-    assert.equal(state.worktreeClose.status, mode === 'active' ? 'protected' : 'archived');
+    assert.equal(state.status, mode === 'active' ? 'protected' : 'archived');
   });
 }
 
 const protectedCases = {
+  原始会话不符: ({ env }) => {
+    env.CODEX_THREAD_ID = randomUUID();
+  },
+  替换认领回执: ({ env, home }) => {
+    const copy = join(home, 'claim-copy');
+    cpSync(env.WATCHDOG_CLAIM_RECEIPT, copy);
+    renameSync(copy, env.WATCHDOG_CLAIM_RECEIPT);
+  },
+  仅交PR: ({ task }) => {
+    task.payload.delivery_scope = 'pr_only';
+  },
+  未结束: ({ task }) => {
+    task.status = 'in_progress';
+  },
+  旧监督状态: ({ home, task }) => {
+    const dir = join(home, '.local/state/pstack');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, task.id + '.json'), JSON.stringify({ status: 'running' }));
+  },
   ...Object.fromEntries(
     [
       '.codex-team1/artifacts',
@@ -429,21 +440,9 @@ for (const [name, change] of Object.entries(protectedCases)) {
     const { lock, cwd, state } = await delivery(t, (f) => change({ ...f, t }));
     assert.ok(existsSync(lock));
     assert.ok(existsSync(join(cwd, 'node_modules')));
-    assert.equal(state.worktreeClose.status, 'protected');
+    assert.equal(state.status, 'protected');
   });
 }
-test('原始会话不符时不认领已有锁', async (t) => {
-  const { lock, state } = await delivery(
-    t,
-    () => {},
-    ({ env }) => {
-      env.CODEX_THREAD_ID = randomUUID();
-    },
-  );
-  assert.ok(existsSync(lock));
-  assert.equal(state.worktreeClose.status, 'protected');
-});
-
 test('并发归还共享本轮双遍扫描，后续归还重新判断新增引用', () => {
   execFileSync('python3', ['-I', '-B', fileURLToPath(new URL('./reference_batch_test.py', import.meta.url))]);
 });
@@ -464,5 +463,5 @@ exec '${lsof}' "$@"
   });
   assert.ok(existsSync(join(home, 'research/consumer/demo')), JSON.stringify(state));
   assert.ok(existsSync(lock));
-  assert.equal(state.worktreeClose.status, 'protected');
+  assert.equal(state.status, 'protected');
 });

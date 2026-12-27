@@ -351,9 +351,9 @@ LIGHT_EOF
         fi
 
         echo "" >&2
+        freeze_native_owner "$worktree_path"
         echo "下一步:" >&2
         echo "  cd $worktree_path" >&2
-        echo "  claude  # 或继续开发" >&2
 
         # 输出路径供脚本使用
         echo "$worktree_path"
@@ -366,6 +366,14 @@ LIGHT_EOF
 # shellcheck source=worktree-lifecycle.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/worktree-lifecycle.sh"
 
+freeze_native_owner() {
+    if [[ -n "${WATCHDOG_CLAIM_RECEIPT:-}" && -n "${CECELIA_TASK_ID:-}" && "${CECELIA_REPO:-}" == cecelia ]]; then
+        local entry
+        entry="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)/packages/brain/scripts/pstack-runtime/owner_close.py"
+        python3 -I -B "$entry" freeze "$1" >&2 || echo "无法冻结归还凭证，保留工作树" >&2
+    fi
+}
+
 # 主入口
 main() {
     local cmd="${1:-}"
@@ -377,6 +385,11 @@ main() {
             ;;
         init-or-check)
             cmd_init_or_check "$@"
+            ;;
+        return-owner)
+            # 只替换本命令进程，外部持有的 cwd、文件和命令引用仍由 no_users 拒绝。
+            cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
+            exec python3 -I -B packages/brain/scripts/pstack-runtime/owner_close.py release
             ;;
         list)
             cmd_list
