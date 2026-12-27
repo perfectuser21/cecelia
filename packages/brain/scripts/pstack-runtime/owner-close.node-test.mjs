@@ -15,7 +15,7 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -190,13 +190,14 @@ else require('readline').createInterface({input:process.stdin}).on('line',line=>
   };
   const dependency = join(cwd, 'node_modules/demo');
   if (!prepare) assert.equal(readlinkSync(dependency), join(repo, 'node_modules/demo'));
-  change?.({ ...f, task, pr, cwd, lock, branch, dependency });
+  const firstRead = change?.({ ...f, task, pr, cwd, lock, branch, dependency });
   for (const [name, data] of [
     ['curl', task],
     ['gh', pr],
   ]) {
     writeFileSync(join(bin, name), "#!/bin/sh\necho '" + JSON.stringify(data) + "'\n", { mode: 0o755 });
   }
+  if (typeof firstRead === 'function') firstRead();
   writeFileSync(join(home, 'done'), '');
   let state;
   for (let i = 0; i < 300; i++) {
@@ -249,6 +250,22 @@ test('不接管监督前已有的同名依赖目录', async (t) => {
 });
 
 const protectedCases = {
+  回读短暂变成通过: ({ task, bin }) => {
+    const passed = JSON.stringify(task);
+    task.result.handoff.verdict = 'FAIL';
+    return () =>
+      writeFileSync(
+        join(bin, 'curl'),
+        `#!/bin/sh
+if [ ! -e "$HOME/seen" ]; then
+  touch "$HOME/seen"
+  echo '${passed}'
+else
+  echo '${JSON.stringify(task)}'
+fi
+`,
+      );
+  },
   缺少终态: ({ task }) => {
     delete task.result.ship_terminal;
   },
@@ -291,6 +308,13 @@ const protectedCases = {
   独有忽略文件: ({ cwd }) => {
     mkdirSync(join(cwd, '.cache'));
     writeFileSync(join(cwd, '.cache/private'), '保留');
+  },
+  外部引用穿过投影: ({ dependency, repo }) => symlinkSync(dependency, join(repo, 'consumer')),
+  相对引用穿过投影: ({ dependency, repo }) =>
+    symlinkSync(relative(repo, join(dependency, 'entry')), join(repo, 'consumer')),
+  别名引用穿过投影: ({ cwd, repo }) => {
+    const alias = cwd.toUpperCase();
+    symlinkSync(join(existsSync(alias) ? alias : cwd, 'node_modules/demo'), join(repo, 'consumer'));
   },
   外部引用: ({ cwd, repo }) => symlinkSync(cwd, join(repo, 'link')),
   在用文件: ({ cwd, t }) => {
