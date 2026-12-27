@@ -195,6 +195,7 @@ coding_pathway_context() {
         echo '用户叫停、失权、授权不足或需产品决策时停机。'
         if jq -e '.payload.director_coding_scope.domain_version == 1' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
             echo '本单使用服务端冻结的受限写域。只可变更下列精确文件或目录内的文件；公共版本声明不在本单写域。若任务需要域外变更，停止并报告范围不足。'
+            echo '专属新增测试目录只允许 .test.mjs 文件，必需 CI 会递归收集；其他写入会被拒绝。'
             echo '依赖安装只允许写各工作区的 node_modules；如需 npm ci，请将 npm_config_cache 和 npm_config_logs_dir 指向当前仓库 node_modules 下的缓存目录，并使用 --ignore-scripts。'
             if [[ $(jq -r '.payload.director_coding_scope.domain' <<< "$TASK_SNAPSHOT") == worktree_tests ]]; then
                 echo '受管 Mac 沙箱限制系统 ps；工作树测试先运行本次新增用例，完整文件由必需 CI 执行，不得放宽权限。'
