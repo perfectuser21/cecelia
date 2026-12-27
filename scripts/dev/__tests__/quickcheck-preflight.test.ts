@@ -120,7 +120,7 @@ describe('quickcheck 快速准备检查，完整单测由GitHub必需检查负�
     expect(result.stdout).toContain('完整测试由必需 CI 验证');
   });
   it('旧串行工作树治理只对专属文件运行隔离入口', () => {
-    const result=fixture(['scripts/ops/cecelia-worktrees.sh','scripts/dev/__tests__/accepted-worktree.test.mjs'],{serialWorktree:true});
+    const result=fixture(['scripts/ops/cecelia-worktrees.sh','scripts/dev/worktree/accepted_cleanup.py','scripts/dev/__tests__/accepted-worktree.test.mjs'],{serialWorktree:true});
     expect(result.status,result.stdout+result.stderr).toBe(0);
     expect(result.markers).toEqual(['changed-test','scoped-worktree-check']);
     const failure=fixture(['scripts/ops/cecelia-worktrees.sh'],{serialWorktree:true,scopeSmokeFailure:true});

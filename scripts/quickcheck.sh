@@ -68,7 +68,7 @@ elif [[ "$branch" == cp-* ]]; then
   worktree_check=true
   while IFS= read -r path; do
     case "$path" in
-      scripts/ops/cecelia-worktrees.sh|scripts/dev/__tests__/accepted-worktree.test.mjs) ;;
+      scripts/ops/cecelia-worktrees.sh|scripts/dev/worktree/accepted_cleanup.py|scripts/dev/__tests__/accepted-worktree.test.mjs) ;;
       *) worktree_check=false; break ;;
     esac
   done <<< "$CHANGED_FILES"
@@ -85,6 +85,7 @@ if [[ "$worktree_check" == true ]]; then
     case "$path" in
       *.test.mjs) node --check "$path" || exit 1 ;;
       *.sh) bash -n "$path" || exit 1 ;;
+      *.py) python3 -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_bytes(), filename=sys.argv[1])' "$path" || exit 1 ;;
       *) echo '[QuickCheck] 受限测试类型无效' >&2; exit 1 ;;
     esac
   done <<< "$CHANGED_FILES"
