@@ -8,6 +8,7 @@ import {nativeWorktreeFixture, WORKTREE_MANAGE} from './fixtures/native-worktree
 function dailyFixture(t) {
   const f = nativeWorktreeFixture();
   t.after(f.dispose);
+  f.git('remote', 'add', 'origin', 'https://github.com/perfectuser21/cecelia.git');
   const source = resolve(WORKTREE_MANAGE, '../../../ops');
   const ops = join(f.repo, 'scripts/ops');
   mkdirSync(ops, {recursive: true});
