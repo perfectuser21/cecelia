@@ -81,7 +81,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
     ['仅有原话', '请优化首页', undefined],
     ['原话与历史正文', '请优化首页', '首屏必须显示最近三条任务'],
     ['仅有历史正文', '', '首页按创建时间排序'],
-  ])('真实bridge适配器首次和恢复均按原单取材（%s），注入账号并如实返回非零', async (_, description, prd) => {
+  ])('真实 bridge 适配器按原单取材，正常退出不再派工（%s），注入账号并如实返回非零', async (_, description, prd) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-owned-bridge-'));
     const requests = [];
     const server = createServer(async (req, res) => {
@@ -108,7 +108,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(result.stdout).toContain('exit_code_1');
       const launches = readFileSync(resultFile, 'utf8').trim().split('\n').map(JSON.parse);
-      expect(launches).toHaveLength(2);
+      expect(launches).toHaveLength(1);
       for (const launch of launches) {
         const prompt = launch.args.at(-1);
         expect(prompt).toContain('/dev --task-id task-fixture');
@@ -116,7 +116,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
         if (description) expect(prompt).toContain('原始需求：' + description);
         expect(prompt).toContain('本地任务');
         if (prd) expect(prompt).not.toContain(prd);
-        expect(launch.marker).toMatch(/^step_4_ship: pending$/m);
+        expect(launch.marker).not.toMatch(/^step_/m);
         expect(prompt).not.toMatch(/PrepPRD|coding_pathway_prep_prd|toonflow_follow_up/i);
         expect(prompt).toContain('Poteto Mode');
         expect(prompt).toContain('dispatcher');
@@ -126,7 +126,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
         expect(prompt).toMatch(/不一致.*停止写入/);
         expect(launch.args.at(-1)).toContain(join(root, '.claude/skills/dev/SKILL.md'));
       }
-      expect(launches[1].args.at(-1)).not.toMatch(/沿用已登记的 PLAY|autonomous-run|autopilot-full/);
+      expect(launches[0].args.at(-1)).not.toMatch(/沿用已登记的 PLAY|autonomous-run|autopilot-full/);
       const [actual] = launches;
       expect(actual.cwd).toBe(workspace);
       expect(actual.args[0]).toBe('exec');
@@ -134,47 +134,47 @@ describe('Brain 自有 legacy Codex adapter', () => {
       expect(actual.args).not.toContain('--cwd');
       expect(actual.args.at(-1)).toContain('cp-owned');
       expect(actual.home).toBe(join(root, 'account')); expect(actual.homes).toBe(actual.home);
-      expect(requests.map(r => r.url)).toEqual(Array(4).fill('/api/brain/tasks/task-fixture'));
-      expect(requests.map(r => r.method)).toEqual(['GET', 'GET', 'GET', 'PATCH']);
+      expect(requests.map(r => r.url)).toEqual(Array(2).fill('/api/brain/tasks/task-fixture'));
+      expect(requests.map(r => r.method)).toEqual(['GET', 'GET']);
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
   });
 
   it.each([
-    ['blocked', 1, task => { task.status = 'blocked'; }],
-    ['cancelled', 1, task => { task.status = 'cancelled'; }],
-    ['错任务的 blocked', 1, task => { Object.assign(task, { id: 'other-order', status: 'blocked' }); }, 1],
-    ['Brain 读回失败', 1, (_task, res) => { res.statusCode = 503; }, 1],
-    ['缺少凭证的 completed', 2, task => { task.result = {}; }],
-    ['PLAY 版本不匹配的 completed', 2, task => { task.result.coding_pathway_verification.source_revision = 'b'.repeat(40); }],
-    ['已验证的 completed', 1],
-    ['历史字段已验证的 completed', 1, task => {
+    ['blocked', 0, task => { task.status = 'blocked'; }],
+    ['cancelled', 0, task => { task.status = 'cancelled'; }],
+    ['错任务的 blocked', 1, task => { Object.assign(task, { id: 'other-order', status: 'blocked' }); }],
+    ['Brain 读回失败', 1, (_task, res) => { res.statusCode = 503; }],
+    ['缺少凭证的 completed', 1, task => { task.result = {}; }],
+    ['PLAY 版本不匹配的 completed', 1, task => { task.result.coding_pathway_verification.source_revision = 'b'.repeat(40); }],
+    ['已验证的 completed', 0],
+    ['历史字段已验证的 completed', 0, task => {
       withLegacySelectionFields(task.result);
       task.result.coding_pathway_verification.actor = task.result.coding_pathway_selection.actor;
     }],
-    ['历史字段的凭证执行者不符', 2, task => {
+    ['历史字段的凭证执行者不符', 1, task => {
       withLegacySelectionFields(task.result);
       task.result.coding_pathway_verification.actor = 'other:actor';
     }],
-    ['历史字段与现代冲突的 completed', 2, task => {
+    ['历史字段与现代冲突的 completed', 1, task => {
       withLegacySelectionFields(task.result, true).coding_pathway_selection.play = 'feature';
     }],
-    ['已清认领的历史执行者 completed', 1, withLegacyExecutor()],
-    ['历史候选阶段 DoD 仍待验收', 2, withLegacyExecutor(task => {
+    ['已清认领的历史执行者 completed', 0, withLegacyExecutor()],
+    ['历史候选阶段 DoD 仍待验收', 1, withLegacyExecutor(task => {
       task.status = 'in_progress';
       delete task.result.coding_pathway_verification;
     })],
-    ['历史凭证无证据的 completed', 2, withLegacyExecutor((_task, proof) => { delete proof.evidence; })],
-    ['历史凭证执行者不符的 completed', 2, withLegacyExecutor((_task, proof) => { proof.actor = 'other:actor'; })],
-    ['历史认领者不符的 completed', 2, withLegacyExecutor(task => { task.claimed_by = 'other:actor'; })],
-    ['历史凭证 HEAD 不符的 completed', 2, withLegacyExecutor((_task, proof) => { proof.head_sha = 'c'.repeat(40); })],
-    ['历史凭证 PR 不符的 completed', 2, withLegacyExecutor((_task, proof) => { proof.pr_url += '2'; })],
-    ['历史候选 HEAD 不符的 completed', 1, withLegacyExecutor((_task, _proof, candidate) => { candidate.head_sha = 'c'.repeat(40); }), 1],
+    ['历史凭证无证据的 completed', 1, withLegacyExecutor((_task, proof) => { delete proof.evidence; })],
+    ['历史凭证执行者不符的 completed', 1, withLegacyExecutor((_task, proof) => { proof.actor = 'other:actor'; })],
+    ['历史认领者不符的 completed', 1, withLegacyExecutor(task => { task.claimed_by = 'other:actor'; })],
+    ['历史凭证 HEAD 不符的 completed', 1, withLegacyExecutor((_task, proof) => { proof.head_sha = 'c'.repeat(40); })],
+    ['历史凭证 PR 不符的 completed', 1, withLegacyExecutor((_task, proof) => { proof.pr_url += '2'; })],
+    ['历史候选 HEAD 不符的 completed', 1, withLegacyExecutor((_task, _proof, candidate) => { candidate.head_sha = 'c'.repeat(40); })],
     ['历史候选 PR 不符的 completed', 1, withLegacyExecutor((_task, _proof, candidate) => {
       candidate.pr_url = 'https://github.com/perfectuser21/cecelia/pull/42';
-    }), 1],
-    ['带 PR 的 completed_no_pr', 2, withLegacyExecutor(task => { task.status = 'completed_no_pr'; })],
-    ['已验证的 completed_no_pr', 1, task => { task.status = 'completed_no_pr'; }],
-  ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (_label, expectedCalls, change, expectedExit = 0) => {
+    })],
+    ['带 PR 的 completed_no_pr', 1, withLegacyExecutor(task => { task.status = 'completed_no_pr'; })],
+    ['已验证的 completed_no_pr', 0, task => { task.status = 'completed_no_pr'; }],
+  ])('编码 Runner 对 %s 只读回一次，不以重启模型补齐凭证', async (_label, expectedExit, change) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-verified-terminal-'));
     const requests = [];
     const id = legacyTask().id;
@@ -206,15 +206,17 @@ describe('Brain 自有 legacy Codex adapter', () => {
         BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', 'cp-fixture'], { cwd: root, env });
       expect(result.status, result.stdout + result.stderr).toBe(expectedExit);
-      if (_label.startsWith('历史候选') && expectedExit) expect(result.stderr).toContain('coding_pr_resume_unconfirmed');
-      expect(readFileSync(calls, 'utf8').trim().split('\n')).toHaveLength(expectedCalls);
-      expect(requests).toEqual(Array.from({ length: expectedCalls + 1 }, () => ['GET', `/api/brain/tasks/${id}`]));
+      if (expectedExit && _label.includes('completed')) expect(result.stderr).toContain('coding_delivery_unconfirmed');
+      expect(readFileSync(calls, 'utf8').trim().split('\n')).toHaveLength(1);
+      expect(requests).toEqual(Array.from({ length: 2 }, () => ['GET', `/api/brain/tasks/${id}`]));
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
   });
 
   it.each([
     ['exact', '优化首页'],
     ['exact', '计量回执'],
+    ['merged', '宿主合并后读回原单'],
+    ['renewed', '同一人重新认领后撤下旧请求'],
     ['exact', '请勿创建下一棒。'],
     ['exact', '登记下一棒复核 CONTRIBUTING.md 链接但不要修改文件。', 'links'],
     ['exact', '登记下一棒复核首页但不要检查 CONTRIBUTING.md 链接。', 'relay'],
@@ -240,7 +242,9 @@ describe('Brain 自有 legacy Codex adapter', () => {
       reads += 1;
       if (existsSync(marker)) received.push(JSON.parse(readFileSync(marker, 'utf8')));
       res.end(JSON.stringify({ id, title: 'fixture', description, claimed_by: 'actor',
-        status: reads > 2 ? 'blocked' : 'in_progress', payload: { branch, current_run_id: runId, base_sha: base, base_ref: 'refs/heads/master' },
+        claim_epoch: mode === 'renewed' && reads >= 3 ? 'new' : 'original',
+        status: reads > (mode === 'exact' ? 2 : 3) ? 'blocked' : 'in_progress',
+        payload: { branch, current_run_id: runId, base_sha: base, base_ref: 'refs/heads/master' },
         result: {
           coding_pathway_selection: { ...codingReceipt(id).coding_pathway_selection, actor: 'actor' },
           ship_candidate: { schema_version: 1, stage: 'candidate', task_id: id, repo: repoName, pr_number: pr,
@@ -270,7 +274,14 @@ if (process.argv.includes('--json')) {
 } else console.log(${JSON.stringify(JSON.stringify(declaration))});
 if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFileSync(process.argv[i+1], ${JSON.stringify(JSON.stringify(final))});\n`, { mode: 0o755 });
       writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-      writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ number: pr, url, state: 'OPEN', headRefName: branch, headRefOid: head, isCrossRepository: false })}'\n`, { mode: 0o755 });
+      const pull = { number: pr, url, state: 'OPEN', headRefName: branch, headRefOid: head, isCrossRepository: false };
+      writeFileSync(join(bin, 'gh'), `#!/bin/sh
+if [ -f "${marker}" ]; then
+  echo '${JSON.stringify({ ...pull, state: mode === 'merged' ? 'MERGED' : 'OPEN' })}'
+else
+  echo '${JSON.stringify(pull)}'
+fi
+`, { mode: 0o755 });
       const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', CODEX_MANAGED_ARGS_FILE: managed,
         ...(description === '计量回执' ? {POTETO_EXPECTED_RUN:runId,POTETO_EXPECTED_OWNER:'actor'} : {}),
         CODEX_HOME: join(root, 'account'), POTETO_TOONFLOW_SHIPPING_RUN_ROOT: privateRun, POTETO_TOONFLOW_MANAGED_BASE: base,
@@ -278,7 +289,9 @@ if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFi
       expect((await execute('git', ['init', '-q'], { cwd: root, env })).status).toBe(0);
       expect((await execute('git', ['remote', 'add', 'origin', `https://github.com/${repoName}.git`], { cwd: root, env })).status).toBe(0);
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', branch], { cwd: root, env });
-      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.status, result.stdout + result.stderr).toBe(['exact', 'merged'].includes(mode) ? 0 : 1);
+      if (mode === 'merged') expect(reads).toBe(4);
+      if (mode === 'renewed') expect(reads).toBe(3);
       if (description === '计量回执') {
         expect(result.stdout).not.toContain('private-tool-output');
         const usageFile = join(root,'usage.json');
@@ -301,7 +314,7 @@ if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFi
         expect(prompt).not.toMatch(/toonflow_follow_up|dispatch_headless|CONTRIBUTING\.md/);
       }
       expect(prompt.includes('link_review')).toBe(followUp === 'links');
-      expect(received).toEqual(mode === 'exact' ? [declaration] : []);
+      expect(received).toEqual(['exact', 'merged', 'renewed'].includes(mode) ? [declaration] : []);
       expect(existsSync(marker)).toBe(false);
     } finally {
       server.closeAllConnections();
@@ -310,7 +323,7 @@ if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFi
     }
   });
 
-  it.each(['code-failure', 'passed', 'infrastructure-failure'])('Workspace 在原单继续 Babysit，不因 CI 结果提前成功退出（%s）', async scenario => {
+  it.each(['code-failure', 'passed', 'infrastructure-failure'])('Workspace 未结单时不另启一轮模型或自行复判 CI（%s）', async scenario => {
     const root = realpathSync(mkdtempSync('/tmp/codex-workspace-handoff-'));
     const id = 'original-workspace-pilot';
     const runId = '0f63c036-0ba4-4f5b-8598-b74621adb73c';
@@ -356,12 +369,12 @@ esac\n`, { mode: 0o755 });
       expect((await execute('git', ['init', '-q'], { cwd: root, env })).status).toBe(0);
       expect((await execute('git', ['remote', 'add', 'origin', `https://github.com/${repoName}.git`], { cwd: root, env })).status).toBe(0);
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', branch], { cwd: root, env });
-      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.status, result.stdout + result.stderr).toBe(1);
       const githubCalls = existsSync(env.GITHUB_CALLS) ? readFileSync(env.GITHUB_CALLS, 'utf8') : '';
       const trace = `Brain: ${methods.join(', ')}\nGitHub:\n${githubCalls}\n${result.stdout}\n${result.stderr}`;
-      expect(readFileSync(calls, 'utf8'), trace).toBe('launch\nlaunch\n');
-      expect(methods).toEqual(['GET', 'GET', 'GET']);
-      expect(existsSync(join(root, `.dev-mode.${branch}`))).toBe(false);
+      expect(readFileSync(calls, 'utf8'), trace).toBe('launch\n');
+      expect(methods).toEqual(['GET', 'GET']);
+      expect(existsSync(join(root, `.dev-mode.${branch}`))).toBe(true);
       expect(githubCalls).not.toContain('run/list');
     } finally {
       server.closeAllConnections();

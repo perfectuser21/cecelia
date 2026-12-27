@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # codex-grok-launcher-routing.test.sh
-# Contract test — Sprint: Codex/Grok Launcher + Supervisor
+# Contract test — Sprint: Codex/Grok Launcher
 #
 # 验证：
 #   1. entrypoint.sh 旧路径（无 HARNESS_ATTEMPT_ID）三分支路由
@@ -9,7 +9,7 @@
 #   4. CECELIA_EXECUTOR=codex 不回归
 #   5. 无 CECELIA_EXECUTOR（默认 claude）不回归
 #
-# 运行方式：bash sprints/07222128-codex-grok-launcher-supervisor/tests/codex-grok-launcher-routing.test.sh
+# 运行方式：bash tests/regression/codex-grok-launcher-supervisor/codex-grok-launcher-routing.test.sh
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -89,43 +89,13 @@ test_codex_launch_sh_exists() {
   fi
 }
 
-# ─── 测试 7: codex-supervisor.mjs 存在（FR-R5）─────────────────────────────
-test_codex_supervisor_exists() {
-  local target="${SCRIPT_DIR}/../../../scripts/codex-supervisor.mjs"
-  if [[ -f "$target" ]]; then
-    pass "scripts/codex-supervisor.mjs 存在（FR-R5）"
-  else
-    fail "scripts/codex-supervisor.mjs 存在（FR-R5）" "文件不存在"
-  fi
-}
-
-# ─── 测试 8: grok-supervisor.mjs 存在（FR-R6）──────────────────────────────
-test_grok_supervisor_exists() {
-  local target="${SCRIPT_DIR}/../../../scripts/grok-supervisor.mjs"
-  if [[ -f "$target" ]]; then
-    pass "scripts/grok-supervisor.mjs 存在（FR-R6）"
-  else
-    fail "scripts/grok-supervisor.mjs 存在（FR-R6）" "文件不存在"
-  fi
-}
-
-# ─── 测试 9: install-launchers.sh 存在（FR-R8）─────────────────────────────
+# ─── 测试 7: install-launchers.sh 存在（FR-R8）─────────────────────────────
 test_install_launchers_exists() {
   local target="${SCRIPT_DIR}/../../../scripts/install-launchers.sh"
   if [[ -f "$target" ]]; then
     pass "scripts/install-launchers.sh 存在（FR-R8）"
   else
     fail "scripts/install-launchers.sh 存在（FR-R8）" "文件不存在"
-  fi
-}
-
-# ─── 测试 10: harness-skill-relay.js 含 grok-launch.sh（INV-1 GREEN）────────
-test_relay_has_grok_launch() {
-  local target="${SCRIPT_DIR}/../../../packages/brain/src/harness-skill-relay.js"
-  if grep -q 'grok-launch\.sh' "$target" 2>/dev/null; then
-    pass "harness-skill-relay.js 含 grok-launch.sh（INV-1 三分支 GREEN）"
-  else
-    fail "harness-skill-relay.js 含 grok-launch.sh（INV-1 三分支 GREEN）" "grok-launch.sh 缺失 — bug 未修复"
   fi
 }
 
@@ -136,10 +106,7 @@ test_codex_branch_not_regressed
 test_run_claude_not_regressed
 test_grok_launch_sh_exists
 test_codex_launch_sh_exists
-test_codex_supervisor_exists
-test_grok_supervisor_exists
 test_install_launchers_exists
-test_relay_has_grok_launch
 
 echo ""
 echo "结果: ${PASS} PASS, ${FAIL} FAIL"
