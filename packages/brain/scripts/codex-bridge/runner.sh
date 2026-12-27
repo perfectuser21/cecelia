@@ -90,7 +90,6 @@ read_task() {
     fi
     curl "${flags[@]}" "${BRAIN_API_URL}/api/brain/tasks/$TASK_ID" 2>/dev/null
 }
-
 BOUND_RUN=""
 BOUND_OWNER=""
 BOUND_CLAIM="{}"
@@ -163,6 +162,7 @@ if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false && -n "${CODEX_MAN
     require_runner_binding
     export MANAGED_RESUME_TASK_SNAPSHOT="$TASK_SNAPSHOT"
     MANAGED_RESUME_REVIEW=$(source "$SCRIPT_DIR/managed-usage.sh" --workspace-restore) || exit 1
+    if [[ "$MANAGED_RESUME_REVIEW" == PRv2:* ]]; then MANAGED_RESUME_PR=${MANAGED_RESUME_REVIEW#PRv2:}; MANAGED_RESUME_REVIEW=$(jq -er '.review' <<< "$MANAGED_RESUME_PR"); fi
     unset MANAGED_RESUME_TASK_SNAPSHOT
 fi
 
@@ -246,13 +246,13 @@ coding_pathway_context() {
         fi
     fi
 }
-
 managed_pr_context() {
     [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] || return 0
     jq -es --arg id "$TASK_ID" 'length == 1 and .[0].id == $id' <<< "$TASK_SNAPSHOT" >/dev/null || return 1
     local identity repository number url head origin state
-    identity=$(jq -r --arg task "$TASK_ID" --arg branch "$BRANCH" '
-      .result.ship_candidate as $c |
+    identity=$(jq -r --arg task "$TASK_ID" --arg branch "$BRANCH" --arg run "$BOUND_RUN" --argjson trusted "${MANAGED_RESUME_PR:-null}" '
+      .result.ship_candidate as $saved |
+      (if $trusted != null and $saved != null and ([$saved.task_id,$saved.repo,$saved.pr_number,$saved.pr_url] != [$trusted.task_id,$trusted.repo,$trusted.pr_number,$trusted.pr_url]) then error("候选身份不符") elif $trusted != null and $saved != null and $saved.head_sha != $trusted.head_sha and $saved.current_run_id != $run then $trusted else ($saved // $trusted) end) as $c |
       if $c == null then "" elif
         .id == $task and ($c.task_id == $task)
         and ((.payload.branch // $branch) == $branch)
@@ -264,6 +264,7 @@ managed_pr_context() {
       else error("候选身份无效") end' <<< "$TASK_SNAPSHOT") || return 1
     [[ -n "$identity" ]] || return 0
     IFS=$'\t' read -r repository number url head <<< "$identity"
+    if [[ -n "${MANAGED_RESUME_PR:-}" && "$head" != "$(jq -r .head_sha <<< "$MANAGED_RESUME_PR")" ]]; then source "$SCRIPT_DIR/managed-usage.sh" --verify-pr-update "$repository" "$number" "$head" || return 1; [[ "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" == "$head" ]] || return 1; fi
     origin=$(git -C "$PROJECT_ROOT" remote get-url origin) || return 1
     case "$origin" in
         "https://github.com/$repository"|"https://github.com/$repository.git"|"git@github.com:$repository.git") ;;

@@ -10,14 +10,14 @@ const fail = () => { throw Error('managed_workspace_resume_unconfirmed'); };
 const uuid = s => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s ?? '');
 const gitEnv={PATH:'/usr/bin:/bin',HOME:'/var/empty',XDG_CONFIG_HOME:'/var/empty',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_ATTR_NOSYSTEM:'1',GIT_NO_LAZY_FETCH:'1',GIT_NO_REPLACE_OBJECTS:'1',GIT_TERMINAL_PROMPT:'0'};
 const git = (dir, ...args) => execFileSync('/usr/bin/git', ['--no-optional-locks', '-C', dir, '-c', 'core.fsmonitor=false', '-c', 'core.filemode=true', '-c', 'core.attributesFile=/dev/null', '-c', 'core.hooksPath=/dev/null', ...args], {env:gitEnv,encoding:'utf8', maxBuffer: 16*1024*1024});
-const verifyGitConfig = dir => {
+const verifyGitConfig = (dir, trackedOnly=false) => {
   const keys=git(dir,'config','--no-includes','--null','--list').split('\0').filter(Boolean).map(x=>x.split('\n',1)[0].toLowerCase());
-  if (keys.some(k=>/^(filter\.|include(?:if)?\.|diff\.|merge\.|alias\.|credential\.|core\.(?:fsmonitor|attributesfile|worktree|sshcommand|gitproxy))/.test(k) && !['core.fsmonitor','core.attributesfile'].includes(k))) fail();
+  if (keys.some(k=>/^(filter\.|include(?:if)?\.|diff\.|merge\.|alias\.|credential\.|url\.|protocol\.|http\.|remote\..*\.(?:uploadpack|proxy|receivepack)$|core\.(?:fsmonitor|attributesfile|worktree|sshcommand|gitproxy|alternaterefscommand))/.test(k) && !['core.fsmonitor','core.attributesfile'].includes(k))) fail();
   // The two injected safe overrides are present; any additional local value fails.
   for (const key of ['core.fsmonitor','core.attributesfile']) if (keys.filter(k=>k===key).length!==1) fail();
   const attrs=path.resolve(dir,git(dir,'rev-parse','--git-path','info/attributes').trim());
   if (fs.existsSync(attrs) || fs.existsSync(path.join(dir,'.git','info','attributes'))) fail();
-  const names=git(dir,'ls-files','--cached','--others','-z').split('\0').filter(x=>/(^|\/)\.gitattributes$/.test(x));
+  const names=git(dir,'ls-files','--cached',...(trackedOnly?[]:['--others']),'-z').split('\0').filter(x=>/(^|\/)\.gitattributes$/.test(x));
   for (const name of names) {
     const file=components(dir,name); const st=regular(file,65536);
     if (st.uid!==process.getuid() || /(?:^|[\s=])filter(?:[=\s]|$)/m.test(fs.readFileSync(file,'utf8'))) fail();
@@ -62,7 +62,7 @@ try {
     || inventory.main+inventory.attached!==inventory.total || inventory.kept+inventory.removed!==inventory.attached
     || reasons.reduce((sum,k)=>sum+inventory.reasons[k],0)!==inventory.kept)) fail();
   const taskSnapshot=JSON.parse(process.env.MANAGED_RESUME_TASK_SNAPSHOT);
-  if (m.schema_version!=='managed-workspace-resume/v1' || m.task_id!==task || m.new_run_id!==run
+  if (!['managed-workspace-resume/v1','managed-workspace-resume/v2'].includes(m.schema_version) || m.task_id!==task || m.new_run_id!==run
       || !uuid(m.old_run_id) || m.old_run_id===run || m.claimed_by!==owner || m.branch!==branch
       || typeof m.claim_epoch!=='string' || !m.claim_epoch || taskSnapshot.id!==task
       || taskSnapshot.payload?.current_run_id!==run || taskSnapshot.claimed_by!==owner
@@ -92,6 +92,91 @@ try {
       || state.status!=='exited' || submitted.run_id!==m.old_run_id || !Number.isSafeInteger(submitted.supervisor_pid)
       || submitted.supervisor_pid<=1) fail();
   try { process.kill(-submitted.supervisor_pid,0); fail(); } catch (e) { if (e.code!=='ESRCH') throw e; }
+  if (m.schema_version==='managed-workspace-resume/v2') {
+    const pr=m.pr, sha=x=>/^[a-f0-9]{40}$/.test(x??''), oldHead=m.old_checkout_head??m.pr?.head, updates=m.pr_updates??[];
+    if (m.files.length!==0 || m.review_evidence?.workspace_clean!==true || !exact(pr,['repo','branch','base','number','url','head','main','merge_base','files'])
+      || pr.repo!==m.repo || pr.branch!==branch || pr.base!==m.base_sha || !sha(pr.head) || !sha(pr.main) || !sha(pr.merge_base)
+      || !Number.isSafeInteger(pr.number) || pr.number<1 || pr.number>999999999 || pr.url!==`https://github.com/${m.repo}/pull/${pr.number}`
+      || !Array.isArray(pr.files) || pr.files.length>1000 || !/^[A-Za-z0-9._-]+$/.test(branch)) fail();
+    if (!sha(oldHead) || !Array.isArray(updates) || m.pr_update!==undefined) fail();
+    let cursor=oldHead; const actions=new Set();
+    for (const update of updates) {
+      if (!exact(update,['schema_version','action_id','task_id','old_run_id','claimed_by','claim_epoch','repo','branch','pr_number','old_head','new_head','main'])
+        || update.schema_version!=='managed-pr-update-verified/v1' || !uuid(update.action_id) || actions.has(update.action_id)
+        || update.task_id!==task || update.old_run_id!==m.old_run_id || update.claimed_by!==owner || update.claim_epoch!==m.claim_epoch
+        || update.repo!==m.repo || update.branch!==branch || update.pr_number!==pr.number || update.old_head!==cursor
+        || !sha(update.new_head) || !sha(update.main) || update.new_head===cursor) fail();
+      actions.add(update.action_id); cursor=update.new_head;
+    }
+    if (cursor!==pr.head || (updates.length>0 && updates[updates.length-1].main!==pr.main)) fail();
+    for (const dir of [old,project]) {
+      verifyGitConfig(dir,true);
+      if (git(dir,'ls-files','-v','-z').split('\0').filter(Boolean).some(x=>!x.startsWith('H '))
+        || git(dir,'symbolic-ref','--short','HEAD').trim()!==branch
+        || git(dir,'rev-parse','HEAD').trim()!==(dir===old?oldHead:m.base_sha)
+        || ![`https://github.com/${m.repo}`,`https://github.com/${m.repo}.git`,`git@github.com:${m.repo}.git`].includes(git(dir,'remote','get-url','origin').trim())) fail();
+    }
+    if (git(project,'status','--porcelain=v1','-z','--untracked-files=all','--ignore-submodules=none')!=='') fail();
+    await authority();
+    const fetchEnv={...gitEnv,PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',GH_PROMPT_DISABLED:'1',
+      GIT_CONFIG_COUNT:'2',GIT_CONFIG_KEY_0:'credential.https://github.com.helper',GIT_CONFIG_VALUE_0:'',
+      GIT_CONFIG_KEY_1:'credential.https://github.com.helper',GIT_CONFIG_VALUE_1:'!gh auth git-credential',
+      ...(process.env.GH_TOKEN?{GH_TOKEN:process.env.GH_TOKEN}:{})};
+    execFileSync('/usr/bin/git',['--no-optional-locks','-C',project,'-c','core.hooksPath=/dev/null','-c','http.followRedirects=false','-c','maintenance.auto=false','-c','gc.auto=0',
+      'fetch','--no-tags','--no-recurse-submodules','--no-write-fetch-head','--',`https://github.com/${m.repo}.git`,
+      `+refs/heads/${branch}:refs/cecelia/resume-head`,'+refs/heads/main:refs/cecelia/resume-main'],{env:fetchEnv,stdio:'ignore',timeout:120000});
+    if (git(project,'rev-parse','refs/cecelia/resume-head').trim()!==pr.head || git(project,'rev-parse','refs/cecelia/resume-main').trim()!==pr.main
+      || git(project,'merge-base',pr.main,pr.head).trim()!==pr.merge_base) fail();
+    git(project,'merge-base','--is-ancestor',m.base_sha,pr.head);
+    if(updates.length) {
+      const rows=execFileSync('/usr/bin/git',['--no-optional-locks','-C',project,'-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null','rev-list','--parents','--no-walk=unsorted','--stdin'],
+        {env:gitEnv,input:updates.map(x=>x.new_head).join('\n')+'\n',encoding:'utf8',maxBuffer:16*1024*1024}).trim().split('\n');
+      const parents=new Map(rows.map(row=>{const [commit,...p]=row.split(' ');return [commit,p.join(' ')];}));
+      if(parents.size!==updates.length || updates.some(x=>parents.get(x.new_head)!==`${x.old_head} ${x.main}`)) fail();
+    }
+    const raw=git(project,'diff-tree','--no-commit-id','--no-renames','--no-ext-diff','--no-textconv','-r','--raw','-z',pr.merge_base,pr.head).split('\0');
+    const actual=[];
+    for(let i=0;i<raw.length-1;i+=2) {
+      const entry=/^:(\d{6}) (\d{6}) [a-f0-9]+ [a-f0-9]+ ([AM])$/.exec(raw[i]), file=raw[i+1];
+      if (!entry || !file || Buffer.byteLength(file)>1024 || /[\x00-\x1f\x7f\\:]/.test(file) || file.split('/').some(x=>!x||x==='.'||x==='..'||x==='.git'||x.startsWith('-')) || !['100644','100755'].includes(entry[2]) || (entry[3]==='M' && !['100644','100755'].includes(entry[1]))
+        || !Array.isArray(m.scope.exact_paths) || !Array.isArray(m.scope.path_prefixes)
+        || !(m.scope.exact_paths.includes(file) || m.scope.path_prefixes.some(prefix=>typeof prefix==='string' && prefix.endsWith('/') && file.startsWith(prefix)))) fail();
+      actual.push({path:file,status:entry[3]==='A'?'added':'modified'});
+    }
+    actual.sort((a,b)=>Buffer.compare(Buffer.from(a.path),Buffer.from(b.path)));
+    if (!isDeepStrictEqual(actual,pr.files)) fail();
+    const temp=fs.mkdtempSync(path.join(newRoot,'.pr-index-')), index=path.join(temp,'index');
+    const indexed=(...args)=>execFileSync('/usr/bin/git',['--no-optional-locks','-C',project,'-c','core.fsmonitor=false','-c','core.filemode=true',
+      '-c','core.attributesFile=/dev/null','-c','core.hooksPath=/dev/null',...args],{env:{...gitEnv,GIT_INDEX_FILE:index},encoding:'utf8',maxBuffer:16*1024*1024});
+    indexed('read-tree',oldHead);
+    if (git(old,'ls-files','--stage','-z')!==indexed('ls-files','--stage','-z')) fail();
+    const markers=[`.dev-lock.${branch}`,`.dev-mode.${branch}`], deps=['node_modules/','apps/dashboard/node_modules/','packages/brain/node_modules/'];
+    const entries=indexed('-c','status.renames=false',`--work-tree=${old}`,'status','--porcelain=v1','-z','--ignored=matching','--untracked-files=normal','--ignore-submodules=none').split('\0').filter(Boolean);
+    const found=[];
+    for(const item of entries) {
+      const kind=item.slice(0,3), name=item.slice(3);
+      if (/^[MADT]  /.test(item)) continue;
+      if ((kind==='?? ' || kind==='!! ') && markers.includes(name)) {found.push(name);continue;}
+      if (kind==='!! ' && deps.includes(name)) {const p=components(old,name.slice(0,-1)), st=fs.lstatSync(p);if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==process.getuid()) fail();continue;}
+      fail();
+    }
+    if(found.length!==0 && (found.length!==2 || new Set(found).size!==2)) fail();
+    for(const name of found) {
+      const fd=fs.openSync(path.join(old,name),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+      try {const st=fs.fstatSync(fd);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||st.size>4096)fail();
+        const lines=fs.readFileSync(fd,'utf8').split('\n');for(const [key,value] of [['branch',branch],['session_id',`CODEX_${task}`],['task_id',task]]) {
+          const matches=lines.filter(x=>x.startsWith(`${key}:`));if(matches.length!==1||matches[0]!==`${key}: ${value}`)fail();
+        }
+      } finally {fs.closeSync(fd);}
+    }
+    await authority();
+    git(project,'reset','--hard',pr.head);
+    if(git(project,'rev-parse','HEAD').trim()!==pr.head || git(project,'status','--porcelain=v1','-z','--untracked-files=all','--ignore-submodules=none')!=='') fail();
+    await authority();
+    const review=inventory===undefined?'':'操作者核验的工作树盘点数据（只读）：'+JSON.stringify(Object.fromEntries(fields.map(k=>[k,inventory[k]])));
+    console.log('PRv2:'+JSON.stringify({task_id:task,repo:pr.repo,pr_number:pr.number,pr_url:pr.url,head_sha:pr.head,base_sha:pr.base,run_id:run,claimed_by:owner,claim_epoch:m.claim_epoch,branch,review}));
+    process.exit(0);
+  }
   for (const dir of [old,project]) {
     verifyGitConfig(dir);
     if (git(dir,'ls-files','-v','-z').split('\0').filter(Boolean).some(entry=>!entry.startsWith('H '))) fail();
@@ -206,6 +291,34 @@ finally:
 } catch (error) { console.error('managed_workspace_resume_unconfirmed'); process.exit(1); }
 NODE
 }
+verify_managed_pr_update() {
+    MANAGED_PR_SNAPSHOT="$TASK_SNAPSHOT" node --input-type=module - "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "$BRANCH" "$2" "$3" "$4" "$MANAGED_RESUME_PR" <<'NODE'
+import {isDeepStrictEqual} from 'node:util';
+const [api,id,run,owner,branch,repo,pr,head,raw]=process.argv.slice(2);
+try {
+ const snapshot=JSON.parse(process.env.MANAGED_PR_SNAPSHOT), trusted=JSON.parse(raw), candidate=snapshot.result?.ship_candidate;
+ if(snapshot.id!==id || snapshot.status!=='in_progress' || snapshot.claimed_by!==owner || snapshot.payload?.current_run_id!==run
+   || snapshot.payload?.branch!==branch || snapshot.payload?.base_repo!==repo || snapshot.payload?.base_sha!==trusted.base_sha
+   || snapshot.payload?.stop_requested || snapshot.payload?.cancel_requested || snapshot.payload?.owner_hold
+   || snapshot.managed_delivery?.execution_authority?.state==='blocked' || ['expired','released','conflict'].includes(snapshot.managed_delivery?.lease_status)
+   || (snapshot.lease_until!=null && !(Date.parse(snapshot.lease_until)>Date.now()))
+   || candidate?.task_id!==id || candidate.actor!==owner || candidate.current_run_id!==run || candidate.repo!==repo
+   || String(candidate.pr_number)!==pr || candidate.pr_url!==trusted.pr_url || candidate.head_sha!==head) throw Error();
+ const read=async url=>{const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(10000)});if(r.status!==200)throw Error();return r.json();};
+ const taskUrl=`${api}/api/brain/tasks/${id}`, first=await read(taskUrl);
+ if(!isDeepStrictEqual(first,snapshot))throw Error();
+ const proof=await read(`${api}/api/brain/tasks/${id}/managed-pr-candidate?run_id=${encodeURIComponent(run)}`);
+ if(proof.schema_version!=='managed-workspace-resume-candidate/v1'||proof.verdict!=='pass'||proof.task_id!==id||proof.run_id!==run
+   ||proof.claimed_by!==owner||proof.claim_epoch!==trusted.claim_epoch||proof.repo!==repo||proof.branch!==branch
+   ||String(proof.pr_number)!==pr||proof.pr_url!==trusted.pr_url||proof.head_sha!==head||!/^[a-f0-9]{40}$/.test(proof.main_sha??''))throw Error();
+ if(!isDeepStrictEqual(await read(taskUrl),snapshot))throw Error();
+} catch {process.exit(1);}
+NODE
+}
+if [[ "${1:-}" == --verify-pr-update ]]; then
+    verify_managed_pr_update "$@"
+    return $?
+fi
 if [[ "${1:-}" == --workspace-restore ]]; then
     restore_managed_workspace
     return $?

@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { seedNoChange } from '../helpers/no-change-seed.js';
 import pg from 'pg';
-import { beforeAll,afterAll,it,expect } from 'vitest';
+import { beforeAll,afterAll,it,expect,vi } from 'vitest';
 import { activateManagedWorkspaceResume } from '../../lib/managed-workspace-resume.js';
 
 
 const schema='workspace_activate_'+randomUUID().replaceAll('-','');
 let admin,pool;
 beforeAll(async()=>{
+ const localFetch=globalThis.fetch;
+ vi.stubGlobal('fetch',async(url,options)=>{const host=new URL(typeof url==='string'?url:url.url??url.href).hostname;
+  if(!['localhost','127.0.0.1','::1','[::1]'].includes(host))throw Error('test network prohibited');return localFetch(url,options);});
  const database=process.env.DB_NAME||'cecelia_scratch';
  if(database!=='cecelia_scratch'&&!(process.env.CI==='true'&&database==='cecelia_test'))throw Error('requires scratch');
  const cfg={database,host:process.env.DB_HOST||'/tmp',user:process.env.DB_USER||process.env.USER,password:process.env.DB_PASSWORD||'',port:Number(process.env.DB_PORT||5432)};
@@ -36,7 +39,7 @@ beforeAll(async()=>{
     UNIQUE(target,external_id,command_type));
   CREATE TABLE cecelia_events(event_type text,source text,payload jsonb);`);
 });
-afterAll(async()=>{if(pool)await pool.end();if(admin){await admin.query(`DROP SCHEMA "${schema}" CASCADE`);await admin.end();}});
+afterAll(async()=>{vi.unstubAllGlobals();if(pool)await pool.end();if(admin){await admin.query(`DROP SCHEMA "${schema}" CASCADE`);await admin.end();}});
 
 async function fixture(){
  const data=await seedNoChange(pool), {input,identity}=data;
@@ -200,6 +203,35 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   await pool.query(`UPDATE task_events SET payload=jsonb_set(payload,'{branch}',to_jsonb($2::text)) WHERE task_id=$1 AND event_type='managed_coding_exit_reconciled'`,[f.input.task_id,branch]);
   const report=JSON.parse(f.input.report);Object.assign(report,{branch,scope,files:[{path:'scripts/ci/run-basic-check.mjs',sha256:'b'.repeat(64),mode:'100644'}]});f.input.report=JSON.stringify(report);
   f.identity.branch=branch;delete f.options.checkAuthority;delete f.options.projectGate;delete f.options.reserveSeat;
+  const {hasBlockedWorkspaceF1Authority}=await import('../../lib/managed-project-dispatch.js');
+  const blockedAuthority=async()=>{const {rows:[task]}=await pool.query('SELECT * FROM tasks WHERE id=$1',[f.input.task_id]);return hasBlockedWorkspaceF1Authority(pool,task,{runId:f.input.run_id,claimer:f.input.claimer,claimEpoch:f.input.claim_epoch});};
+  expect(await blockedAuthority()).toBe(true);
+  await pool.query("UPDATE tasks SET blocked_reason='other' WHERE id=$1",[f.input.task_id]);
+  expect(await blockedAuthority()).toBe(false);
+  await pool.query("UPDATE tasks SET blocked_reason='managed_coding_worker_exited',status='queued' WHERE id=$1",[f.input.task_id]);
+  expect(await blockedAuthority()).toBe(false);
+  await pool.query("UPDATE tasks SET status='blocked' WHERE id=$1",[f.input.task_id]);
+  await pool.query("UPDATE execution_grants SET state='revoked' WHERE node_version_id=$1",[version]);
+  expect(await blockedAuthority()).toBe(false);
+  await pool.query("UPDATE execution_grants SET state='active' WHERE node_version_id=$1",[version]);
+  await pool.query("INSERT INTO work_routing_receipts(id,task_id,supersedes_receipt_id) SELECT gen_random_uuid(),task_id,id FROM work_routing_receipts WHERE task_id=$1",[f.input.task_id]);
+  expect(await blockedAuthority()).toBe(false);
+  await pool.query('DELETE FROM work_routing_receipts WHERE task_id=$1 AND supersedes_receipt_id IS NOT NULL',[f.input.task_id]);
+  const {canDispatchBlockedWorkspaceF1}=await import('../../lib/managed-project-dispatch.js');
+  const blockedProject=async()=>{const {rows:[task]}=await pool.query('SELECT * FROM tasks WHERE id=$1',[f.input.task_id]);return canDispatchBlockedWorkspaceF1(pool,task,{runId:f.input.run_id,claimer:f.input.claimer,claimEpoch:f.input.claim_epoch});};
+  expect(await blockedProject()).toBe(true);
+  const blockedPeer=randomUUID();await pool.query("INSERT INTO tasks(id,project_id,status,task_type,payload) VALUES($1,$2,'in_progress','codex_dev','{}')",[blockedPeer,project]);
+  expect(await blockedProject()).toBe(false);await pool.query('DELETE FROM tasks WHERE id=$1',[blockedPeer]);
+  const {updateManagedPrBranch}=await import('../../lib/managed-pr-update.js');
+  const originalReport=f.input.report,prReport=JSON.parse(originalReport),head='1'.repeat(40),main='2'.repeat(40);
+  Object.assign(prReport,{pr:{number:7654,head},expected_main:main,files:[]});prReport.workspace_inspection.clean=true;prReport.workspace_inspection.head=head;
+  f.input.report=JSON.stringify(prReport);
+  const github={repo:p.base_repo,branch,base:p.base_sha,number:7654,url:`https://github.com/${p.base_repo}/pull/7654`,head,main,merge_base:main,files:[{path:'scripts/ci/run-basic-check.mjs',status:'modified'}]};
+  const updateOptions={...f.options,readPrRemote:async()=>github,submitUpdate:async()=>{throw Error('must not submit');}};
+  expect((await updateManagedPrBranch({pool,input:f.input},updateOptions)).status).toBe('up_to_date');
+  await pool.query("UPDATE execution_grants SET state='revoked' WHERE node_version_id=$1",[version]);
+  await expect(updateManagedPrBranch({pool,input:f.input},updateOptions)).rejects.toBeTruthy();
+  await pool.query("UPDATE execution_grants SET state='active' WHERE node_version_id=$1",[version]);f.input.report=originalReport;
   const occupant=randomUUID();await pool.query("INSERT INTO tasks(id,status,task_type,claimed_by) VALUES($1,'queued','codex_dev','capacity-holder')",[occupant]);
   await expect(activateManagedWorkspaceResume({pool,input:f.input},f.options)).rejects.toBeTruthy();
   expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[f.input.task_id])).rows[0].status).toBe('blocked');
@@ -342,8 +374,15 @@ it('已核验干净工作区可用空文件清单，清单与工作区结论必�
  const other=await fixture(),bad=JSON.parse(other.input.report);bad.files=[];other.input.report=JSON.stringify(bad);
  await expect(activateManagedWorkspaceResume({pool,input:other.input},other.options)).rejects.toBeTruthy();
 });
-it('旧空退出授权后，第二轮已有 selection 且工作区干净时续接原单',async()=>{
- const f=await fixture(),old={...f.input},oldIdentity={...f.identity};
+it.each(['v1','pr'])('旧空退出授权后按 %s 续接并验证完整历史',async mode=>{
+ const f=await fixture();
+ if(mode==='pr') {
+  const scope={status:'frozen',resolver:'director-cecelia-f1-v1',map_node:'F1',exact_paths:['src/example.js'],path_prefixes:[]};
+  await pool.query("UPDATE tasks SET payload=jsonb_set(payload,'{director_coding_scope}',$2::jsonb) WHERE id=$1",[f.input.task_id,scope]);
+  await pool.query("UPDATE work_routing_receipts SET evidence=jsonb_set(evidence,'{director_coding_scope}',$2::jsonb) WHERE task_id=$1",[f.input.task_id,scope]);
+  const report=JSON.parse(f.input.report);report.scope=scope;f.input.report=JSON.stringify(report);
+ }
+ const old={...f.input},oldIdentity={...f.identity};
  const oldResult=(await pool.query('SELECT result FROM tasks WHERE id=$1',[old.task_id])).rows[0].result;
  await pool.query("UPDATE tasks SET result=NULL WHERE id=$1",[old.task_id]);
  await pool.query("UPDATE task_runs SET result=result||'{\"artifacts\":[]}'::jsonb WHERE task_id=$1",[old.task_id]);
@@ -389,6 +428,13 @@ it('旧空退出授权后，第二轮已有 selection 且工作区干净时续�
  await pool.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_coding_exit_reconciled',$2)",[old.task_id,thirdExit]);
  await pool.query("UPDATE tasks SET status='blocked',blocked_reason='managed_coding_worker_exited' WHERE id=$1",[old.task_id]);
  const report2=JSON.parse(next.report);report2.old_run_id=result.run_id;
+ if(mode==='pr') {
+  report2.pr={number:7563,head:'1'.repeat(40)};report2.workspace_inspection.head=report2.pr.head;
+  f.options.readPrRemote=async()=>({repo:oldIdentity.repo,branch:oldIdentity.branch,base:report2.base_sha,number:7563,
+   url:'https://github.com/perfectuser21/cecelia/pull/7563',head:report2.pr.head,main:'2'.repeat(40),merge_base:'3'.repeat(40),files:[{path:'src/example.js',status:'modified'}]});
+  f.options.launch=async ({task,runId,beforeStart})=>{await beforeStart();return {...oldIdentity,task_id:task.id,run_id:runId,
+   schema_version:'fleet-coding-inspect/v1',status:'running'};};
+ }
  const finalInput={...next,run_id:result.run_id,report:JSON.stringify(report2)};
  f.options.inspect=async id=>({...id,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:id.run_id===result.run_id?3:id.run_id===run?2:1,signal:null});
  const reserved=(await pool.query("SELECT id,payload,created_at FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved'",[old.task_id])).rows[0];
@@ -402,9 +448,52 @@ it('旧空退出授权后，第二轮已有 selection 且工作区干净时续�
  await pool.query("UPDATE task_events SET created_at=now()+interval '1 minute' WHERE id=$1",[reserved.id]);
  await expect(activateManagedWorkspaceResume({pool,input:finalInput},f.options)).rejects.toBeTruthy();
  await pool.query('UPDATE task_events SET created_at=$2 WHERE id=$1',[reserved.id,reserved.created_at]);
- const final=await activateManagedWorkspaceResume({pool,input:finalInput},f.options);expect(final.status).toBe('accepted');
+ const final=await activateManagedWorkspaceResume({pool,input:finalInput},f.options);expect(final.status).toBe(mode==='pr'?'confirmed':'accepted');
  expect((await pool.query("SELECT count(*)::int AS n FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved'",[old.task_id])).rows[0].n).toBe(2);
  expect((await pool.query('SELECT count(*)::int AS n FROM task_runs WHERE task_id=$1',[old.task_id])).rows[0].n).toBe(4);
+ if(mode==='pr') {
+  const fourthIdentity={...oldIdentity,run_id:final.run_id},fourthExit={...fourthIdentity,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:4,signal:null,
+   claimed_by:claimer,claimed_at:row.epoch,retry_safe:false,observed_at:new Date().toISOString()};
+  await pool.query(`UPDATE task_runs SET status='failed',ended_at=now(),error_message='managed_coding_worker_exited',result=$3 WHERE task_id=$1 AND run_id=$2`,
+   [old.task_id,final.run_id,{exit_code:4,managed_coding_exit:fourthExit,artifacts:[]}]);
+  await pool.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_coding_exit_reconciled',$2)",[old.task_id,fourthExit]);
+  await pool.query("UPDATE tasks SET status='blocked',blocked_reason='managed_coding_worker_exited' WHERE id=$1",[old.task_id]);
+  const report3=JSON.parse(finalInput.report);report3.old_run_id=final.run_id;
+  // The later independently reviewed run may bind a newer PR head and main.
+  report3.pr.head='4'.repeat(40);report3.workspace_inspection.head=report3.pr.head;
+  const oldRemote=f.options.readPrRemote;f.options.readPrRemote=async x=>({...await oldRemote(x),head:report3.pr.head,main:'5'.repeat(40)});
+  const lastInput={...finalInput,run_id:final.run_id,report:JSON.stringify(report3)};
+  f.options.inspect=async id=>({...id,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:id.run_id===final.run_id?4:id.run_id===result.run_id?3:id.run_id===run?2:1,signal:null});
+  const candidate={schema_version:1,stage:'candidate',task_id:old.task_id,current_run_id:final.run_id,actor:claimer,
+   repo:oldIdentity.repo,pr_number:7563,pr_url:'https://github.com/perfectuser21/cecelia/pull/7563',head_sha:report3.pr.head,pr_state:'OPEN',merged:false};
+  await pool.query("UPDATE tasks SET result=result||jsonb_build_object('ship_candidate',$2::jsonb),pr_url=$3,pr_status='open' WHERE id=$1",[old.task_id,candidate,candidate.pr_url]);
+  const {updateManagedPrBranch}=await import('../../lib/managed-pr-update.js');let updated=false;
+  const oldSnapshot=await f.options.readPrRemote(),updatedSnapshot={...oldSnapshot,head:'6'.repeat(40),merge_base:oldSnapshot.main};
+  const actionReport=JSON.parse(lastInput.report);actionReport.expected_main=oldSnapshot.main;
+  const actionInput={...lastInput,report:JSON.stringify(actionReport)};
+  const actionOptions={...f.options,checkBlockedProject:async()=>true,readPrRemote:async()=>updated?updatedSnapshot:oldSnapshot,
+   submitUpdate:async()=>{updated=true;},readCommit:async()=>({sha:updatedSnapshot.head,parents:[oldSnapshot.head,oldSnapshot.main]}),isAncestor:async()=>true};
+  for(const bad of [{...candidate,actor:'forged'},{...candidate,current_run_id:randomUUID()},{...candidate,head_sha:'8'.repeat(40)},
+   {...candidate,pr_number:999},{...candidate,merged:true}]) {
+   await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate}',$2::jsonb) WHERE id=$1",[old.task_id,bad]);
+   await expect(updateManagedPrBranch({pool,input:actionInput},actionOptions)).rejects.toBeTruthy();expect(updated).toBe(false);
+  }
+  await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate}',$2::jsonb),pr_status='closed' WHERE id=$1",[old.task_id,candidate]);
+  await expect(updateManagedPrBranch({pool,input:actionInput},actionOptions)).rejects.toBeTruthy();
+  await pool.query("UPDATE tasks SET pr_status='open',pr_url='https://github.com/perfectuser21/cecelia/pull/999' WHERE id=$1",[old.task_id]);
+  await expect(updateManagedPrBranch({pool,input:actionInput},actionOptions)).rejects.toBeTruthy();
+  await pool.query('UPDATE tasks SET pr_url=$2 WHERE id=$1',[old.task_id,candidate.pr_url]);
+  const action=await updateManagedPrBranch({pool,input:actionInput},actionOptions);expect(action.status).toBe('verified');
+  report3.old_checkout_head=oldSnapshot.head;report3.pr_update_action_id=action.proof.action_id;report3.pr.head=updatedSnapshot.head;
+  lastInput.report=JSON.stringify(report3);f.options.readPrRemote=actionOptions.readPrRemote;
+  expect((await activateManagedWorkspaceResume({pool,input:lastInput},f.options)).status).toBe('confirmed');
+  const postCandidate=(await pool.query('SELECT pr_url,pr_status,result FROM tasks WHERE id=$1',[old.task_id])).rows[0];
+  expect(postCandidate).toMatchObject({pr_url:candidate.pr_url,pr_status:'open',result:{ship_candidate:candidate}});
+  const chain=(await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved' ORDER BY created_at",[old.task_id])).rows.map(x=>x.payload.manifest.schema_version);
+  expect(chain).toEqual(['managed-workspace-resume/v1','managed-workspace-resume/v2','managed-workspace-resume/v2']);
+  const heads=(await pool.query("SELECT payload#>>'{manifest,pr,head}' AS head FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved' AND payload#>>'{manifest,schema_version}'='managed-workspace-resume/v2' ORDER BY created_at",[old.task_id])).rows.map(x=>x.head);
+  expect(heads).toEqual(['1'.repeat(40),'6'.repeat(40)]);
+ }
 });
 const inventory=()=>({schema_version:'worktree_inventory/v1',operator_verified:true,total:394,main:1,attached:393,kept:393,removed:0,
  reasons:{'非受管工作树':356,'存在开发锁或心跳':19,'缺少原单':8,'原单标记格式未知':8,'开发标记存在保留项或字段异常':2},

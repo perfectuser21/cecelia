@@ -8,7 +8,7 @@ export const workspaceInspectLaunchSql=(task,run,launch,{historical=false}={})=>
       AND workspace_unique.payload#>>'{manifest,new_run_id}'=${run}.run_id)
   AND (SELECT count(*)=1 FROM task_events workspace_reservation
     WHERE workspace_reservation.task_id=${task}.id AND workspace_reservation.event_type='managed_workspace_resume_reserved'
-      AND workspace_reservation.payload#>>'{manifest,schema_version}'='managed-workspace-resume/v1'
+      AND workspace_reservation.payload#>>'{manifest,schema_version}' IN ('managed-workspace-resume/v1','managed-workspace-resume/v2')
       AND workspace_reservation.payload#>>'{manifest,task_id}'=${task}.id::text
       AND workspace_reservation.payload#>>'{manifest,new_run_id}'=${run}.run_id
       AND (

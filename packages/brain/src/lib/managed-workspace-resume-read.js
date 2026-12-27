@@ -4,6 +4,9 @@ import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { f1WriteSetContains } from '../workflow-foundation/director-f1-domains.js';
 import { validOperatorInventory, validWorkspaceResumeFile } from './managed-workspace-resume-evidence.js';
 import { hasWorkspaceResumeAuthority } from './managed-workspace-resume-authority.js';
+import { validatePrSnapshot, validatePrWorkspaceReport } from './managed-workspace-pr-evidence.js';
+import { readManagedPrResumeGithub } from './managed-pr-resume-github.js';
+import { readPrUpdateProof } from './managed-pr-update-proof.js';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const HASH = /^[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/;
@@ -11,7 +14,16 @@ const fail = () => { throw Object.assign(Error('MANAGED_WORKSPACE_RESUME_UNCONFI
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const keys = ['schema_version','task_id','old_run_id','old_machine_id','old_account_id','new_run_id','claimed_by','claim_epoch','repo','branch','base_sha','scope','files','review_evidence'];
 /** Read only: reservation event is a privileged server write, never a task PATCH field. */
-export async function readManagedWorkspaceResume(pool, taskId, runId, { checkAuthority } = {}) {
+export async function readManagedWorkspaceResume(pool, taskId, runId, options = {}) {
+  return readReservation(pool, taskId, runId, options, true);
+}
+
+// Server-only identity proof. Callers must independently verify current remote evidence.
+export async function readManagedWorkspaceResumeReservation(pool, taskId, runId, options = {}) {
+  return readReservation(pool, taskId, runId, options, false);
+}
+
+async function readReservation(pool, taskId, runId, { checkAuthority, readPrRemote = readManagedPrResumeGithub } = {}, verifyRemote) {
   if (!UUID.test(taskId ?? '') || !UUID.test(runId ?? '')) fail();
   const events = await pool.query(`SELECT payload FROM task_events WHERE task_id=$1
     AND event_type='managed_workspace_resume_reserved' AND payload#>>'{manifest,new_run_id}'=$2`, [taskId, runId]);
@@ -26,9 +38,10 @@ export async function readManagedWorkspaceResume(pool, taskId, runId, { checkAut
   }
   if (events.rowCount !== 1) fail();
   const event=events.rows[0].payload, m=event?.manifest;
-  const review=m?.review_evidence;
-  if (!m || Object.keys(m).sort().join(',') !== [...keys].sort().join(',')
-    || m.schema_version !== 'managed-workspace-resume/v1' || m.task_id !== taskId || m.new_run_id !== runId
+  const review=m?.review_evidence, prMode=m?.schema_version==='managed-workspace-resume/v2';
+  const allowed=prMode?[...keys,'pr',...(Object.hasOwn(m,'old_checkout_head')?['old_checkout_head']:[]),...(Object.hasOwn(m,'pr_updates')?['pr_updates']:[])]:keys;
+  if (!m || Object.keys(m).sort().join(',') !== [...allowed].sort().join(',')
+    || !['managed-workspace-resume/v1','managed-workspace-resume/v2'].includes(m.schema_version) || m.task_id !== taskId || m.new_run_id !== runId
     || !UUID.test(m.old_run_id ?? '') || m.old_run_id === runId || !UUID.test(event.route_id ?? '')
     || m.old_machine_id!=='us-mac-m4' || !/^team[1-6]$/.test(m.old_account_id??'')
     || !HASH.test(event.selection_sha256 ?? '') || typeof m.claimed_by !== 'string' || !m.claimed_by.trim()
@@ -62,6 +75,10 @@ export async function readManagedWorkspaceResume(pool, taskId, runId, { checkAut
         AND previous.context#>>'{coding_launch,machine_id}'=$6 AND previous.context#>>'{coding_launch,account_id}'=$7)
       AND NOT EXISTS(SELECT 1 FROM task_runs other WHERE other.task_id=t.id AND other.run_id<>$2
         AND (other.ended_at IS NULL OR other.status NOT IN ('success','failed','timeout','cancelled')))
+      AND (NOT EXISTS(SELECT 1 FROM task_leases l WHERE l.task_id=t.id) OR
+        ((SELECT count(*) FROM task_leases l WHERE l.task_id=t.id)=1 AND EXISTS(
+          SELECT 1 FROM task_leases l WHERE l.task_id=t.id AND l.source='claim' AND l.claimer=t.claimed_by
+            AND l.claimed_at=t.claimed_at AND l.released_at IS NULL AND l.lease_until>clock_timestamp())))
       AND NOT EXISTS(SELECT 1 FROM projection_commands c WHERE c.entity_id=t.id AND c.entity_type='tasks' AND c.command_type='cancel_requested')
       AND NOT EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=t.id AND e.event_type IN
         ('stop_requested','cancel_requested','owner_hold','owner_stop','user_stopped'))
@@ -76,5 +93,24 @@ export async function readManagedWorkspaceResume(pool, taskId, runId, { checkAut
     || !t.result?.coding_pathway_selection || hash(t.result.coding_pathway_selection) !== event.selection_sha256
     || (m.files.length>0 && !f1WriteSetContains({ ...m.scope, path_prefixes:m.scope.path_prefixes ?? [] },m.files.map(f=>f.path)))
     || !await hasWorkspaceResumeAuthority(pool,t,m.files,checkAuthority?{scopedAuthority:checkAuthority}:{})) fail();
-  return Object.fromEntries(keys.map(key=>[key,m[key]]));
+  if(prMode) {
+    if(m.files.length!==0||!isDeepStrictEqual(event.remote,m.pr)||typeof event.request_json!=='string'
+      ||createHash('sha256').update(event.request_json).digest('hex')!==event.request_sha256)fail();
+    let request,report;try {request=JSON.parse(event.request_json);report=JSON.parse(request.report);}catch{fail();}
+    if(request.task_id!==t.id||request.run_id!==m.old_run_id||request.claimer!==m.claimed_by
+      ||request.claim_epoch!==m.claim_epoch||request.authority_id!==event.authority_id
+      ||request.authority_claimer!==event.authority_actor||request.authority_epoch!==event.authority_epoch
+      ||request.report!==event.report)fail();
+    validatePrWorkspaceReport(request,t,report,report.release);
+    validatePrSnapshot(m.pr,t,report.pr);
+    const update=await readPrUpdateProof(pool,request,t,report);
+    if((m.old_checkout_head??m.pr.head)!==report.workspace_inspection.head
+      ||(update.length ? (!isDeepStrictEqual(m.pr_updates,update)||update.at(-1).main!==m.pr.main) : (m.pr_updates!==undefined&&!isDeepStrictEqual(m.pr_updates,[])||m.old_checkout_head!==undefined&&m.old_checkout_head!==m.pr.head)))fail();
+    if(verifyRemote) {
+      const fresh=await readPrRemote({repo:p.base_repo,branch:p.branch,base:p.base_sha,scope:p.director_coding_scope});
+      validatePrSnapshot(fresh,t,{number:m.pr.number,head:m.pr.head});
+      if(!isDeepStrictEqual(fresh,m.pr))fail();
+    }
+  }
+  return Object.fromEntries(allowed.map(key=>[key,m[key]]));
 }
