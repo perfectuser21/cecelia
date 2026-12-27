@@ -22,6 +22,9 @@ import { claimDispatchCandidate } from '../../lib/project-dispatch.js';
 import { foundationHttpFixture } from '../fixtures/workflow-foundation-http.js';
 import { createIntakeRepositoryFixture } from '../fixtures/task-intake-db.js';
 
+const tick = vi.hoisted(() => vi.fn());
+vi.mock('../../tick-loop.js', () => ({ runTickSafe: tick }));
+
 vi.hoisted(() => {
   const target = new URL(process.env.TEST_DB_URL);
   if (!['postgres:', 'postgresql:'].includes(target.protocol) ||
@@ -126,6 +129,7 @@ async function enableManagedCodingDispatch(pool) {
 }
 
 beforeEach(async () => {
+  tick.mockClear();
   fixture = await foundationHttpFixture();
   const { registration, release } = await fixture.publish({ environment: 'production' });
   const { pool, cap } = fixture;
@@ -224,6 +228,7 @@ it('只有指定了现役入口的规划目标才入队，发布变更后目录�
   configure({ planning_workflow_id: request.workflow_id });
   const queued = await call(submit, plan);
   expect(queued).toMatchObject({ outcome: 'queued' });
+  expect(tick).not.toHaveBeenCalled();
   const { rows: [task] } = await fixture.pool.query('SELECT * FROM tasks WHERE id=$1', [queued.task_id]);
   expect(task).toMatchObject({ task_type: 'workflow_dispatch', project_id, payload: { workflow_input: { label: request.goal } } });
   expect(task.payload).not.toHaveProperty('director_request');
@@ -267,6 +272,7 @@ it('同一请求并发提交只入队一次，按请求找回任务，独立检�
   const { pool } = fixture;
   const pair = await Promise.all([call(submit, request), call(submit, request)]);
   expect(pair.map(row => row.outcome).sort()).toEqual(['duplicate', 'queued']);
+  expect(tick).not.toHaveBeenCalled();
   const { task_id } = pair[0];
   expect(pair[1].task_id).toBe(task_id);
   expect(await call('find_project_request', { project_id, request_id: request.request_id })).toMatchObject({ task_id });
@@ -317,17 +323,30 @@ it('无规划或无权时不派编码，授权编程沿原地图入队且依赖�
     ($1,'前置','completed','research',$3,$4),($2,'其他项目','completed','research',$3,$5)`,
   [local, foreign, area_id, project_id, otherProject]);
   expect(await send('coding', { depends_on: [foreign] })).toMatchObject({ reason: 'dependency_denied' });
-  const created = await send('coding', { depends_on: [local] });
+  expect(tick).not.toHaveBeenCalled();
+  const input = { request_id: randomUUID(), depends_on: [local] };
+  const created = await send('coding', input);
   expect(created).toMatchObject({ outcome: 'queued' });
   const row = (await pool.query('SELECT * FROM tasks WHERE id=$1', [created.task_id])).rows[0];
   expect(row).toMatchObject({ project_id, area_id, task_type: 'codex_dev', status: 'queued',
     payload: { map_scope: ['F1'], base_sha: repository.head, depends_on: [local] } });
+  expect(tick.mock.calls).toEqual([['dispatch-wake']]);
+  expect(await send('coding', input)).toMatchObject({ outcome: 'duplicate', task_id: created.task_id });
+  expect(tick).toHaveBeenCalledTimes(1);
   const deps = await call('get_task_dependencies', { project_id, task_id: created.task_id });
   expect(deps.items).toContainEqual(expect.objectContaining({ id: local, direction: 'blocked_by' }));
   const separate = await send('coding', { request_id: reservedRequestId, title: '其他项目复用请求号' });
   expect(separate).toMatchObject({ outcome: 'queued' });
   const { rows: [other] } = await pool.query('SELECT payload FROM tasks WHERE id=$1', [separate.task_id]);
   expect(other.payload.director_coding_scope.status).toBe('serial');
+  expect(tick).toHaveBeenCalledTimes(2);
+  await pool.query(`CREATE TABLE allowed_titles (title text PRIMARY KEY);
+    ALTER TABLE tasks ADD FOREIGN KEY (title) REFERENCES allowed_titles(title)
+    DEFERRABLE INITIALLY DEFERRED NOT VALID`);
+  const args = { ...base, kind: 'coding', request_id: randomUUID(), title: '提交时回滚' };
+  expect((await client.callTool({ name: submit, arguments: args })).isError).toBe(true);
+  expect((await pool.query('SELECT id FROM tasks WHERE title=$1', [args.title])).rowCount).toBe(0);
+  expect(tick).toHaveBeenCalledTimes(2);
 });
 
 it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，缺口回退旧范围', async () => {
