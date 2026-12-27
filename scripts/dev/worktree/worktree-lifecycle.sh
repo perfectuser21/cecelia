@@ -116,7 +116,10 @@ cmd_cleanup() {
 # $CLAUDE_SESSION_ID 后子进程 bash 调这里能直接读；fallback 到沿 PPID
 # 链找 claude cmdline 的 --session-id 参数（Phase 7 既有路径）。
 _resolve_claude_session_id() {
-    # Phase 7.1: env var 优先（launcher export 的路径）
+    if [[ -n "${CODEX_THREAD_ID:-}" ]]; then
+        echo "$CODEX_THREAD_ID"
+        return 0
+    fi
     if [[ -n "${CLAUDE_SESSION_ID:-}" ]]; then
         echo "$CLAUDE_SESSION_ID"
         return 0
@@ -157,6 +160,8 @@ cmd_init_or_check() {
             _claude_sid=$(_resolve_claude_session_id)
             [[ -z "$_claude_sid" ]] && _claude_sid="${CLAUDE_SESSION_ID:-unknown}"
             write_routing_dev_lock "$dev_lock_file" "$current_branch" "$_claude_sid" "$project_root"
+            write_dev_marker "$project_root" "$current_branch" "$_claude_sid"
+            freeze_native_owner "$project_root"
             echo "✅ .dev-lock 已创建（owner_session=${_claude_sid}）"
         fi
         local owner

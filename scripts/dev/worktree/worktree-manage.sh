@@ -96,7 +96,9 @@ is_in_worktree() {
 
 # Routing Receipt 是有头 coding 动作的唯一授权。调用方必须从 Brain/Harness
 # 注入这些 server-issued identity；缺字段仍写入 JSON，但动作闸会 fail closed。
-write_routing_dev_lock() {
+write_routing_dev_lock() (
+    set -C
+    umask 077
     local lock_path="$1"
     local branch="$2"
     local owner_session="$3"
@@ -122,7 +124,7 @@ write_routing_dev_lock() {
         repo:$repo,branch:$branch,base_sha:$base_sha,owner_session:$owner_session,
         session_id:$session_id,worktree_path:$worktree_path,created_at:$created_at}' \
       > "$lock_path"
-}
+)
 
 write_dev_marker() {
     local marker="$1/.dev-mode.$2"
@@ -349,9 +351,9 @@ LIGHT_EOF
         fi
 
         echo "" >&2
+        freeze_native_owner "$worktree_path"
         echo "下一步:" >&2
         echo "  cd $worktree_path" >&2
-        echo "  claude  # 或继续开发" >&2
 
         # 输出路径供脚本使用
         echo "$worktree_path"
@@ -364,6 +366,14 @@ LIGHT_EOF
 # shellcheck source=worktree-lifecycle.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/worktree-lifecycle.sh"
 
+freeze_native_owner() {
+    if [[ -n "${WATCHDOG_CLAIM_RECEIPT:-}" && -n "${CECELIA_TASK_ID:-}" && "${CECELIA_REPO:-}" == cecelia ]]; then
+        local entry
+        entry="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)/packages/brain/scripts/pstack-runtime/owner_close.py"
+        python3 -I -B "$entry" freeze "$1" >&2 || echo "无法冻结归还凭证，保留工作树" >&2
+    fi
+}
+
 # 主入口
 main() {
     local cmd="${1:-}"
@@ -375,6 +385,11 @@ main() {
             ;;
         init-or-check)
             cmd_init_or_check "$@"
+            ;;
+        return-owner)
+            # 只替换本命令进程，外部持有的 cwd、文件和命令引用仍由 no_users 拒绝。
+            cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
+            exec python3 -I -B packages/brain/scripts/pstack-runtime/owner_close.py release
             ;;
         list)
             cmd_list
