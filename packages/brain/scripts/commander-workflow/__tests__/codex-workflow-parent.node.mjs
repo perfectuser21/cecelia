@@ -1,3 +1,4 @@
+import './native-action.node.mjs';
 import './workflow-recovery.node.mjs';
 import './workflow-app-server.node.mjs';
 import './capability-cli.node.mjs';

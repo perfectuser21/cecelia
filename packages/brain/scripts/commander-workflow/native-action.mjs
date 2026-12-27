@@ -1,0 +1,69 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {durableWrite} from '../../src/orchestrator/activity-supervisor.js';
+
+const hash=value=>createHash('sha256').update(value).digest('hex');
+const interpreters={'.js':process.execPath,'.mjs':process.execPath,'.cjs':process.execPath,'.py':'python3','.sh':'/bin/bash'};
+
+function readBytes(file,limit,privateOnly=true) {
+  requireAction(fs.realpathSync(file)===file,'pending');
+  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try {
+    const stat=fs.fstatSync(fd);
+    requireAction(stat.isFile()&&stat.size<=limit,'pending');
+    if(privateOnly)requireAction(stat.uid===process.getuid()&&stat.nlink===1&&!(stat.mode&0o077),'pending');
+    return fs.readFileSync(fd);
+  } finally {fs.closeSync(fd);}
+}
+
+function requireAction(condition,reason='invalid') {
+  if(!condition)throw Error(reason);
+}
+
+function run([key,script,...args]) {
+  requireAction(typeof key==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(key)&&script);
+  const workspace=process.cwd(),frozen=path.resolve(workspace,'../frozen');
+  const input=readBytes(path.join(frozen,'workflow-run-input.json'),4*1024*1024);
+  const scope=hash(JSON.stringify([workspace,hash(input)]));
+  requireAction(scope===process.env.CECELIA_NATIVE_ACTION_SCOPE,'scope');
+  const {task_id,run_id,deadline_ms}=JSON.parse(input);
+  const file=path.resolve(script),interpreter=interpreters[path.extname(file)];
+  requireAction(interpreter&&(file.startsWith(workspace+'/')||file.startsWith(frozen+'/')));
+  const scriptHash=()=>hash(readBytes(file,8*1024*1024,false));
+  const script_sha256=scriptHash();
+  const request={protocol:'native-action/v1',task_id,run_id,scope,key,script_sha256,
+    invocation_sha256:hash(JSON.stringify([interpreter,file,args]))};
+  const directory=path.join(workspace,'.native-action-'+hash(key));
+  const claim=path.join(directory,'claim.json'),receipt=path.join(directory,'receipt.json');
+  const success={...request,status:'succeeded',exit_code:0};
+  try {
+    fs.mkdirSync(directory,{mode:0o700});
+  } catch(error) {
+    if(error.code!=='EEXIST')throw error;
+    const stat=fs.lstatSync(directory);
+    requireAction(stat.isDirectory()&&stat.uid===process.getuid()&&!(stat.mode&0o077),'pending');
+    requireAction(readBytes(claim,4096).equals(Buffer.from(JSON.stringify(request))),'conflict');
+    requireAction(readBytes(receipt,4096).equals(Buffer.from(JSON.stringify(success))),'pending');
+    return {replayed:true,receipt:success};
+  }
+  const fd=fs.openSync(workspace,'r');
+  try {fs.fsyncSync(fd);} finally {fs.closeSync(fd);}
+  durableWrite(claim,request);
+  const timeout=deadline_ms-Date.now();
+  requireAction(Number.isSafeInteger(timeout)&&timeout>0,'deadline');
+  requireAction(scriptHash()===script_sha256,'conflict');
+  const result=spawnSync(interpreter,[file,...args],{stdio:'ignore',timeout,killSignal:'SIGKILL'});
+  requireAction(!result.error&&result.status===0&&scriptHash()===script_sha256,'pending');
+  durableWrite(receipt,success);
+  return {replayed:false,receipt:success};
+}
+
+try {
+  process.stdout.write(JSON.stringify(run(process.argv.slice(2)))+'\n');
+} catch(error) {
+  const reason=['invalid','scope','conflict','deadline'].includes(error.message)?error.message:'pending';
+  process.stderr.write('native_action_'+reason+'\n');
+  process.exitCode=1;
+}
