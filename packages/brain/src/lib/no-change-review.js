@@ -74,7 +74,7 @@ export async function lockNoChangeSource(db, input) {
       AND a.payload->>'headed_manual'='true' AND a.payload->>'work_kind'='coding_review'
       AND NOT (a.payload ?| ARRAY['stop_requested','cancel_requested','owner_hold'])
       AND ar.source='api' AND ar.canonical_task_type='research' AND ar.work_kind='coding_review'
-      AND ar.orchestrator='headed-session'
+      AND ar.orchestrator='code_review' AND ar.repo IS NULL
       AND NOT EXISTS (SELECT 1 FROM work_routing_receipts newer WHERE newer.supersedes_receipt_id=ar.id)
       AND NOT EXISTS (SELECT 1 FROM projection_commands x WHERE x.entity_id=a.id AND x.entity_type='tasks' AND x.command_type='cancel_requested')
       AND NOT EXISTS (SELECT 1 FROM task_events x WHERE x.task_id=a.id AND x.event_type IN

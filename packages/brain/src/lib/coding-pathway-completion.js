@@ -1,4 +1,3 @@
-import { validNoChangeReadback } from './no-change-readback.js';
 import { baselineReportError, requiresDirectorRead, hasReportLinks, deliveryMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
 import { nativeFollowUpSql, invalidToonflowFollowUp, readToonflowPreparation, toonflowPreparationMutationError } from './toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
@@ -6,7 +5,7 @@ import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
-import { QA_STAGE_SEAL, readIndependentE2E } from './poteto-independent-e2e.js';
+import { QA_STAGE_SEAL, readIndependentE2E, validNoChangeReadback } from './poteto-independent-e2e.js';
 import { investigationRevision } from './coding-investigation-contract.js';
 import { isPotetoPlaybook } from './poteto-playbooks.js';
 const revision = /^[a-f0-9]{40}$/;

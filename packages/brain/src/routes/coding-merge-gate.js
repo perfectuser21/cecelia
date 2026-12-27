@@ -258,7 +258,7 @@ export function createCodingMergeGateRouter({ pool,
         WHERE a.id=$1 AND a.status='in_progress' AND a.task_type='research' AND a.executor_kind='headed-session'
           AND a.claimed_by IS NOT NULL AND a.claimed_at IS NOT NULL AND a.payload->>'headed_manual'='true'
           AND a.payload->>'work_kind'='coding_review' AND ar.source='api'
-          AND ar.canonical_task_type='research' AND ar.work_kind='coding_review' AND ar.orchestrator='headed-session'
+          AND ar.canonical_task_type='research' AND ar.work_kind='coding_review' AND ar.orchestrator='code_review' AND ar.repo IS NULL
           AND NOT (a.payload ?| ARRAY['stop_requested','cancel_requested','owner_hold'])
           AND NOT EXISTS(SELECT 1 FROM work_routing_receipts newer WHERE newer.supersedes_receipt_id=ar.id)
           AND (SELECT count(*) FROM task_leases l WHERE l.task_id=a.id)<=1

@@ -46,10 +46,11 @@ it('独立有头操作人核对原始授权、退出、逐项证据和当前基�
  task.result.coding_no_change_verification.report+=' ';
  expect(codingPathwayReadbackTerminalStatus(task,input.task_id)).toBeNull();
 });
-it.each(['report','authority','stopped','changed_main','authorization','checks','criterion','run','candidate','other_run','lease','same_lease','route_hash','evidence','pending','evidence_review','operator_approval','model_binding','authority_expired','authority_released','authority_conflict','authority_cancel','device','capacity','takeover','kernel','initiative','runtime','worker','workspace'])('未经证实的 %s 不得结单',async kind=>{
+it.each(['report','authority','stopped','changed_main','authorization','checks','criterion','run','candidate','other_run','lease','same_lease','route_hash','evidence','pending','evidence_review','operator_approval','model_binding','authority_expired','authority_released','authority_conflict','authority_cancel','authority_route','device','capacity','takeover','kernel','initiative','runtime','worker','workspace'])('未经证实的 %s 不得结单',async kind=>{
  const {input,main,identity}=await fixture();
  if(kind==='report'){const x=JSON.parse(input.report);x.verifier=input.claimer;input.report=JSON.stringify(x);}
  if(kind==='authority')input.authority_claimer='other';
+ if(kind==='authority_route')await pool.query("UPDATE work_routing_receipts SET orchestrator='headed-session' WHERE task_id=$1",[input.authority_id]);
  if(kind.startsWith('authority_') && kind!=='authority_cancel')await pool.query(`INSERT INTO task_leases(task_id,claimer,claimed_at,released_at,source,lease_until)
   VALUES($1,$2,$3::timestamptz,${kind==='authority_released'?'now()':'NULL'},'claim',${kind==='authority_expired'?"now()-interval '1 minute'":"now()+interval '1 hour'"})`,
   [input.authority_id,kind==='authority_conflict'?'other':input.authority_claimer,input.authority_epoch]);

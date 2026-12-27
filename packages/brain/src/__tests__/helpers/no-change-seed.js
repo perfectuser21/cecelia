@@ -18,7 +18,7 @@ export async function seedNoChange(pool){
  [authority_id,{routing_receipt_id:ar,headed_manual:'true',work_kind:'coding_review'}])).rows[0];
  await pool.query(`INSERT INTO work_routing_receipts(id,task_id,source,source_id,canonical_task_type,work_kind,orchestrator,repo,evidence) VALUES
  ($1,$2,'api',$3,'codex_dev','coding_mutation','codex-bridge','cecelia',$4),
- ($5,$6,'api','independent','research','coding_review','headed-session',NULL,'{}')`,
+ ($5,$6,'api','independent','research','coding_review','code_review',NULL,'{}')`,
  [route,task_id,`director:${area}:${project}:${request_id}`,{branch:p.branch,base_sha:base,director_coding_scope:scope,director_machine:{request_hash:p.director_request_hash,task_id,request_id,area_id:area,project_id:project}},ar,authority_id]);
  const identity={task_id,run_id,repo:p.base_repo,branch:p.branch,machine_id:'us-mac-m4',account_id:'team1'};
  const exit={...identity,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:1,signal:null,claimed_by:claimer,claimed_at:row.epoch,retry_safe:false,observed_at:new Date().toISOString()};
