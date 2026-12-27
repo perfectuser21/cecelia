@@ -325,15 +325,16 @@ it('无规划或无权时不派编码，授权编程沿原地图入队且依赖�
   [local, foreign, area_id, project_id, otherProject]);
   expect(await send('coding', { depends_on: [foreign] })).toMatchObject({ reason: 'dependency_denied' });
   expect(tick).not.toHaveBeenCalled();
-  const input = { request_id: randomUUID(), depends_on: [local] };
+  const input = { request_id: randomUUID(), depends_on: [local], model: 'gpt-6.1-terra', reasoning_effort: 'high' };
   const created = await send('coding', input);
   expect(created).toMatchObject({ outcome: 'queued' });
   const row = (await pool.query('SELECT * FROM tasks WHERE id=$1', [created.task_id])).rows[0];
   expect(row).toMatchObject({ project_id, area_id, task_type: 'codex_dev', status: 'queued',
-    payload: { map_scope: ['F1'], base_sha: repository.head, depends_on: [local] } });
+    payload: { map_scope: ['F1'], base_sha: repository.head, depends_on: [local], model: 'gpt-6.1-terra', reasoning_effort: 'high' } });
   expect(tick.mock.calls).toEqual([['dispatch-wake']]);
   expect(await send('coding', input)).toMatchObject({ outcome: 'duplicate', task_id: created.task_id });
   expect(tick).toHaveBeenCalledTimes(1);
+  expect(await send('coding', { ...input, reasoning_effort: 'xhigh' })).toMatchObject({ outcome: 'unavailable', reason: 'request_conflict' });
   const deps = await call('get_task_dependencies', { project_id, task_id: created.task_id });
   expect(deps.items).toContainEqual(expect.objectContaining({ id: local, direction: 'blocked_by' }));
   const separate = await send('coding', { request_id: reservedRequestId, title: '其他项目复用请求号' });

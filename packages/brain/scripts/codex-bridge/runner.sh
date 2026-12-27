@@ -36,6 +36,11 @@ if [[ -z "${CODEX_BIN:-}" ]]; then
     fi
 fi
 CODEX_MODEL="${CODEX_MODEL:-gpt-5.4}"
+CODEX_REASONING_EFFORT="${CODEX_REASONING_EFFORT:-medium}"
+if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && [[ ! "$CODEX_REASONING_EFFORT" =~ ^(medium|high|xhigh)$ ]]; then
+    echo "coding_managed_reasoning_invalid" >&2
+    exit 1
+fi
 CODEX_PERMISSION_ARGS=(--sandbox danger-full-access)
 if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
     if ! managed_args=$(jq -er '
@@ -373,10 +378,13 @@ while true; do
         break
     fi
 
-    echo "  执行 Codex（模型: ${CODEX_MODEL}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
+    echo "  执行 Codex（模型: ${CODEX_MODEL}，推理强度: ${CODEX_REASONING_EFFORT}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
     CODEX_EXIT_CODE=0
     SHIPPING_TURN=""
     CODEX_TURN_ARGS=("${CODEX_PERMISSION_ARGS[@]}")
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+        CODEX_TURN_ARGS+=(-c "model_reasoning_effort=\"${CODEX_REASONING_EFFORT}\"")
+    fi
     if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
         SHIPPING_TURN=$(mktemp -d "$SHIPPING_RUN_ROOT/.shipping-turn.XXXXXXXX")
         CODEX_TURN_ARGS+=(--output-last-message "$SHIPPING_TURN/final.json")
@@ -415,7 +423,7 @@ while true; do
         exit 1
     fi
 
-    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|failed to authenticate' <<< "$CODEX_OUTPUT"; then
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|model_not_in_accessible_catalog|failed to authenticate' <<< "$CODEX_OUTPUT"; then
         echo "coding_managed_model_or_account_unavailable" >&2
         exit 1
     fi

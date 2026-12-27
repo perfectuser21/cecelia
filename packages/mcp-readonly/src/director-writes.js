@@ -29,9 +29,10 @@ export function writeTools({ areaId, get, post, patch, project, task }, env) {
         project_id: uuid, request_id: uuid, title: label, goal: z.string().trim().min(1).max(2000),
         kind: z.enum(['workflow', 'coding', 'planning', 'clarify']),
         workflow_id: uuid.optional(), depends_on: uuid.array().max(10).optional(),
+        model: z.literal('gpt-6.1-terra').optional(), reasoning_effort: z.enum(['medium', 'high', 'xhigh']).optional(),
         confirm: z.literal('QUEUE_AND_EXECUTE'),
       }).refine(args => (args.kind === 'workflow') === (args.workflow_id !== undefined)
-        && (args.kind === 'coding' || args.depends_on === undefined)),
+        && (args.kind === 'coding' || (args.depends_on === undefined && args.model === undefined && args.reasoning_effort === undefined))),
       async run({ confirm, ...request }) {
         const reply = await post('workflow-foundation/director/requests', { ...request, area_id: areaId });
         const outcome = z.object({

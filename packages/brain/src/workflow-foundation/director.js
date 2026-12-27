@@ -138,7 +138,8 @@ const requestFields = scope.extend({
 });
 const requestSchema = z.discriminatedUnion('kind', [
   requestFields.extend({ kind: z.literal('workflow'), workflow_id: id }),
-  requestFields.extend({ kind: z.literal('coding'), depends_on: id.array().max(10).default([]) }),
+  requestFields.extend({ kind: z.literal('coding'), depends_on: id.array().max(10).default([]),
+    model: z.literal('gpt-6.1-terra').optional(), reasoning_effort: z.enum(['medium', 'high', 'xhigh']).optional() }),
   requestFields.extend({ kind: z.literal('planning') }),
   requestFields.extend({ kind: z.literal('clarify') }),
 ]);
@@ -225,6 +226,8 @@ export function directorCodingRoutingRequest(request, grant, context, directorSc
     requested_task_type: 'codex_dev', declared_change_kind: 'capability_change', mutation_intent: 'write',
     repo_hint: 'https://github.com/perfectuser21/cecelia', map_scope_hint: [resolved.map_node],
     metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on,
+      ...(request.model !== undefined ? { model: request.model } : {}),
+      ...(request.reasoning_effort !== undefined ? { reasoning_effort: request.reasoning_effort } : {}),
       director_coding_scope: resolved },
     task: { ...context.task, status: 'queued' },
   };

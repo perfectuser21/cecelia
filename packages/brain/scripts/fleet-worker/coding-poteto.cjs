@@ -340,7 +340,6 @@ async function launchPoteto(requestFile, {
   const home = directory(cfg.home);
   let worktrees = directory(cfg.worktree_root);
   if (!REVISION.test(cfg.release_commit ?? '')
-    || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(cfg.model ?? '')
     || !/^http:\/\/(?:localhost|127\.0\.0\.1):[0-9]{1,5}$/.test(cfg.brain_url ?? '')
     || !path.isAbsolute(cfg.codex ?? '') || !fs.statSync(cfg.codex).isFile()) throw Error('poteto_configuration_invalid');
   fs.accessSync(cfg.codex, fs.constants.X_OK);
@@ -369,6 +368,15 @@ async function launchPoteto(requestFile, {
   });
   const task = response.ok ? await response.json() : null;
   if (task?.id !== job.task_id || task.payload?.current_run_id !== job.run_id) throw Error('poteto_brain_binding_mismatch');
+  const model = task.payload.model ?? 'gpt-6.1-terra';
+  const effortByType = cfg.task_reasoning_effort ?? {};
+  if (!effortByType || typeof effortByType !== 'object' || Array.isArray(effortByType)
+    || Object.entries(effortByType).some(([key, value]) => !/^[a-z][a-z0-9_]{0,63}$/.test(key)
+      || !['medium', 'high', 'xhigh'].includes(value))) throw Error('poteto_reasoning_configuration_invalid');
+  const effort = task.payload.reasoning_effort ?? effortByType[task.task_type] ?? 'medium';
+  if (model !== 'gpt-6.1-terra' || !['medium', 'high', 'xhigh'].includes(effort)) {
+    throw Error('poteto_model_selection_invalid');
+  }
   const failure = managedRuntimeFailure(task.payload, cfg);
   if (failure) throw Object.assign(Error(failure.reason), { exitCode: failure.code });
   const boundRepo = task.payload.base_repo ?? task.payload.repo;
@@ -468,7 +476,7 @@ async function launchPoteto(requestFile, {
       cwd: repo, stdio: ['ignore', log, log],
       env: {
         PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8',
-        CODEX_BIN: cfg.codex, CODEX_HOME: accountHome, CODEX_MODEL: cfg.model,
+        CODEX_BIN: cfg.codex, CODEX_HOME: accountHome, CODEX_MODEL: model, CODEX_REASONING_EFFORT: effort,
         CODEX_MANAGED_ARGS_FILE: argsFile, CODEX_MAX_RETRIES: '3',
         POTETO_EXPECTED_RUN: job.run_id, POTETO_EXPECTED_OWNER: task.claimed_by ?? "",
         WORKTREE_BASE: worktrees,
