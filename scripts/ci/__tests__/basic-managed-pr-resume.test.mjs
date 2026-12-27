@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,17 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
   const scripts = join(release, 'scripts');
   const bin = join(root, 'bin');
   for (const path of [dirname(controller), scripts, bin]) mkdirSync(path, { recursive: true });
+  const worktreeBase = realpathSync(root);
+  const upstream = join(root, 'pstack-source');
+  mkdirSync(upstream);
+  execFileSync('git', ['init', '-q', '-b', 'cp-fixture', upstream]);
+  for (const file of ['pstack/skills/poteto-mode/SKILL.md', 'pstack/skills/poteto-mode/worker.md', 'cursor-team-kit/skills/deslop/SKILL.md']) {
+    mkdirSync(dirname(join(upstream, file)), { recursive: true });
+    writeFileSync(join(upstream, file), '原稿夹具\n');
+  }
+  execFileSync('git', ['-C', upstream, 'add', '.']);
+  execFileSync('git', ['-C', upstream, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture']);
+  const pstackRevision = execFileSync('git', ['-C', upstream, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   writeFileSync(controller, readFileSync(runner, 'utf8').replace(
     'if ! require_managed_model_hook; then', 'if ! printf \"x\\n\" >> \"$HOOK_CALLS\"; then'));
 
@@ -44,7 +55,7 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
     if (native.existingLock) writeFileSync(join(root, '.dev-lock.' + branch), native.existingLock);
   }
   writeFileSync(join(scripts, 'ensure-skills-source.sh'),
-    'mkdir -p "$1/.claude/skills/dev"; printf fixture > "$1/.claude/skills/dev/SKILL.md"\n');
+    `mkdir -p "$1/.claude/skills/dev"; printf fixture > "$1/.claude/skills/dev/SKILL.md"; printf '%s' '${JSON.stringify({repository:'cursor/plugins',revision:pstackRevision})}' > "$1/.claude/skills/dev/pstack.lock.json"\n`);
   const managedArgs = join(root, 'managed.json');
   writeFileSync(managedArgs, JSON.stringify(['-c', 'default_permissions="fixture"', '-c', 'permissions={}']));
   const calls = join(root, 'prompts');
@@ -73,7 +84,7 @@ if (process.env.REJECT_REMOTE === 'once' && require('node:fs').readFileSync(proc
 }
 console.log(process.env.GITHUB_PR);
 `, { mode: 0o700 });
-  if (!native) writeFileSync(join(bin, 'git'), '#!/bin/sh\nprintf "%s\\n" "https://github.com/perfectuser21/cecelia.git"\n', { mode: 0o700 });
+  if (!native) writeFileSync(join(bin, 'git'), '#!/bin/sh\ncase "$*" in *pstack-source*|*.pstack-home*) exec /usr/bin/git "$@";; *) printf "%s\\n" "https://github.com/perfectuser21/cecelia.git";; esac\n', { mode: 0o700 });
   writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
 
   let reads = 0, lastTask;
@@ -107,6 +118,7 @@ console.log(process.env.GITHUB_PR);
       cwd: root,
       env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`,
         CODEX_PROJECT_ROOT: root, CODEX_BIN: codex, CODEX_MANAGED_ARGS_FILE: legacy ? '' : managedArgs,
+        WORKTREE_BASE: worktreeBase, PSTACK_UPSTREAM_LOCAL: upstream,
         ...native?.env,
         ...(workspace && {
           POTETO_REGISTERED_BASE_REF: 'refs/heads/main', POTETO_REGISTERED_BASE_SHA: head,

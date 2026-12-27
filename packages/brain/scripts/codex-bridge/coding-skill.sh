@@ -285,7 +285,7 @@ NODE
 }
 
 prepare_f1_scope_policy() {
-    local origin scope_now scope_policy shell_path cecelia_managed=false
+    local origin scope_now scope_policy shell_path candidate cecelia_managed=false
     if [[ "$SKILL" == dev && -n "$BOUND_RUN" ]]; then
         origin=$(git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)
         if [[ "$origin" == 'https://github.com/perfectuser21/cecelia.git' || "$origin" == 'https://github.com/perfectuser21/cecelia' || "$origin" == 'git@github.com:perfectuser21/cecelia.git' ]]; then
@@ -329,11 +329,14 @@ prepare_f1_scope_policy() {
                 echo "coding_pstack_source_unavailable" >&2
                 return 1
             fi
-            shell_path=$(command -v bash) || return 1
-            [[ "$shell_path" == /* ]] && "$shell_path" -c '(( BASH_VERSINFO[0] >= 4 ))' || return 1
+            shell_path=''
+            for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash /usr/bin/bash /bin/bash; do
+                if [[ -x "$candidate" ]] && "$candidate" -c '(( BASH_VERSINFO[0] >= 4 ))'; then shell_path="$candidate"; break; fi
+            done
+            [[ -n "$shell_path" ]] || return 1
             export SHELL="$shell_path" PSTACK_HOME="$REPO_ROOT/.pstack-home"
             CODEX_TURN_ARGS+=(-c "shell_environment_policy.set.TMPDIR=$(node -p 'JSON.stringify(process.argv[1])' "$TMPDIR")"
-                -c "shell_environment_policy.set.PATH=$(node -p 'JSON.stringify(process.argv[1])' "$PATH")"
+                -c "shell_environment_policy.set.PATH=$(node -p 'JSON.stringify(process.argv[1])' "$(dirname "$shell_path"):$PATH")"
                 -c "shell_environment_policy.set.SHELL=$(node -p 'JSON.stringify(process.argv[1])' "$SHELL")"
                 -c "shell_environment_policy.set.PSTACK_HOME=$(node -p 'JSON.stringify(process.argv[1])' "$PSTACK_HOME")")
         fi
