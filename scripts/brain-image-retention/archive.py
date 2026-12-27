@@ -70,7 +70,8 @@ def report_budget(phase, available, planned):
 
 def budget(path, remaining=0):
     disk = os.statvfs(path)
-    require(disk.f_frsize > 0 and disk.f_blocks >= disk.f_bfree >= disk.f_bavail > 0,
+    require(disk.f_frsize > 0 and disk.f_blocks > 0
+            and disk.f_blocks >= disk.f_bfree >= disk.f_bavail >= 0,
             "归档盘容量未知")
     used = (disk.f_blocks - disk.f_bfree) * disk.f_frsize
     free = disk.f_bavail * disk.f_frsize
