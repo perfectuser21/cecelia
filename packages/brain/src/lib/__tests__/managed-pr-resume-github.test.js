@@ -74,3 +74,50 @@ describe('已有 PR 远端证据',()=>{
   await expect(readManagedPrResumeGithub(input,{tokenFn:async()=> 'fixture',fetchFn:async()=>response})).rejects.toThrow();
  });
 });
+describe('真实远端读取入口的 PR base SHA',()=>{
+ const stale='d'.repeat(40), compare=`repos/${input.repo}/compare/${stale}...${main}`;
+ function transport({baseSha=main,comparison,mutate}={}) {
+  const fallback=reader(),seen=[];let details=0;
+  const fetchFn=async url=>{const target=new URL(url),path=target.pathname.slice(1)+target.search;seen.push(path);let result;
+   if(path===`repos/${input.repo}/pulls/42`){details++;const value=mutate?mutate(details):baseSha;result={data:{...pr,base:{...pr.base,sha:value}},next:false};}
+   else if(path===compare)result={data:comparison??{base_commit:{sha:stale},merge_base_commit:{sha:stale},status:'ahead'},next:false};
+   else result=await fallback(path);
+   return {ok:true,headers:{get:()=>null},json:async()=>result.data};};
+  return {seen,read:()=>readManagedPrResumeGithub(input,{tokenFn:async()=> 'fixture',fetchFn})};
+ }
+ it('base 相等或为当前 main 祖先时通过并继续比较当前 main',async()=>{
+  const same=transport(),older=transport({baseSha:stale});
+  expect(await same.read()).toMatchObject({head,main,merge_base:original});
+  const result=await older.read();expect(result).toMatchObject({head,main,merge_base:original});
+  expect(result).not.toHaveProperty('pr_base_sha');
+  expect(older.seen.filter(x=>x===compare)).toHaveLength(2);
+  expect(older.seen.filter(x=>x===`repos/${input.repo}/compare/${main}...${head}`)).toHaveLength(2);
+ });
+ it.each([
+  ['非祖先',{base_commit:{sha:stale},merge_base_commit:{sha:original},status:'diverged'}],
+  ['main 回退',{base_commit:{sha:stale},merge_base_commit:{sha:main},status:'behind'}],
+  ['伪造 base',{base_commit:{sha:original},merge_base_commit:{sha:stale},status:'ahead'}],
+  ['伪造 merge base',{base_commit:{sha:stale},merge_base_commit:{sha:head},status:'ahead'}],
+  ['缺失比较结果',{}],
+  ['矛盾的 identical 状态',{base_commit:{sha:stale},merge_base_commit:{sha:stale},status:'identical'}],
+ ])('%s 证据拒绝',async(_name,comparison)=>{
+  await expect(transport({baseSha:stale,comparison}).read()).rejects.toThrow('MANAGED_PR_RESUME_REMOTE_UNCONFIRMED');
+ });
+ it('两次均可证明祖先时，当前 main 波动仍拒绝',async()=>{
+  const later='e'.repeat(40),fallback=reader();let reads=0;
+  const fetchFn=async url=>{const u=new URL(url),path=u.pathname.slice(1)+u.search;let result;
+   if(path===`repos/${input.repo}/branches/main`)result={data:{commit:{sha:++reads===1?main:later}},next:false};
+   else if(path===`repos/${input.repo}/pulls/42`)result={data:{...pr,base:{...pr.base,sha:stale}},next:false};
+   else if(path===`repos/${input.repo}/compare/${stale}...${main}`||path===`repos/${input.repo}/compare/${stale}...${later}`)
+    result={data:{base_commit:{sha:stale},merge_base_commit:{sha:stale},status:'ahead'},next:false};
+   else if(path===`repos/${input.repo}/compare/${later}...${head}`)
+    result={data:{base_commit:{sha:later},merge_base_commit:{sha:original},status:'diverged'},next:false};
+   else result=await fallback(path);
+   return {ok:true,headers:{get:()=>null},json:async()=>result.data};};
+  await expect(readManagedPrResumeGithub(input,{tokenFn:async()=> 'fixture',fetchFn})).rejects.toThrow('MANAGED_PR_RESUME_REMOTE_UNCONFIRMED');
+ });
+ it('拒绝非法或缺失 SHA 及双快照间 base 波动',async()=>{
+  for(const baseSha of ['not-a-sha',null,'',[stale]])await expect(transport({baseSha}).read()).rejects.toThrow('MANAGED_PR_RESUME_REMOTE_UNCONFIRMED');
+  await expect(transport({mutate:n=>n===1?main:stale}).read()).rejects.toThrow('MANAGED_PR_RESUME_REMOTE_UNCONFIRMED');
+ });
+});
