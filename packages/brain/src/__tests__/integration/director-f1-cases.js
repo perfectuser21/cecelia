@@ -10,6 +10,11 @@ import centralManifest from '../../../config/map-manifests/cecelia.v1.json';
 import { submitManifestDraft, activateManifest } from '../../map/manifest-store.js';
 import { runProjection } from '../../map/projector.js';
 import { resolveF1Scope } from '../../workflow-foundation/director-f1.js';
+import { projectMapManifest } from '../../lib/map-projection-store.js';
+import { hasScopedManagedCodingAuthority } from '../../lib/managed-project-dispatch.js';
+import { createCodingMergeGateRouter } from '../../routes/coding-merge-gate.js';
+import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import * as f1Source from '../../f1-authority-source/source.js';
 import { implementationImpactDatabase } from '../fixtures/implementation-impact-db.js';
 
 const cases = [
@@ -215,6 +220,19 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   await pool.query("INSERT INTO areas(id,name) VALUES($1,'隔离部门')", [area_id]);
   await pool.query("INSERT INTO projects(id,name,area_id) VALUES($1,'隔离项目',$2)", [project_id, area_id]);
   await projectF1(fixture, repository.head, repository.path);
+  const reproject = async revision => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows:[manifestVersion] } = await client.query("SELECT * FROM map_manifest_versions WHERE scope_key='cecelia' AND status='active'");
+      const result = await projectMapManifest({client,manifestVersion,factRevisions:{cecelia:revision},
+        loadAnchorProjection:async()=>({nodes:[],edges:[],fact_revisions:{}})});
+      await client.query('COMMIT');
+      return result.projection_run.id;
+    } catch (error) { await client.query('ROLLBACK'); throw error; }
+    finally { client.release(); }
+  };
+  await reproject('a'.repeat(40));
   await enableManagedCodingDispatch(pool);
   env.DIRECTOR_INTAKE_WRITE = '1';
   env.DIRECTOR_PROJECT_ROUTES = JSON.stringify([{ ...grant, workflows: [] }]);
@@ -242,6 +260,29 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   expect(first.length).toBeGreaterThan(0);
   expect(second.length).toBeGreaterThan(0);
   expect(first.filter(path => second.includes(path))).toEqual([]);
+  const previousRun = tasks[0].payload.director_coding_scope.projection_run_id;
+  const { rows:[sameNode] } = await pool.query("SELECT node_id,attributes FROM map_projection_nodes WHERE run_id=$1 AND node_key='F2'", [previousRun]);
+  await pool.query("UPDATE map_projection_nodes SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND node_id=$2", [previousRun,sameNode.node_id]);
+  expect(await hasScopedManagedCodingAuthority(pool, tasks[0])).toBe(false);
+  await pool.query('UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_id=$2', [previousRun,sameNode.node_id,sameNode.attributes]);
+  const newRun = await reproject('b'.repeat(40));
+  expect(newRun).not.toBe(previousRun);
+  expect(await hasScopedManagedCodingAuthority(pool, tasks[0])).toBe(true);
+  expect(await hasScopedManagedCodingAuthority(pool, tasks[1])).toBe(true);
+  const { rows:[oldNode] } = await pool.query("SELECT node_id,attributes FROM map_projection_nodes WHERE run_id=$1 AND node_key='F1'", [previousRun]);
+  await pool.query("UPDATE map_projection_nodes SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND node_id=$2", [previousRun,oldNode.node_id]);
+  expect(await hasScopedManagedCodingAuthority(pool, tasks[0])).toBe(false);
+  await pool.query('UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_id=$2', [previousRun,oldNode.node_id,oldNode.attributes]);
+  expect(await hasScopedManagedCodingAuthority(pool, tasks[0])).toBe(true);
+  const { rows:[oldEdge] } = await pool.query('SELECT edge_id,attributes FROM map_projection_edges WHERE run_id=$1 LIMIT 1', [previousRun]);
+  await pool.query("UPDATE map_projection_edges SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND edge_id=$2", [previousRun,oldEdge.edge_id]);
+  expect(await hasScopedManagedCodingAuthority(pool, tasks[0])).toBe(false);
+  await pool.query('UPDATE map_projection_edges SET attributes=$3 WHERE run_id=$1 AND edge_id=$2', [previousRun,oldEdge.edge_id,oldEdge.attributes]);
+  const { rows:[newNode] } = await pool.query("SELECT node_id,attributes FROM map_projection_nodes WHERE run_id=$1 AND node_key='F2'", [newRun]);
+  await pool.query("UPDATE map_projection_nodes SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND node_id=$2", [newRun,newNode.node_id]);
+  expect(await hasScopedManagedCodingAuthority(pool, tasks[0])).toBe(false);
+  await pool.query('UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_id=$2', [newRun,newNode.node_id,newNode.attributes]);
+  expect(await hasScopedManagedCodingAuthority(pool, tasks[0])).toBe(true);
   const candidate = await selectNextDispatchableTask(null, []);
   expect(tasks.map(task => task.id)).toContain(candidate.id);
   expect((await claimDispatchCandidate(pool, candidate, 'fixture-worker')).rowCount).toBe(1);
@@ -277,6 +318,45 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   const verified = await read();
   expect(verified.status).toBe(200);
   expect(verified.body.director_scope_authority.scope).toEqual(candidate.payload.director_coding_scope);
+  await pool.query('CREATE TABLE IF NOT EXISTS harness_impact_contracts(task_id uuid,status text,contract_body jsonb)');
+  const candidateHead = 'a'.repeat(40), candidateBase = 'b'.repeat(40), candidateUrl = `https://github.com/${repo}/pull/41`;
+  const receipt = codingReceipt(candidate.id), actor = 'fixture-worker';
+  receipt.coding_pathway_selection.source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+  receipt.coding_pathway_selection.actor = actor;
+  receipt.ship_candidate = {schema_version:1,task_id:candidate.id,stage:'candidate',actor,repo,pr_number:41,
+    head_sha:candidateHead,pr_url:candidateUrl,pr_state:'OPEN',merged:false,
+    evidence:receipt.coding_pathway_verification.evidence.map(item=>({path:item.ref,sha256:item.sha256}))};
+  Object.assign(receipt.coding_pathway_verification,{actor,pr_url:candidateUrl,head_sha:candidateHead,
+    source_revision:receipt.coding_pathway_selection.source_revision});
+  await pool.query('UPDATE tasks SET result=$2,claimed_by=$3 WHERE id=$1', [candidate.id,receipt,actor]);
+  vi.spyOn(f1Source,'readF1Registry').mockResolvedValue({registry_sha256:'8'.repeat(64)});
+  vi.spyOn(f1Source,'readF1AuthorityForTask').mockResolvedValue({schema_version:'f1-authority/v1',digest:'9'.repeat(64)});
+  let changedFiles = [candidate.payload.director_coding_scope.exact_paths[0]];
+  const gate = express().use(express.json(), createCodingMergeGateRouter({pool,verifyPull:async()=>true,
+    readCandidateImpact:async()=>({required:true,provenance:{kind:'github_pr_files',repo,pr:41,
+      head_revision:candidateHead,base_revision:candidateBase,changed_files:changedFiles}})}));
+  const checkGate = () => httpRequest(gate).get('/candidate/authority').query({repo,pr:41,head:candidateHead,base:candidateBase})
+    .set('Authorization',`Bearer ${process.env.CECELIA_INTERNAL_TOKEN}`);
+  const deniedGate = async code => {
+    const response = await checkGate();
+    expect(response.status, JSON.stringify(response.body)).toBe(409);
+    expect(response.body.code).toBe(code);
+  };
+  const gateAllowed = await checkGate();
+  expect(gateAllowed.status, JSON.stringify(gateAllowed.body)).toBe(200);
+  changedFiles = ['outside'];
+  await deniedGate('DIRECTOR_F1_SCOPE_VIOLATION');
+  changedFiles = [candidate.payload.director_coding_scope.exact_paths[0]];
+  await pool.query("UPDATE map_projection_nodes SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND node_id=$2", [previousRun,oldNode.node_id]);
+  await deniedGate('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  await pool.query('UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_id=$2', [previousRun,oldNode.node_id,oldNode.attributes]);
+  await pool.query("UPDATE map_projection_nodes SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND node_id=$2", [newRun,newNode.node_id]);
+  await deniedGate('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  await pool.query('UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_id=$2', [newRun,newNode.node_id,newNode.attributes]);
+  await pool.query("UPDATE execution_grants SET state='revoked'");
+  await deniedGate('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  await pool.query("UPDATE execution_grants SET state='active'");
+  expect((await checkGate()).status).toBe(200);
   await pool.query(`UPDATE tasks SET payload=payload-'director_coding_scope' WHERE id=$1`, [candidate.id]);
   expect((await read()).status).toBe(409);
   await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{director_coding_scope}',$2::jsonb) WHERE id=$1`,
@@ -284,6 +364,25 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{branch}',to_jsonb('cp-ordinary'::text)) WHERE id=$1`, [candidate.id]);
   expect((await read()).status).toBe(409);
   await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{branch}',to_jsonb($2::text)) WHERE id=$1`, [candidate.id, candidate.payload.branch]);
+  await pool.query("UPDATE map_projection_runs SET projector_version='unknown' WHERE id=$1", [previousRun]);
+  expect((await read()).status).toBe(409);
+  await pool.query("UPDATE map_projection_runs SET projector_version='map-projector-v2-brain-bindings' WHERE id=$1", [previousRun]);
+  expect((await read()).status).toBe(200);
   await pool.query("UPDATE execution_grants SET state='revoked'");
+  expect((await read()).status).toBe(409);
+  await pool.query("UPDATE execution_grants SET state='active'");
+  expect((await read()).status).toBe(200);
+  const {rows:[oldRun]} = await pool.query('SELECT activated_at FROM map_projection_runs WHERE id=$1', [previousRun]);
+  await pool.query("UPDATE map_projection_runs SET status='failed',activated_at=NULL,error='{}' WHERE id=$1", [previousRun]);
+  expect((await read()).status).toBe(409);
+  await pool.query("UPDATE map_projection_runs SET status='superseded',activated_at=$2,error=NULL WHERE id=$1", [previousRun,oldRun.activated_at]);
+  expect((await read()).status).toBe(200);
+  const changedManifest = structuredClone(centralManifest);
+  changedManifest.capabilities.find(cap => cap.key === 'F1').name += '更新';
+  const draft = await submitManifestDraft({scopeKey:'cecelia',manifest:changedManifest,
+    sourceDecisionId:changedManifest.source_decision_id}, {db:fixture.db});
+  await activateManifest({scopeKey:'cecelia',manifestId:draft.id}, {db:fixture.db,
+    projector:({client,manifestVersion}) => projectMapManifest({client,manifestVersion,mode:'activation',
+      factRevisions:{cecelia:'c'.repeat(40)},loadAnchorProjection:async()=>({nodes:[],edges:[],fact_revisions:{}})})});
   expect((await read()).status).toBe(409);
 }

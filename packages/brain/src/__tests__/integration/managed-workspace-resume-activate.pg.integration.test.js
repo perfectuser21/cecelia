@@ -148,6 +148,8 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
  const {resolveF1Scope}=await import('../../workflow-foundation/director-f1.js');
  const {f1ScopedBranch}=await import('../../workflow-foundation/director-f1-domains.js');
  const {digest}=await import('../../orchestrator/commander-decision.js');
+ const {digestMapManifest}=await import('../../lib/map-manifest-schema.js');
+ const {digestMapProjection,MAP_PROJECTOR_VERSION}=await import('../../lib/map-projector.js');
  const f=await fixture(),area='bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358',project='b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1';
  await pool.query(`ALTER TABLE tasks ADD COLUMN prd_content text;
   ALTER TABLE initiative_runs ADD COLUMN orchestrator_version text;
@@ -159,9 +161,10 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   CREATE TABLE execution_grants(id uuid,node_version_id uuid,state text,surface text,provider text,account_id text,profile_id text,repo_scope text[],expires_at timestamptz,evidence_task_id uuid);
   CREATE TABLE system_registry(id uuid,name text,metadata jsonb,status text,type text DEFAULT 'machine');
   CREATE TABLE map_scope_repositories(scope_key text,repo text,adapter_key text,adapter_config jsonb);
-  CREATE TABLE map_manifest_versions(id uuid,scope_key text,status text,manifest jsonb);
-  CREATE TABLE map_projection_runs(id uuid,scope_key text,status text,projection_digest text,manifest_version_id uuid,manifest_digest text);
-  CREATE TABLE map_projection_nodes(run_id uuid,node_type text,node_key text,attributes jsonb);
+  CREATE TABLE map_manifest_versions(id uuid,scope_key text,status text,manifest jsonb,digest text);
+  CREATE TABLE map_projection_runs(id uuid,scope_key text,status text,projection_digest text,manifest_version_id uuid,manifest_digest text,projector_version text,fact_revisions jsonb);
+  CREATE TABLE map_projection_nodes(run_id uuid,node_id text,node_type text,node_key text,name text,source_refs jsonb,attributes jsonb);
+  CREATE TABLE map_projection_edges(run_id uuid,edge_id text,edge_type text,edge_key text,from_node_id text,to_node_id text,source_refs jsonb,attributes jsonb);
   CREATE TABLE projects(id uuid,area_id uuid,status text);CREATE TABLE areas(id uuid,archived boolean);
   `);
  const machine=randomUUID(),version=randomUUID(),manifest=randomUUID(),projection=randomUUID();
@@ -171,9 +174,12 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
  await pool.query("INSERT INTO execution_nodes VALUES('us-mac-m4',$1,$2)",[machine,version]);
  await pool.query("INSERT INTO execution_grants VALUES(gen_random_uuid(),$1,'active','harness','codex','team6','managed-coding',ARRAY['perfectuser21/cecelia'],NULL,NULL)",[version]);
  await pool.query("INSERT INTO map_scope_repositories VALUES('cecelia','cecelia','legacy-ledger-v1',$1)",[{aliases:['perfectuser21/cecelia']}]);
- await pool.query("INSERT INTO map_manifest_versions VALUES($1,'cecelia','active',$2)",[manifest,{capabilities:[capability]}]);
- await pool.query("INSERT INTO map_projection_runs VALUES($1,'cecelia','active','projection',$2,'manifest')",[projection,manifest]);
- await pool.query("INSERT INTO map_projection_nodes VALUES($1,'capability','F1',$2)",[projection,{exact_paths:capability.exact_paths,path_prefixes:capability.path_prefixes}]);
+ const manifestBody={capabilities:[capability]},manifestDigest=digestMapManifest(manifestBody);
+ const node={node_id:'a'.repeat(64),node_type:'capability',node_key:'F1',name:'F1',source_refs:[],attributes:{exact_paths:capability.exact_paths,path_prefixes:capability.path_prefixes}};
+ const projectionDigest=digestMapProjection({scope_key:'cecelia',manifest_digest:manifestDigest,fact_revisions:{},projector_version:MAP_PROJECTOR_VERSION,nodes:[node],edges:[]});
+ await pool.query("INSERT INTO map_manifest_versions VALUES($1,'cecelia','active',$2,$3)",[manifest,manifestBody,manifestDigest]);
+ await pool.query("INSERT INTO map_projection_runs VALUES($1,'cecelia','active',$2,$3,$4,$5,'{}')",[projection,projectionDigest,manifest,manifestDigest,MAP_PROJECTOR_VERSION]);
+ await pool.query("INSERT INTO map_projection_nodes VALUES($1,$2,'capability','F1','F1','[]',$3)",[projection,node.node_id,node.attributes]);
  await pool.query("INSERT INTO areas VALUES($1,false)",[area]);await pool.query("INSERT INTO projects VALUES($1,$2,'active')",[project,area]);
  const oldRoutes=process.env.DIRECTOR_PROJECT_ROUTES,oldWrite=process.env.DIRECTOR_INTAKE_WRITE;
  const grant={area_id:area,project_id:project,expires_at:'2099-01-01T00:00:00Z',workflows:[],coding:{map_node:'F1'}};

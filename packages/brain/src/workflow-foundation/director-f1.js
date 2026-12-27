@@ -41,7 +41,7 @@ async function centralRepository(db) {
     && Array.isArray(config?.aliases) && config.aliases.includes(repo) && !Object.hasOwn(config, 'source_repo');
 }
 
-export async function resolveF1Scope(db, request, grant) {
+export async function resolveF1Scope(db, request, grant, { projectionRunId = null } = {}) {
   if (!isF1Request(request) || grant?.area_id !== area || grant.project_id !== project
     || grant.coding?.map_node !== 'F1' || !(Date.parse(grant.expires_at) > Date.now())) return null;
   const entry = approved[request.request_id];
@@ -54,7 +54,8 @@ export async function resolveF1Scope(db, request, grant) {
       p.manifest_digest,m.manifest->'capabilities' AS capabilities
     FROM map_projection_runs p
     JOIN map_manifest_versions m ON m.id=p.manifest_version_id AND m.status='active'
-    WHERE p.scope_key='cecelia' AND p.status='active' FOR SHARE OF p,m`);
+    WHERE p.scope_key='cecelia' AND ${projectionRunId ? "p.id=$1 AND p.status IN ('active','superseded')" : "p.status='active'"} FOR SHARE OF p,m`,
+  projectionRunId ? [projectionRunId] : []);
   if (!Array.isArray(projection?.capabilities)) return null;
   const { rows } = await db.query(`SELECT node_key,attributes FROM map_projection_nodes
     WHERE run_id=$1 AND node_type='capability' FOR SHARE`, [projection.projection_run_id]);
