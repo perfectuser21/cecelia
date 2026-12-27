@@ -9,7 +9,7 @@ export const ACTIVE_CLAIM_SQL = `l.task_id=t.id AND l.claimer=t.claimed_by AND l
 export const MANAGED_CONFLICT_SQL = `EXISTS(SELECT 1 FROM task_runs other WHERE other.task_id=t.id AND other.run_id IS DISTINCT FROM r.run_id
         AND (other.ended_at IS NULL OR other.status NOT IN ('success','failed','timeout','cancelled'))) AS other_run,
       EXISTS(SELECT 1 FROM callback_queue WHERE task_id=t.id AND processed_at IS NULL) AS callback_pending,
-      EXISTS(SELECT 1 FROM projection_commands WHERE entity_id=t.id AND entity_type='tasks'
+      (t.payload ?| ARRAY['stop_requested','cancel_requested','owner_hold']) OR EXISTS(SELECT 1 FROM projection_commands WHERE entity_id=t.id AND entity_type='tasks'
         AND command_type='cancel_requested')
       OR EXISTS(SELECT 1 FROM task_events WHERE task_id=t.id AND event_type IN
         ('stop_requested','cancel_requested','owner_hold','owner_stop','user_stopped')) AS stopped,

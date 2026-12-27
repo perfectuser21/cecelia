@@ -192,6 +192,7 @@ coding_pathway_context() {
         echo '通过 /dev 读取固定版 P-Stack，由 Poteto Mode 选择研发方法。以 BRAIN_API_URL 读回原单和授权范围。'
         echo '首次登记 coding_pathway_selection.actor 必须原样使用原单 claimed_by，不得填 codex:<current_run_id>。领取者为空、与本次派工或已冻结的身份不一致时停止写入并报告。'
         echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。'
+        echo 'managed_delivery.lease_valid 仅表示交付恢复租约条件，不是运行执行权。自动派发可无租约；检查原单认领者、当前 run、停止请求和 execution_authority。observed_running 是当次运行观察，不是额外授权；blocked 或身份变化时停止写入。'
         echo '用户叫停、失权、授权不足或需产品决策时停机。'
         [[ "$DRY_RUN" == true ]] || coding_task_scope_context
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
