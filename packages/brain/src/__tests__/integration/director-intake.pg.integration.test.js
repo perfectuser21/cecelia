@@ -35,7 +35,7 @@ vi.hoisted(() => {
     throw Error('director_fixture_requires_local_scratch');
   }
   vi.stubEnv('DB_NAME', 'cecelia_scratch');
-  vi.stubEnv('DB_HOST', target.hostname);
+  vi.stubEnv('DB_HOST', process.env.CI === 'true' ? target.hostname : '/tmp');
   vi.stubEnv('DB_PORT', target.port || '5432');
   vi.stubEnv('DB_USER', decodeURIComponent(target.username));
   vi.stubEnv('DB_PASSWORD', decodeURIComponent(target.password));
@@ -59,6 +59,7 @@ async function call(name, args) {
 async function connectDirector() {
   const { pool: isolatedPool, env } = fixture;
   vi.spyOn(defaultPool, 'query').mockImplementation(isolatedPool.query.bind(isolatedPool));
+  vi.spyOn(defaultPool, 'connect').mockImplementation(isolatedPool.connect.bind(isolatedPool));
   const app = express();
   app.use('/api/brain/projects', projects);
   const tasks = express.Router();

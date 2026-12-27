@@ -32,6 +32,10 @@ function sha256(value) {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
+export function digestMapProjection(projection) {
+  return sha256(canonicalJson(projection));
+}
+
 function stableId(scopeKey, kind, type, key) {
   return sha256(canonicalJson([scopeKey, kind, type, key]));
 }
@@ -294,6 +298,6 @@ export function buildMapProjection({
 
   return {
     ...canonicalProjection,
-    projection_digest: sha256(canonicalJson(canonicalProjection)),
+    projection_digest: digestMapProjection(canonicalProjection),
   };
 }

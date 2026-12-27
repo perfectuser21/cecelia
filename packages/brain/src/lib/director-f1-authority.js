@@ -3,8 +3,23 @@ import { digest } from '../orchestrator/commander-decision.js';
 import { directorCodingAdmission, directorRequestOptions } from '../workflow-foundation/director.js';
 import { f1ScopedBranch } from '../workflow-foundation/director-f1-domains.js';
 import { resolveF1Scope } from '../workflow-foundation/director-f1.js';
+import { validF1Projection } from './director-f1-projection-integrity.js';
 
 export async function currentF1Scope(db, task, route) {
+  if (typeof db.totalCount === 'number' && typeof db.connect === 'function') {
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const scope = await currentF1Scope(client, task, route);
+      await client.query('COMMIT');
+      return scope;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
   if (route?.source !== 'api' || route.task_id !== task.id || !isDeepStrictEqual(route.map_scope, ['F1'])) return null;
   const { rows: [row] } = await db.query(`SELECT t.area_id,t.project_id,t.title,t.description,t.payload
     FROM tasks t WHERE t.id=$1 AND t.project_id=$2 AND t.task_type='codex_dev'
@@ -32,5 +47,14 @@ export async function currentF1Scope(db, task, route) {
     || (p.director_coding_scope?.domain_version === 1 && p.branch !== f1ScopedBranch(request, p.director_coding_scope))) return null;
   const { grant } = await directorCodingAdmission(db, request, process.env, true);
   const current = await resolveF1Scope(db, request, grant);
-  return isDeepStrictEqual(current, p.director_coding_scope) ? current : null;
+  const frozen = p.director_coding_scope;
+  if (isDeepStrictEqual(current, frozen)) return current && await validF1Projection(db, frozen, { allowLegacyExact:true }) ? frozen : null;
+  if (!current || frozen?.domain_version !== 1 || typeof frozen.projection_run_id !== 'string'
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(frozen.projection_run_id)) return null;
+  const historical = await resolveF1Scope(db, request, grant, { projectionRunId:frozen.projection_run_id });
+  if (!isDeepStrictEqual(historical, frozen)) return null;
+  const comparable = ({ projection_run_id, projection_digest, digest: scopeDigest, ...rest }) => rest;
+  if (!isDeepStrictEqual(comparable(current), comparable(frozen))) return null;
+  if (!await validF1Projection(db, frozen) || !await validF1Projection(db, current)) return null;
+  return frozen;
 }
