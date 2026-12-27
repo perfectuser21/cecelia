@@ -12,6 +12,9 @@ import { runProjection } from '../../map/projector.js';
 import { resolveF1Scope } from '../../workflow-foundation/director-f1.js';
 import { projectMapManifest } from '../../lib/map-projection-store.js';
 import { hasScopedManagedCodingAuthority } from '../../lib/managed-project-dispatch.js';
+import { createCodingMergeGateRouter } from '../../routes/coding-merge-gate.js';
+import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import * as f1Source from '../../f1-authority-source/source.js';
 import { implementationImpactDatabase } from '../fixtures/implementation-impact-db.js';
 
 const cases = [
@@ -315,6 +318,40 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   const verified = await read();
   expect(verified.status).toBe(200);
   expect(verified.body.director_scope_authority.scope).toEqual(candidate.payload.director_coding_scope);
+  await pool.query('CREATE TABLE IF NOT EXISTS harness_impact_contracts(task_id uuid,status text,contract_body jsonb)');
+  const candidateHead = 'a'.repeat(40), candidateBase = 'b'.repeat(40), candidateUrl = `https://github.com/${repo}/pull/41`;
+  const receipt = codingReceipt(candidate.id), actor = 'fixture-worker';
+  receipt.coding_pathway_selection.source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+  receipt.coding_pathway_selection.actor = actor;
+  receipt.ship_candidate = {schema_version:1,task_id:candidate.id,stage:'candidate',actor,repo,pr_number:41,
+    head_sha:candidateHead,pr_url:candidateUrl,pr_state:'OPEN',merged:false,
+    evidence:receipt.coding_pathway_verification.evidence.map(item=>({path:item.ref,sha256:item.sha256}))};
+  Object.assign(receipt.coding_pathway_verification,{actor,pr_url:candidateUrl,head_sha:candidateHead,
+    source_revision:receipt.coding_pathway_selection.source_revision});
+  await pool.query('UPDATE tasks SET result=$2,claimed_by=$3 WHERE id=$1', [candidate.id,receipt,actor]);
+  vi.spyOn(f1Source,'readF1Registry').mockResolvedValue({registry_sha256:'8'.repeat(64)});
+  vi.spyOn(f1Source,'readF1AuthorityForTask').mockResolvedValue({schema_version:'f1-authority/v1',digest:'9'.repeat(64)});
+  let changedFiles = [candidate.payload.director_coding_scope.exact_paths[0]];
+  const gate = express().use(express.json(), createCodingMergeGateRouter({pool,verifyPull:async()=>true,
+    readCandidateImpact:async()=>({required:true,provenance:{kind:'github_pr_files',repo,pr:41,
+      head_revision:candidateHead,base_revision:candidateBase,changed_files:changedFiles}})}));
+  const checkGate = () => httpRequest(gate).get('/candidate/authority').query({repo,pr:41,head:candidateHead,base:candidateBase})
+    .set('Authorization',`Bearer ${process.env.CECELIA_INTERNAL_TOKEN}`);
+  const gateAllowed = await checkGate();
+  expect(gateAllowed.status, JSON.stringify(gateAllowed.body)).toBe(200);
+  changedFiles = ['outside'];
+  expect((await checkGate()).body.code).toBe('DIRECTOR_F1_SCOPE_VIOLATION');
+  changedFiles = [candidate.payload.director_coding_scope.exact_paths[0]];
+  await pool.query("UPDATE map_projection_nodes SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND node_id=$2", [previousRun,oldNode.node_id]);
+  expect((await checkGate()).body.code).toBe('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  await pool.query('UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_id=$2', [previousRun,oldNode.node_id,oldNode.attributes]);
+  await pool.query("UPDATE map_projection_nodes SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND node_id=$2", [newRun,newNode.node_id]);
+  expect((await checkGate()).body.code).toBe('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  await pool.query('UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_id=$2', [newRun,newNode.node_id,newNode.attributes]);
+  await pool.query("UPDATE execution_grants SET state='revoked'");
+  expect((await checkGate()).body.code).toBe('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  await pool.query("UPDATE execution_grants SET state='active'");
+  expect((await checkGate()).status).toBe(200);
   await pool.query(`UPDATE tasks SET payload=payload-'director_coding_scope' WHERE id=$1`, [candidate.id]);
   expect((await read()).status).toBe(409);
   await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{director_coding_scope}',$2::jsonb) WHERE id=$1`,
