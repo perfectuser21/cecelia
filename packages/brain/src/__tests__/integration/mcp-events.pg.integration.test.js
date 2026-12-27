@@ -18,6 +18,39 @@ beforeAll(async () => {
 afterAll(async () => { if (fixture) await fixture.drop(); }, 30_000);
 
 describe.runIf(enabled)('MCP Events real PostgreSQL lifecycle', { concurrent: false }, () => {
+  it('queues one readable and one completed result event for the same subscribed task', async () => {
+    const task = (await fixture.pool.query(`INSERT INTO tasks(title,task_type,status,project_id,area_id,result)
+      VALUES('two-stage-result','research','in_progress',$1,$2,'{}') RETURNING id`, [ids.project, ids.area])).rows[0].id;
+    const subscription = 'sub_' + 'c'.repeat(40);
+    await fixture.pool.query(`INSERT INTO mcp_event_subscriptions(id,owner_principal,area_id,project_id,task_id,event_name,arguments,url,encrypted_secret,expires_at,verified_at)
+      VALUES($1,'local-test',$2,$3,$4,'task.result_ready',$5,'http://127.0.0.1/never-called','sealed',NOW()+INTERVAL '1 day',NOW())`,
+    [subscription, ids.area, ids.project, task, { project_id: ids.project, task_id: task }]);
+
+    const readSnapshot = async (resultState) => (await fixture.pool.query(`SELECT e.id AS event_id,e.data->>'result_state' AS result_state,
+        count(d.*) FILTER (WHERE d.status='pending')::int AS delivery_count
+      FROM mcp_events e LEFT JOIN mcp_event_delivery_attempts d
+        ON d.event_id=e.id AND d.subscription_id=$2
+      WHERE e.task_id=$1 AND e.event_name='task.result_ready' AND e.data->>'result_state'=$3
+      GROUP BY e.id,e.data->>'result_state'`, [task, subscription, resultState])).rows[0];
+
+    await fixture.pool.query("UPDATE tasks SET result=jsonb_build_object('summary','ready') WHERE id=$1", [task]);
+    const readable = await readSnapshot('readable');
+    await fixture.pool.query("UPDATE tasks SET status='in_progress',result=jsonb_build_object('summary','ready') WHERE id=$1", [task]);
+    expect(await readSnapshot('readable')).toEqual(readable);
+
+    await fixture.pool.query("UPDATE tasks SET status='completed' WHERE id=$1", [task]);
+    const completed = await readSnapshot('completed');
+    await fixture.pool.query("UPDATE tasks SET status='completed',result=jsonb_build_object('summary','ready') WHERE id=$1", [task]);
+
+    expect([readable, completed]).toEqual([
+      { event_id: expect.stringMatching(/^evt_[0-9a-f]{40}$/), result_state: 'readable', delivery_count: 1 },
+      { event_id: expect.stringMatching(/^evt_[0-9a-f]{40}$/), result_state: 'completed', delivery_count: 1 },
+    ]);
+    expect(completed.event_id).not.toBe(readable.event_id);
+    expect(await readSnapshot('completed')).toEqual(completed);
+    expect((await fixture.pool.query("SELECT count(*)::int n FROM mcp_events WHERE task_id=$1 AND event_name='task.result_ready'", [task])).rows[0].n).toBe(2);
+  });
+
   it('task result and real pending action writes create readable and decision events idempotently', async () => {
     await fixture.pool.query("UPDATE tasks SET result=jsonb_build_object('common_runner',jsonb_build_object('run_id','run-1')) WHERE id=$1", [ids.task]);
     expect((await fixture.pool.query("SELECT count(*)::int n FROM mcp_events WHERE task_id=$1 AND event_name='task.result_ready'", [ids.task])).rows[0].n).toBe(0);
