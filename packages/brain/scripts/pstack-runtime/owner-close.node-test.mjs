@@ -8,7 +8,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  readlinkSync,
+  realpathSync,
   renameSync,
   symlinkSync,
   writeFileSync,
@@ -27,12 +27,7 @@ import {
 
 function install({ repo, home, env, git }) {
   const source = 'packages/brain/scripts/pstack-runtime';
-  for (const item of [
-    source,
-    '.skills-source.json',
-    'scripts/lib/worktree-node-modules.sh',
-    'scripts/dev/worktree/accepted_cleanup.py',
-  ]) {
+  for (const item of [source, '.skills-source.json', 'scripts/dev/worktree/accepted_cleanup.py']) {
     cpSync(fileURLToPath(new URL('../../../../' + item, import.meta.url)), join(repo, item), { recursive: true });
   }
   git('add', '.');
@@ -54,6 +49,26 @@ async function delivery(t, change, prepare, pulse = false) {
   const remote = 'perfectuser21/cecelia';
   git('remote', 'add', 'origin', 'https://github.com/' + remote + '.git');
   writeFileSync(join(repo, '.gitignore'), '.dev-mode.*\n.dev-lock.*\nnode_modules/\n.cache/\n');
+  const root = { name: 'fixture', version: '1.0.0', workspaces: ['packages/*'] };
+  const demo = { name: 'demo', version: '1.0.0' };
+  mkdirSync(join(repo, 'packages/demo'), { recursive: true });
+  writeFileSync(join(repo, 'package.json'), JSON.stringify(root));
+  writeFileSync(join(repo, 'packages/demo/package.json'), JSON.stringify(demo));
+  writeFileSync(
+    join(repo, 'package-lock.json'),
+    JSON.stringify({
+      name: root.name,
+      version: root.version,
+      lockfileVersion: 3,
+      requires: true,
+      packages: {
+        '': root,
+        'packages/demo': demo,
+        'node_modules/demo': { resolved: 'packages/demo', link: true },
+      },
+    }),
+  );
+  git('add', '.');
   git('commit', '-qam', 'base');
   const entry = change ? fileURLToPath(new URL('./cli.mjs', import.meta.url)) : install(f);
   const base = git('rev-parse', 'HEAD');
@@ -189,7 +204,7 @@ else require('readline').createInterface({input:process.stdin}).on('line',line=>
     base: { ref: 'main', repo: { full_name: remote } },
   };
   const dependency = join(cwd, 'node_modules/demo');
-  if (!prepare) assert.equal(readlinkSync(dependency), join(repo, 'node_modules/demo'));
+  if (!change || pulse) assert.equal(realpathSync(dependency), join(cwd, 'packages/demo'));
   const firstRead = change?.({ ...f, task, pr, cwd, lock, branch, dependency });
   for (const [name, data] of [
     ['curl', task],
@@ -250,6 +265,23 @@ test('不接管监督前已有的同名依赖目录', async (t) => {
 });
 
 const protectedCases = {
+  ...Object.fromEntries(
+    ['.codex-team1/artifacts', '.codex-team6/artifacts', '.openmausbot/task-workspaces', '.local/share'].map((root) => [
+      root,
+      ({ home, cwd }) => {
+        mkdirSync(join(home, root), { recursive: true });
+        symlinkSync(join(cwd, 'node_modules'), join(home, root, 'consumer'));
+      },
+    ]),
+  ),
+  软链引用根: ({ home, cwd }) => {
+    mkdirSync(join(home, '.codex-team5'));
+    mkdirSync(join(home, 'external'));
+    symlinkSync(join(home, 'external'), join(home, '.codex-team5/artifacts'));
+    symlinkSync(join(cwd, 'node_modules'), join(home, 'external/consumer'));
+  },
+  依赖内容修改: ({ cwd }) => writeFileSync(join(cwd, 'node_modules/.package-lock.json'), '用户修改'),
+
   回读短暂变成通过: ({ task, bin }) => {
     const passed = JSON.stringify(task);
     task.result.handoff.verdict = 'FAIL';
