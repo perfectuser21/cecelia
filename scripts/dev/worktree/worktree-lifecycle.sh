@@ -116,7 +116,10 @@ cmd_cleanup() {
 # $CLAUDE_SESSION_ID 后子进程 bash 调这里能直接读；fallback 到沿 PPID
 # 链找 claude cmdline 的 --session-id 参数（Phase 7 既有路径）。
 _resolve_claude_session_id() {
-    # Phase 7.1: env var 优先（launcher export 的路径）
+    if [[ -n "${CODEX_THREAD_ID:-}" ]]; then
+        echo "$CODEX_THREAD_ID"
+        return 0
+    fi
     if [[ -n "${CLAUDE_SESSION_ID:-}" ]]; then
         echo "$CLAUDE_SESSION_ID"
         return 0

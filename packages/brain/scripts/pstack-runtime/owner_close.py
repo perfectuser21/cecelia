@@ -1,0 +1,234 @@
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+from pathlib import Path
+from uuid import UUID
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+if HERE.name == "pstack-runtime" and not (HERE / "accepted_cleanup.py").exists():
+    sys.path.insert(1, str(HERE.parents[3] / "scripts/dev/worktree"))
+
+import accepted_cleanup as cleanup
+import projections
+from accepted_cleanup import git, require
+
+
+def directory(path):
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and path.resolve(strict=True) == path and info.st_uid == os.getuid()
+            and not info.st_mode & 0o022, "目录身份不可靠")
+    return f"{path}:{info.st_dev}:{info.st_ino}"
+
+
+def evidence(path, limit=4096):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                and not info.st_mode & 0o022 and info.st_size <= limit, "凭证身份异常")
+        data = stream.read(limit + 1)
+        stamp = cleanup.stamp(path)
+        require(stamp == (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+                and len(data) == info.st_size, "凭证读取时已变化")
+        return data, f"{stamp}:{hashlib.sha256(data).hexdigest()}"
+
+
+def supervisor(request):
+    state = request["state"]
+    root = Path.home() / ".local/state/pstack"
+    require(str(UUID(state["id"])) == state["id"] and root == Path.cwd(), "监督目录不符")
+    file = root / (state["id"] + ".json")
+    runtime = json.loads(evidence(file, 8 * 1024 * 1024)[0])
+    lock, stamp = evidence(file.with_suffix(".json.lock"))
+    guard = file.with_suffix(".json.flock")
+    expected = "starting" if request["action"] == "freeze" else "completed"
+    require(runtime["status"] == expected and os.getppid() == runtime["lockPid"] == json.loads(lock)
+            and all(runtime[k] == state[k] for k in ("id", "cwd", "branch", "repo", "owner", "epoch"))
+            and not evidence(guard)[0] and cleanup.missing(file.with_suffix(".json.stop")),
+            "监督者、停机请求或客户端状态变化")
+    return dict(root=directory(root), pid=runtime["lockPid"], lock=stamp, guard=str(cleanup.stamp(guard)[:2]))
+
+
+def identity(request, path, main, admin):
+    state, task = request["state"], request["task"]
+    owner, branch, session = state["id"], state["branch"], request["session"]
+    payload = task["payload"]
+    routing = payload["routing_receipt_id"]
+    require(str(UUID(routing)) == routing and re.fullmatch("[a-f0-9]{40}", payload["base_sha"])
+            and task["id"] == owner and task["task_type"] == "dev" and task["executor_kind"] == "headed-session"
+            and payload["repo"] == state["repo"] == "cecelia" and payload["branch"] == branch
+            and payload["work_kind"] == "coding_mutation" and payload["headed_manual"] in (True, "true")
+            and not any(payload.get(key) for key in ("current_run_id", "headed_takeover", "commander_protocol",
+                                                     "parallel_worker", "run_id")), "原单归属或运行身份异常")
+    actor = request["actor"]
+    selection = task["result"]["coding_pathway_selection"]
+    require(actor and actor == selection["actor"] and state["owner"] and state["epoch"]
+            and task.get("claim_epoch") in (None, state["epoch"])
+            and session and session != "unknown" and re.fullmatch("[a-zA-Z0-9_-]{1,128}", session),
+            "缺少原会话或监督身份")
+    lock_data, lock_stamp = evidence(path / f".dev-lock.{branch}")
+    lock = json.loads(lock_data)
+    require(lock == dict(task_id=owner, routing_receipt_id=routing, repo="cecelia", branch=branch,
+                         worktree_path=str(path), owner_session=session, run_id="", base_sha=payload["base_sha"],
+                         session_id=lock["session_id"], created_at=lock["created_at"])
+            and lock["created_at"] and re.fullmatch(r"headed-[1-9][0-9]*-" + re.escape(branch), lock["session_id"]),
+            "开发锁与原单或原会话不符")
+    marker, marker_stamp = evidence(path / f".dev-mode.{branch}")
+    require(cleanup.task_id(path, branch) == owner and f"session_id: {session}" in marker.decode().splitlines(),
+            "开发标记与原单或原会话不符")
+    return dict(supervisor=supervisor(request), owner=state["owner"], epoch=state["epoch"],
+                task=owner, actor=actor, session=session,
+                selection=selection, payload=payload,
+                lock=lock_stamp, marker=marker_stamp, tree=directory(path), primary=directory(main),
+                admin=directory(admin), common=directory(main / ".git"), gitfile=evidence(path / ".git")[1])
+
+
+def checkout(path, main, admin, branch, head):
+    trees = cleanup.registered(main)
+    info = trees[path]
+    require(next(iter(trees)) == main != path and "locked" not in info and "prunable" not in info
+            and info["branch"] == "refs/heads/" + branch and info["HEAD"] == head
+            and git(path, "symbolic-ref", "HEAD").strip() == info["branch"]
+            and git(path, "rev-parse", "HEAD").strip() == head
+            and admin.parent == main / ".git/worktrees" and admin.resolve(strict=True) == admin
+            and git(path, "rev-parse", "--absolute-git-dir").rstrip("\n") == str(admin)
+            and (admin / "gitdir").read_text().rstrip("\n") == str(path / ".git")
+            and git(path, "rev-parse", "--show-toplevel").rstrip("\n") == str(path),
+            "原生工作树或提交已变化")
+    require(git(main, "remote", "get-url", "origin").strip().removesuffix(".git") in {
+        f"https://github.com/{cleanup.REPO}", f"git@github.com:{cleanup.REPO}", f"ssh://git@github.com/{cleanup.REPO}"
+    }, "主仓 origin 不符")
+    cleanup.check_admin(path, admin)
+    check_locks(path, main, branch)
+    return trees
+
+
+def check_locks(path, main, branch):
+    require([p.name for p in path.iterdir() if p.name.startswith(".dev-lock")] == [f".dev-lock.{branch}"]
+            and not os.path.lexists(main / ".git/refs/heads" / f"{branch}.lock")
+            and not any((main / ".cecelia/lights").glob(f"*-{branch}.live")), "存在其他锁或心跳")
+
+
+def inventory(path, branch, outputs):
+    entries = git(path, "ls-files", "-v", "-z").split("\0")[:-1]
+    require(all(item.startswith("H ") for item in entries)
+            and not git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"),
+            "工作树不干净或索引有隐藏项")
+    tracked = {Path(item[2:]) for item in entries}
+    allowed = {Path(".git"), Path(f".dev-mode.{branch}"), Path(f".dev-lock.{branch}"), *outputs}
+    require(len(allowed) == 3 + len(outputs)
+            and all(p.parts and not p.is_absolute() and ".." not in p.parts for p in allowed),
+            "投影路径异常")
+    directories = {parent for item in tracked | allowed for parent in item.parents}
+    require(allowed.isdisjoint(tracked | directories), "投影与受管内容重叠")
+    pending = [Path(".")]
+    while pending:
+        relative = pending.pop()
+        with os.scandir(path / relative) as children:
+            for child in children:
+                name = relative / child.name
+                if name in directories:
+                    require(child.is_dir(follow_symlinks=False), "工作树目录已替换")
+                    pending.append(name)
+                else:
+                    require(name in tracked or name in allowed, "存在独有文件或目录")
+
+
+def accepted(task, snapshot):
+    result = task["result"]
+    candidate, terminal = result["ship_candidate"], result["ship_terminal"]
+    actor = snapshot["identity"]["actor"]
+    branch, head = task["payload"]["branch"], candidate["head_sha"]
+    require(task["status"] == "completed" and task.get("claimed_by") in (None, actor)
+            and task.get("claimed_at") in (None, snapshot["claimed_at"])
+            and candidate["actor"] == terminal["actor"] == actor
+            and not candidate.get("run_id") and not terminal.get("run_id"), "原单交付身份变化")
+    os.environ["GRACE_SECONDS"] = "0"
+    url = cleanup.accepted(task["id"], branch, head)
+    current = json.loads(cleanup.run("curl", "-q", "-fsS", "--noproxy", "*",
+                                     f"http://localhost:5221/api/brain/tasks/{task['id']}"))
+    fields = ("id", "task_type", "executor_kind", "status", "claimed_by", "claimed_at", "payload", "result")
+    require(all(current.get(key) == task.get(key) for key in fields)
+            and url == candidate["pr_url"] == terminal["pr_url"] == result["pr_url"]
+            and candidate["pr_number"] == terminal["pr_number"]
+            and candidate["repo"] == terminal["repo"] == cleanup.REPO, "交付回执变化")
+    return dict(head_sha=head, merge_sha=terminal["merge_sha"], pr_number=candidate["pr_number"],
+                repo=cleanup.REPO, pr_url=url, pr_state=terminal["pr_state"], verdict=result["handoff"]["verdict"])
+
+
+def archive(request, path, main, branch, outputs, delivery):
+    root = Path.home() / ".local/state/pstack"
+    snapshot = request["snapshot"]
+    identity = snapshot["identity"]
+    target = Path(tempfile.mkdtemp(prefix=identity["task"] + ".returned.", dir=root))
+    (target / "receipt.json").write_text(json.dumps(dict(snapshot, delivery=delivery)))
+    for name in outputs:
+        source, dest = path / name, target / "projections" / name
+        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        require(source.parent.resolve(strict=True) == source.parent and not os.path.lexists(dest),
+                "投影父路径或归档路径变化")
+        before = source.lstat()
+        source.rename(dest)
+        require(os.path.samestat(before, dest.lstat()), "投影归档时变化")
+    lock = path / f".dev-lock.{branch}"
+    check_locks(path, main, branch)
+    before = lock.lstat()
+    require(supervisor(request) == identity["supervisor"] and directory(path) == identity["tree"]
+            and evidence(lock)[1] == identity["lock"]
+            and evidence(path / f".dev-mode.{branch}")[1] == identity["marker"], "归还前身份已变化")
+    lock.rename(target / lock.name)
+    require(os.path.samestat(before, (target / lock.name).lstat()), "开发锁归档时变化")
+    return dict(status="archived", archive=str(target))
+
+
+def run(request):
+    state, task = request["state"], request["task"]
+    path, branch = Path(state["cwd"]), state["branch"]
+    require(re.fullmatch(r"cp-[A-Za-z0-9._-]+", branch)
+            and path == Path.home() / "worktrees/cecelia" / branch and path.resolve(strict=True) == path,
+            "非受管工作树")
+    main = next(iter(cleanup.registered(path)))
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir").rstrip("\n"))
+    frozen = identity(request, path, main, admin)
+    if request["action"] == "freeze":
+        require(task["status"] == "in_progress" and task["claimed_by"] == request["actor"] and task["claimed_at"],
+                "原单不在执行中")
+        checkout(path, main, admin, branch, task["payload"]["base_sha"])
+        inventory(path, branch, [])
+        return dict(identity=frozen, claimed_at=task["claimed_at"], projections=projections.create(path, main))
+
+    snapshot = request["snapshot"]
+    require(request["action"] == "release" and snapshot["identity"] == frozen, "原单身份漂移")
+    delivery = accepted(task, snapshot)
+    head = delivery["head_sha"]
+    trees = checkout(path, main, admin, branch, head)
+    outputs = projections.verify(path, snapshot["projections"])
+    inventory(path, branch, outputs)
+    refs = cleanup.ReferenceIndex(trees)
+    refs.build()
+    cleanup.no_users(path, admin)
+    with cleanup.quickcheck_guard(admin) as held:
+        require(checkout(path, main, admin, branch, head) == trees, "登记发生变化")
+        refs.check(path)
+        inventory(path, branch, outputs)
+        guard = admin / "quickcheck-worktree.lock"
+        require(not os.path.lexists(os.getenv("CLEANUP_LOCK_DIR", "/tmp/cecelia-cleanup.lock"))
+                and (cleanup.missing(guard) if held is None else os.path.samestat(held, guard.lstat())),
+                "存在回收锁或 QuickCheck 锁变化")
+        require(identity(request, path, main, admin) == frozen
+                and projections.verify(path, snapshot["projections"]) == outputs, "交还前复核失败")
+        return archive(request, path, main, branch, outputs, delivery)
+
+
+if __name__ == "__main__":
+    try:
+        result = run(json.load(sys.stdin))
+    except cleanup.Protect as error:
+        result = dict(status="protected", reason=str(error))
+    except Exception as error:
+        result = dict(status="protected", reason=type(error).__name__)
+    print(json.dumps(result, ensure_ascii=False))

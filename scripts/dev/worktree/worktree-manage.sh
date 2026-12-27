@@ -96,7 +96,9 @@ is_in_worktree() {
 
 # Routing Receipt 是有头 coding 动作的唯一授权。调用方必须从 Brain/Harness
 # 注入这些 server-issued identity；缺字段仍写入 JSON，但动作闸会 fail closed。
-write_routing_dev_lock() {
+write_routing_dev_lock() (
+    set -C
+    umask 077
     local lock_path="$1"
     local branch="$2"
     local owner_session="$3"
@@ -122,7 +124,7 @@ write_routing_dev_lock() {
         repo:$repo,branch:$branch,base_sha:$base_sha,owner_session:$owner_session,
         session_id:$session_id,worktree_path:$worktree_path,created_at:$created_at}' \
       > "$lock_path"
-}
+)
 
 write_dev_marker() {
     local marker="$1/.dev-mode.$2"
