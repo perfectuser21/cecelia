@@ -14,6 +14,9 @@ test('独立发行的 daily 从旧部署仓读取运维目标，仅从发行目�
     mkdirSync(dirname(target), {recursive: true});
     copyFileSync(resolve(WORKTREE_MANAGE, '../../..', file), target);
   }
+  const entry = join(release, 'scripts/ops/janitor.sh');
+  writeFileSync(entry, readFileSync(entry, 'utf8').replaceAll('/tmp', '$HOME/tmp'));
+  mkdirSync(join(f.home, 'tmp'));
   const legacy = join(f.home, 'perfect21', 'cecelia-deploy-main');
   f.git('clone', '-q', '--local', f.repo, legacy);
   f.git('-C', legacy, 'remote', 'set-url', 'origin', 'https://github.com/perfectuser21/cecelia.git');
@@ -26,6 +29,11 @@ test('独立发行的 daily 从旧部署仓读取运维目标，仅从发行目�
   const shellEnv = join(f.base, 'offline.sh');
   writeFileSync(shellEnv, `
 tee() { cat; }
+df() {
+  if [ -e "$HOME/df-called" ]; then used=115712; else used=102400; fi
+  touch "$HOME/df-called"
+  echo "disk 204800 $used 89088 56% /"
+}
 docker() { return 1; }
 cd() { builtin cd "$@" || return 1; export PATH="$BIN:$PATH"; }
 curl() { return 1; }
@@ -40,7 +48,11 @@ echo '{"data":{"repository":{"nameWithOwner":"perfectuser21/cecelia","pullReques
   const result = daily();
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /\[FAIL\]/);
-  assert.match(result.stdout, /删除 1 个残留文件/);
+  assert.match(result.stdout, /检测 1 个残留文件 \/ 清理 0/);
+  assert.match(result.stdout, /\[6\/10\][^]*?未执行/);
+  assert.doesNotMatch(result.stdout, /释放:|✓ 清理完|删除 1 个残留文件/);
+  assert.match(result.stdout, /未删除/);
+  assert.match(result.stdout, /当前: 115712\/204800|当前: 102400\/204800/);
   assert.match(result.stdout, /检测 1 \/ 清理 0 个孤儿分支/);
   assert.match(result.stdout, /"branch": "cp-preserved".*"action": "skip"/);
   assert.ok(existsSync(target));

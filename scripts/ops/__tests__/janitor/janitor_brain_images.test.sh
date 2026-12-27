@@ -3,10 +3,11 @@ set -euo pipefail
 
 sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
-mkdir -p "$sandbox"/{bin,.git,scripts/ops}
-cp "$(dirname "$0")"/../../janitor{,-effects}.sh "$sandbox/scripts/ops/"
+mkdir -p "$sandbox"/{bin,.git,scripts/ops,tmp}
+cp "$(dirname "$0")"/../../janitor-effects.sh "$sandbox/scripts/ops/"
+sed 's|/tmp|$HOME/tmp|g' "$(dirname "$0")"/../../janitor.sh > "$sandbox/scripts/ops/janitor.sh"
 
-for tool in dirname cat date df tail awk wc tr grep sed cut sort xargs mkdir; do
+for tool in python3 find dirname cat date df tail awk wc tr grep sed cut sort xargs mkdir; do
   ln -s "$(command -v "$tool")" "$sandbox/bin/$tool"
 done
 for tool in git python3; do

@@ -690,8 +690,6 @@ if [[ "${JANITOR_ISOLATED_RELEASE:-0}" == 1 ]]; then
   esac
 fi
 LOG_FILE="/tmp/janitor-$(date +%Y%m%d).log"
-# BEFORE 用于计算释放空间（非 macOS 时可能 df 无 /System/Volumes/Data，容错）
-BEFORE=$(df "$DISK_VOL" 2>/dev/null | tail -1 | awk '{print $3}' || echo "0")
 
 log() { echo "${DRY_TAG}[$(date '+%H:%M:%S')] $1" | tee -a "$LOG_FILE"; }
 
@@ -724,32 +722,64 @@ if ! $DRY_RUN; then
 fi
 log "  ✓ 截断 $truncated 个日志"
 
-# 2. /tmp/cecelia-*.log 旧运行日志（>3天删除）
 log "[2/$TOTAL_STEPS] Cecelia 旧运行日志..."
-if ! $DRY_RUN; then
-  deleted=$(find /tmp -maxdepth 1 -name "cecelia-*.log" -mtime +3 -delete -print 2>/dev/null | wc -l | tr -d ' ')
-  deleted2=$(find /tmp -maxdepth 1 \( -name "cecelia-err.*" -o -name "cecelia-out.*" \) -mtime +1 -delete -print 2>/dev/null | wc -l | tr -d ' ')
+if log_report=$(janitor_old_logs /tmp "$DRY_RUN" 2>&1); then
+  log "  $log_report"
 else
-  deleted=$(find /tmp -maxdepth 1 -name "cecelia-*.log" -mtime +3 -print 2>/dev/null | wc -l | tr -d ' ')
-  deleted2=0
+  step_fail "2" "$log_report"
 fi
-log "  ✓ 检测 $((deleted + deleted2)) 个日志 / 清理 $((DRY_RUN && echo 0 || echo $((deleted + deleted2))))"
 
 # 3. Claude JSONL 会话记录（>7天删除）
 log "[3/$TOTAL_STEPS] Claude 会话记录..."
-jsonl_detected=0
-jsonl_deleted=0
+report_old_files() {
+  local step="$1" report
+  shift
+  if report=$(python3 -I -S - "$DRY_RUN" "$@" 2>&1 <<'PYFILES'
+import os
+import subprocess
+import sys
+
+dry_run, label, *args = sys.argv[1:]
+command = ["find", *args, "-print0"]
+if dry_run == "false":
+    command.append("-delete")
+scan = subprocess.run(command, capture_output=True)
+paths = scan.stdout.split(b"\0")
+trailing = paths.pop()
+failed = scan.returncode or scan.stderr or trailing
+deleted = 0
+if dry_run == "false":
+    for path in paths:
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            deleted += 1
+        except OSError as error:
+            print(error)
+    failed = failed or deleted != len(paths)
+print(f"检测 {len(paths)} 个{label} / 清理 {deleted} 个")
+if scan.stderr:
+    print(os.fsdecode(scan.stderr))
+sys.exit(int(bool(failed)))
+PYFILES
+  ); then
+    log "  $report"
+  else
+    step_fail "$step" "$report"
+  fi
+}
+
+projects=()
 for account_dir in "$HOME"/.claude-account*/projects/ "$HOME"/.claude/projects/; do
   if [ -d "$account_dir" ]; then
-    count=$(find "$account_dir" -name "*.jsonl" -mtime +7 -print 2>/dev/null | wc -l | tr -d ' ')
-    jsonl_detected=$((jsonl_detected + count))
-    if ! $DRY_RUN; then
-      find "$account_dir" -name "*.jsonl" -mtime +7 -delete 2>/dev/null || true
-      jsonl_deleted=$((jsonl_deleted + count))
-    fi
+    projects+=("$account_dir")
   fi
 done
-log "  ✓ 检测 $jsonl_detected 个 JSONL 文件 / 清理 $jsonl_deleted 个"
+if [ "${#projects[@]}" -gt 0 ]; then
+  report_old_files 3 " JSONL 文件" "${projects[@]}" -name "*.jsonl" -mtime +7
+else
+  log "  检测 0 个 JSONL 文件 / 清理 0 个"
+fi
 
 # 4. npm cache 清理
 log "[4/$TOTAL_STEPS] npm cache..."
@@ -777,30 +807,22 @@ fi
 
 # 6. /tmp 旧随机临时目录（>1天）
 log "[6/$TOTAL_STEPS] /tmp 旧临时目录..."
-if ! $DRY_RUN; then
-  find /tmp -maxdepth 1 -type d -mtime +1 \
+if $DRY_RUN; then
+  log "  [dry-run] 未执行目录清理"
+elif ! find /tmp -maxdepth 1 -type d -mtime +1 \
     ! -name "snap-private-tmp" ! -name "systemd-private-*" \
     ! -name "cecelia*" ! -name "claude*" ! -name "vscode*" \
     ! -name "puppeteer*" ! -name "playwright*" ! -name "zenithjoy*" \
     ! -name "tsx-*" ! -name "node_modules" ! -name "tmp" ! -name "." \
-    2>/dev/null -exec rm -rf {} + 2>/dev/null || true
+    -exec rm -rf {} +; then
+  step_fail "6" "临时目录扫描或清理失败"
 fi
-log "  ✓ 清理完"
 
 # 7. .prd/.dod/.dev-mode 残留文件（>3天删除）
 log "[7/$TOTAL_STEPS] 开发残留文件..."
-residual=0
-if [ -d "$CECELIA_REPO" ]; then
-  for pattern in ".prd-*" ".dod-*" ".dev-mode*" ".dev-incident-log*" ".dev-feedback-report*"; do
-    if ! $DRY_RUN; then
-      count=$(find "$CECELIA_REPO" -maxdepth 1 -name "$pattern" -mtime +3 -delete -print 2>/dev/null | wc -l | tr -d ' ')
-    else
-      count=$(find "$CECELIA_REPO" -maxdepth 1 -name "$pattern" -mtime +3 -print 2>/dev/null | wc -l | tr -d ' ')
-    fi
-    residual=$((residual + count))
-  done
-fi
-log "  ✓ 删除 $residual 个残留文件"
+report_old_files 7 "残留文件" "$CECELIA_REPO" -maxdepth 1 \
+  \( -name ".prd-*" -o -name ".dod-*" -o -name ".dev-mode*" \
+     -o -name ".dev-incident-log*" -o -name ".dev-feedback-report*" \) -mtime +3
 
 # 8. Git 孤儿分支清理（内联实现，外部 gc 脚本调用已移除）
 log "[8/$TOTAL_STEPS] Git 孤儿分支..."
@@ -1045,12 +1067,15 @@ else
 fi
 
 # ── 结果计算 ──────────────────────────────────────────────────────────────
-AFTER=$(df "$DISK_VOL" 2>/dev/null | tail -1 | awk '{print $3}' || echo "0")
-FREED_MB=$(( (BEFORE - AFTER) / 1024 ))
 CURRENT=$(df -h "$DISK_VOL" 2>/dev/null | tail -1 | awk '{print $3 "/" $2 " (" $5 ")"}' || echo "N/A")
 log ""
-log "=== 清扫完成 ==="
-log "释放: ${FREED_MB}MB | 当前: $CURRENT"
+if [ -n "$FAILED_STEPS" ]; then
+  log "=== 清扫存在错误 ==="
+elif ! $DRY_RUN; then
+  log "=== 清扫完成 ==="
+fi
+if $DRY_RUN; then log "预览未删除文件"; fi
+log "当前: $CURRENT"
 
 # ── 磁盘告警：超70%时 POST Brain ──────────────────────────────────────────
 # DISK_PCT 允许通过环境变量注入（测试用）
@@ -1081,7 +1106,7 @@ FAILED_STEPS_TRIM="${FAILED_STEPS:-}"
 echo "${TS},${USAGE_PCT:-0},${AVAIL_GB:-0},${wt_cleaned:-0},0,${FAILED_STEPS_TRIM}" >> "${HOME}/janitor-ledger.csv" 2>/dev/null || true
 
 # ── 最终退出码 ──────────────────────────────────────────────────────────────
-if $DRY_RUN; then
+if $DRY_RUN && [ -z "$FAILED_STEPS" ]; then
   log "=== dry-run 完成，退出 0 ==="
   exit 0
 fi
