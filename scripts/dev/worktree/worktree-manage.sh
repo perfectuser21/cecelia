@@ -124,6 +124,21 @@ write_routing_dev_lock() {
       > "$lock_path"
 }
 
+write_dev_marker() {
+    local marker="$1/.dev-mode.$2"
+    [[ ! -e "$marker" && ! -L "$marker" ]] || return 0
+    (
+        set -C
+        {
+            printf 'dev\nbranch: %s\nsession_id: %s\nstarted: %s\n' "$2" "${3:-unknown}" \
+                "$(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)"
+            if [[ -n "${CECELIA_TASK_ID:-}" ]]; then
+                printf 'task_id: %s\n' "$CECELIA_TASK_ID"
+            fi
+        } > "$marker"
+    )
+}
+
 # 生成 worktree 路径（v1.3.0: 默认使用 ~/worktrees/{project}，跨会话持久化）
 # 环境变量 WORKTREE_BASE 可覆盖默认路径（默认: ~/worktrees）
 generate_worktree_path() {
@@ -185,7 +200,15 @@ cmd_create() {
     timestamp=$(date +%m%d%H%M%S)
     local branch_name="cp-${timestamp}-${task_name}"
     local worktree_path
-    worktree_path=$(generate_worktree_path "$task_name")
+    if [[ "$(get_project_name)" == cecelia && "${WORKTREE_BASE:-$HOME/worktrees}" == "$HOME/worktrees" ]]; then
+        worktree_path="$HOME/worktrees/cecelia/$branch_name"
+        if [[ -e "$worktree_path" || -L "$worktree_path" ]]; then
+            echo "工作树目录已存在，保留现场" >&2
+            exit 1
+        fi
+    else
+        worktree_path=$(generate_worktree_path "$task_name")
+    fi
 
     # 获取当前分支作为 base
     local base_branch
@@ -283,20 +306,7 @@ cmd_create() {
         write_routing_dev_lock "$dev_lock_file" "$branch_name" "$_claude_sid_create" "$worktree_path"
         echo -e "${GREEN}✅ .dev-lock 已写入: .dev-lock.${branch_name}${NC}" >&2
 
-        # Brain 清理器仍按分支标记读取 task_id 和活跃时间。
-        local dev_mode_file="$worktree_path/.dev-mode.${branch_name}"
-        if [[ ! -f "$dev_mode_file" ]]; then
-            cat > "$dev_mode_file" <<DEV_MODE_EOF
-dev
-branch: ${branch_name}
-session_id: ${_claude_sid_create:-unknown}
-started: $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)
-DEV_MODE_EOF
-            if [[ -n "${CECELIA_TASK_ID:-}" ]]; then
-                printf 'task_id: %s\n' "$CECELIA_TASK_ID" >> "$dev_mode_file"
-            fi
-            echo -e "${GREEN}✅ .dev-mode 已写入: .dev-mode.${branch_name}${NC}" >&2
-        fi
+        write_dev_marker "$worktree_path" "$branch_name" "$_claude_sid_create"
 
         # === v23 PR-2: 心跳模型 — 启动 guardian + 写灯文件 ===
         local main_repo

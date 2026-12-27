@@ -152,12 +152,20 @@ cmd_init_or_check() {
         project_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
         dev_lock_file="$project_root/.dev-lock.${current_branch}"
 
-        if [[ ! -f "$dev_lock_file" ]]; then
+        if [[ ! -e "$dev_lock_file" && ! -L "$dev_lock_file" ]]; then
             local _claude_sid
             _claude_sid=$(_resolve_claude_session_id)
             [[ -z "$_claude_sid" ]] && _claude_sid="${CLAUDE_SESSION_ID:-unknown}"
             write_routing_dev_lock "$dev_lock_file" "$current_branch" "$_claude_sid" "$project_root"
             echo "✅ .dev-lock 已创建（owner_session=${_claude_sid}）"
+        fi
+        local owner
+        if [[ "$current_branch" =~ ^cp-[A-Za-z0-9._-]+$ && -f "$dev_lock_file" && ! -L "$dev_lock_file" &&
+              -n "${CECELIA_TASK_ID:-}" ]] &&
+           owner=$(jq -er --arg id "$CECELIA_TASK_ID" --arg branch "$current_branch" --arg path "$project_root" '
+               select(.task_id == $id and .branch == $branch and .worktree_path == $path)
+               | .owner_session | strings' "$dev_lock_file"); then
+            write_dev_marker "$project_root" "$current_branch" "$owner"
         fi
     else
         echo "📍 当前在主仓库，创建 worktree"
