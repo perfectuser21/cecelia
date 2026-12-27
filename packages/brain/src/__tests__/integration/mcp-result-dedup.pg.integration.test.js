@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { assertAutoPoolTestDatabase } from '../helpers/auto-pool-test-database.js';
 import { DB_DEFAULTS } from '../../db-config.js';
 import { createMcpEventService } from '../../lib/mcp-events.js';
 
@@ -13,9 +14,8 @@ const project_id = randomUUID();
 let created = false;
 
 beforeAll(async () => {
-  if (DB_DEFAULTS.database !== 'cecelia_scratch' || !['localhost', '127.0.0.1', '/tmp'].includes(DB_DEFAULTS.host)) {
-    throw Error('需要本机 cecelia_scratch');
-  }
+  const localScratch = DB_DEFAULTS.database === 'cecelia_scratch' && ['localhost', '127.0.0.1', '/tmp'].includes(DB_DEFAULTS.host);
+  if (!localScratch) assertAutoPoolTestDatabase(DB_DEFAULTS);
   await pool.query(`CREATE SCHEMA ${schema}`);
   created = true;
   for (const table of ['areas', 'projects', 'tasks', 'pending_actions']) {
