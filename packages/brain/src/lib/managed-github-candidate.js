@@ -20,7 +20,7 @@ const SHA = /^[a-f0-9]{40}$/;
 
 export async function findCodingMergeCandidates(pool, identity, verifyBase, { lock = false, includeF1 = false } = {}) {
   const { rows } = await pool.query(
-    `SELECT id, project_id, status, claimed_by, task_type, executor_kind, description, payload, result
+    `SELECT id, to_jsonb(tasks)->>'project_id' AS project_id, status, claimed_by, task_type, executor_kind, description, payload, result
        ${includeF1 ? `, ${F1_TASK_REQUIRED_SQL} AS canonical_f1_required,
          ${F1_TASK_ROUTE_VALID_SQL} AS canonical_f1_route_valid` : ''}
      FROM tasks

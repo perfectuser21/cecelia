@@ -45,6 +45,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
   const modelOutput = join(runDir,'model.json');
   const done = () => existsSync(modelOutput);
   let currentRunId=job.run_id;
+  let scopeAuthority = true;
   let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: 'brain-tick-7' };
   let binding = { base_repo: job.repo, branch: job.branch };
   const brain = createServer((_req,res)=>{
@@ -62,6 +63,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
       result.ship_terminal = { ...identity, pr_state: 'MERGED', merge_sha: 'd'.repeat(40), pending_criteria: [] };
     }
     res.end(JSON.stringify({id:job.task_id, status:done()?'completed':'in_progress', ...task,
+      ...(scopeAuthority ? {director_scope_authority:{run_id:currentRunId,scope:null}} : {}),
       payload:{current_run_id:currentRunId,...binding}, description:'保留原任务执行',
       result}));
   });
@@ -234,6 +236,7 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
       ...(toonflow ? {toonflow_coding:true,toonflow_skills_repo:toonflowSkills} : {}),
       repositories:{[job.repo]:repo},accounts:{[job.account_id]:{mode:'api-only',home:account}}}),{mode:0o600});
     await run({requestFile,repo,options:{profileFile,...options},modelOutput,worktrees,job,skills,skillsRevision,skillFiles,
+      setScopeAuthority(value) { scopeAuthority = value; },
       setPilot(value) {
         const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
         profile.workspace_pilot = value;
