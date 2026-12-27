@@ -4,6 +4,7 @@ import { hasScopedManagedCodingAuthority } from '../lib/managed-project-dispatch
 import { queueLaneSql } from '../task-queue-lanes.js';
 import { parseTaskListQuery } from '../lib/task-list-query.js';
 import { attachManagedDelivery } from '../lib/managed-delivery-status.js';
+import { verifiedDirectorManagedExit } from '../lib/director-managed-exit-read.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
@@ -109,6 +110,10 @@ export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOpt
         task.director_scope_authority = { run_id: run, scope: restricted ? bound : null };
       }
       await attachManagedDelivery(pool, [task], { inspect: true });
+      if (task.project_id && req.query?.director_project === task.project_id) {
+        const exit = await verifiedDirectorManagedExit(pool, task, task.project_id);
+        if (exit) task.managed_coding_exit = exit;
+      }
       if (task.project_id && req.query?.director_project === task.project_id && task.result?.ship_candidate) {
         const { directorMerge } = await import('../lib/director-delivery.js');
         const { readCompletionPr } = await import('../lib/task-completion-pr.js');
