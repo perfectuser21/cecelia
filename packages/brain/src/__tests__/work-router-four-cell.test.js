@@ -1,14 +1,3 @@
-/**
- * work-router-four-cell.test.js — Crystal 件1:四格路由器回归测试(RED 先行)
- *
- * 两轴四格(决策 ca9f3d7b/28ca1f69):
- *   轴1 artifact_kind: code(交付=PR) | execution(交付=run)
- *   轴2 answer_known:  true(答案说得出) | false(先跑一遍)
- *
- * 案卷:09-05/06 九件 meta/execution 类工作全被塞进 kernel 线,被三种确定性杀手
- * (impact_anchor_missing / validation_clock_required / 装配层)绞杀 0/7。
- * 核心回归断言:execution 类工作**永不**路由进 kernel-harness-v2。
- */
 import { describe, it, expect } from 'vitest';
 import {
   classifyArtifactKind,
@@ -22,7 +11,7 @@ const base = {
   source: 'api',
   source_id: 'test-1',
   title: 't',
-  mutation_intent: 'write',
+  mutation_intent: 'none',
   change_kind: 'capability_change',
   repo_hint: 'cecelia',
 };
@@ -67,71 +56,48 @@ describe('classifyAnswerKnown(轴2)', () => {
   });
 });
 
-describe('selectPipeline 四格路由', () => {
-  it('【核心回归】execution 类永不进 kernel-harness-v2(meta 三杀手案卷)', () => {
-    const d = selectPipeline({
-      work_kind: 'coding_mutation', change_kind: 'new_capability',
-      artifact_kind: 'execution', answer_known: false,
-    });
-    expect(d.orchestrator).not.toBe('kernel-harness-v2');
-    expect(d.pipeline).toBe('canvas');
-    expect(d.canonical_task_type).toBe('exploratory');
-    expect(d.impact_contract_required).toBe(false);
-    expect(d.artifact_kind).toBe('execution');
+describe('P-Stack 编程路由', () => {
+  it.each(['write', 'unknown'])('业务上下文不能改变 %s 的开发入口', mutation_intent => {
+    for (const context of [
+      { artifact_kind: 'execution' },
+      { payload: { tenant_id: 'jino' } },
+      { device_id: 'test-device' },
+      { payload: { canvas: 'demo' } },
+      { workflow: 'leadgen' },
+    ]) {
+      const request = { ...base, mutation_intent, ...context };
+      expect(routeWork(request, FACTS)).toMatchObject({
+        work_kind: 'coding_mutation', artifact_kind: 'code', repo: 'cecelia',
+        pipeline: 'agent_development', canonical_task_type: 'codex_dev', orchestrator: 'codex-bridge',
+      });
+      expect(routeWork({ ...request, metadata: { headed_manual: true } }, FACTS)).toMatchObject({
+        artifact_kind: 'code', repo: 'cecelia', impact_contract_required: true,
+        pipeline: 'headed_development', canonical_task_type: 'dev', orchestrator: 'headed-session',
+      });
+    }
   });
-  it('execution+known 同样走 canvas 线(直接建画布+skill)', () => {
-    const d = selectPipeline({
-      work_kind: 'coding_mutation', change_kind: 'capability_change',
-      artifact_kind: 'execution', answer_known: true,
-    });
-    expect(d.pipeline).toBe('canvas');
-    expect(d.answer_known).toBe(true);
-  });
-  it('用户开发交普通Codex Agent,有头使用dev账本,四格字段随行留痕', () => {
-    const d = selectPipeline({
-      work_kind: 'coding_mutation', change_kind: 'bugfix',
-      artifact_kind: 'code', answer_known: true,
-    });
-    expect(d.pipeline).toBe('agent_development');
-    expect(d.orchestrator).toBe('codex-bridge');
-    expect(selectPipeline({
-      work_kind: 'coding_mutation', change_kind: 'bugfix',
-      artifact_kind: 'code', answer_known: true, headed: true,
-    })).toMatchObject({ pipeline: 'headed_development', canonical_task_type: 'dev', orchestrator: 'headed-session' });
-    expect(d.artifact_kind).toBe('code');
-    expect(d.answer_known).toBe(true);
-  });
-  it('code 类缺 change_kind 仍抛 change_kind_required(老契约不破)', () => {
-    expect(() => selectPipeline({ work_kind: 'coding_mutation', artifact_kind: 'code' }))
-      .toThrow('change_kind_required');
-  });
-});
 
-describe('routeWork 端到端携带四格', () => {
-  it('默认租户走普通开发Agent，真实租户只走执行交付且不要求仓库', () => {
-    const code = routeWork({ ...base, payload: { tenant_id: 'default' } }, FACTS);
-    expect(code).toMatchObject({ artifact_kind: 'code', canonical_task_type: 'codex_dev', orchestrator: 'codex-bridge' });
-    const execution = routeWork({ ...base, repo_hint: undefined, payload: { tenant_id: 'fixture-tenant' } }, []);
-    expect(execution.artifact_kind).toBe('execution');
-    expect(execution.repo).toBeNull();
-    expect(execution.impact_contract_required).toBe(false);
-    expect(execution.orchestrator).not.toBe(code.orchestrator);
-    expect(execution.canonical_task_type).not.toBe(code.canonical_task_type);
+  it('直接选择编程管线时也保留探索标记并要求变更类型', () => {
+    const request = { work_kind: 'coding_mutation', artifact_kind: 'execution', answer_known: false };
+    expect(() => selectPipeline(request)).toThrow('change_kind_required');
+    expect(selectPipeline({ ...request, change_kind: 'bugfix' })).toMatchObject({
+      canonical_task_type: 'codex_dev', artifact_kind: 'code', answer_known: false,
+    });
   });
-  it('execution 请求:决策带两轴,repo 不强制解析', () => {
-    const d = routeWork({
-      ...base, declared_change_kind: 'new_capability',
-      payload: { tenant_id: 'jino', device_id: 'x' },
-      map_scope_hint: ['F1'],
-    }, FACTS);
-    expect(d.artifact_kind).toBe('execution');
-    expect(d.pipeline).toBe('canvas');
+
+  it('声明执行仍需校验仓库、变更类型和交付物枚举', () => {
+    const request = { ...base, mutation_intent: 'write', artifact_kind: 'execution' };
+    expect(() => routeWork(request, [])).toThrow('repo_unknown');
+    expect(() => routeWork({ ...request, declared_change_kind: null }, FACTS)).toThrow('change_kind_required');
+    expect(() => routeWork({ ...request, artifact_kind: 'other' }, FACTS)).toThrow('invalid_artifact_kind');
   });
-  it('code 请求:决策带两轴,原路由字段齐全', () => {
-    const d = routeWork({ ...base, map_scope_hint: ['F1'] }, FACTS);
-    expect(d.artifact_kind).toBe('code');
-    expect(d.answer_known).toBe(true);
-    expect(d.pipeline).toBe('agent_development');
-    expect(d.repo).toBe('cecelia');
+
+  it('执行已有工作流不需要代码仓库', () => {
+    const request = { ...base, declared_domain: 'operations', requested_task_type: 'workflow_dispatch',
+      artifact_kind: 'execution', repo_hint: null, declared_change_kind: null };
+    expect(routeWork(request, [])).toMatchObject({
+      work_kind: 'operations', pipeline: 'operations', canonical_task_type: 'workflow_dispatch',
+      artifact_kind: 'execution', repo: null, impact_contract_required: false,
+    });
   });
 });
