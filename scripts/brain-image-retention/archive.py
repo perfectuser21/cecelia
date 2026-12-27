@@ -1,4 +1,5 @@
 """美国发布宿主入口。仅归档和出具回执，镜像移除由持锁的发布进程决定。"""
+from contextlib import contextmanager
 import fcntl
 import gzip
 import hashlib
@@ -6,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -61,16 +63,25 @@ def check_directory(path):
             "归档目录权限或设备不符")
 
 
+def report_budget(phase, available, planned):
+    print(f"[archive] phase={phase} available_bytes={max(0, available)} "
+          f"required_bytes={planned} shortfall_bytes={max(0, planned - available)}", file=sys.stderr)
+
+
 def budget(path, remaining=0):
     disk = os.statvfs(path)
-    require(disk.f_frsize > 0 and disk.f_blocks >= disk.f_bfree >= disk.f_bavail > 0,
+    require(disk.f_frsize > 0 and disk.f_blocks > 0
+            and disk.f_blocks >= disk.f_bfree >= disk.f_bavail >= 0,
             "归档盘容量未知")
     used = (disk.f_blocks - disk.f_bfree) * disk.f_frsize
     free = disk.f_bavail * disk.f_frsize
     # GNU df 向上取整，linux-root-disk 在 80% 告警。另留 staging 下限及目录、校验和、审计开销。
     planned = remaining + MIB
-    require(free - planned >= 512 * MIB and (used + planned) * 100 <= 79 * (used + free),
-            "归档盘余量不足")
+    available = min(free - 512 * MIB, 79 * (used + free) // 100 - used)
+    if available < planned:
+        report_budget("current", available, planned)
+        raise ValueError("归档盘余量不足")
+    return available
 
 
 def save(path, tag, limit):
@@ -288,6 +299,31 @@ def verify(directory, request, create):
     return receipt
 
 
+@contextmanager
+def pending_archive(base):
+    signals = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
+
+    def interrupt(signum, frame):
+        signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        raise SystemExit(128 + signum)
+
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+    previous = {}
+    try:
+        for sig in signals:
+            previous[sig] = signal.signal(sig, interrupt)
+        with tempfile.TemporaryDirectory(dir=base, prefix=".pending-") as tmp:
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                yield Path(tmp)
+            finally:
+                signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+
 def archive(request):
     size = inspect(request)
     check_directory(ROOT.parent)
@@ -300,18 +336,20 @@ def archive(request):
     fd = os.open(base, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        budget(base)
-        if os.path.lexists(directory):
+        limit = 2 * size + 16 * MIB
+        exists = os.path.lexists(directory)
+        budget(base, 0 if exists else limit)
+        if exists:
             receipt = verify(directory, request, False)
         else:
-            with tempfile.TemporaryDirectory(dir=base, prefix=".pending-") as tmp:
-                staging = Path(tmp)
-                save(staging / "image.tar.gz", request["tag"], 2 * size + 16 * MIB)
+            with pending_archive(base) as staging:
+                save(staging / "image.tar.gz", request["tag"], limit)
                 receipt = verify(staging, request, True)
                 staging.rename(directory)
         os.fsync(fd)
-        budget(base)
+        available = budget(base)
         require(inspect(request) == size, "镜像身份或占用变化")
+        report_budget("next", available, limit + MIB)
         return receipt
     finally:
         os.close(fd)
