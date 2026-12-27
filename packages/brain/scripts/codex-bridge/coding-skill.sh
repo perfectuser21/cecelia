@@ -183,7 +183,9 @@ f1_scope_permission_override() {
       if (access[repo] !== "write") throw Error("repo_policy_invalid");
       const roots = Object.keys(access).filter(key => access[key] === "write" && key !== repo && repo.startsWith(key + path.sep));
       if (roots.length !== 1) throw Error("worktree_policy_invalid");
-      const root = roots[0], gitRaw = execFileSync("git", ["-C", repo, "rev-parse", "--git-common-dir"], {encoding:"utf8"}).trim();
+      const root = roots[0];
+      if (!process.env.WORKTREE_BASE || fs.realpathSync(process.env.WORKTREE_BASE) !== root) throw Error("worktree_root_invalid");
+      const gitRaw = execFileSync("git", ["-C", repo, "rev-parse", "--git-common-dir"], {encoding:"utf8"}).trim();
       const common = fs.realpathSync(path.resolve(repo,gitRaw));
       if (!common.startsWith(root + path.sep) || !common.endsWith(path.sep + "source" + path.sep + ".git")) throw Error("gitdir_invalid");
       const deny = Object.entries(access).filter(([, mode]) => mode === "deny").map(([key]) => key);
@@ -208,6 +210,24 @@ f1_scope_permission_override() {
       };
       for (const file of rule.exact_paths) add(prepare(file,false));
       for (const prefix of rule.path_prefixes) add(prepare(prefix,true));
+      const dependencies = ["node_modules/"];
+      for (const parent of ["packages", "apps"]) {
+        const base = path.join(repo,parent);
+        if (!fs.existsSync(base) || !fs.lstatSync(base).isDirectory()) continue;
+        for (const entry of fs.readdirSync(base,{withFileTypes:true})) {
+          if (entry.isDirectory() && fs.existsSync(path.join(base,entry.name,"package.json"))) {
+            dependencies.push(`${parent}/${entry.name}/node_modules/`);
+          }
+        }
+      }
+      for (const dir of dependencies) {
+        execFileSync("git",["-C",repo,"check-ignore","--no-index","-q",dir]);
+        add(prepare(dir,true));
+      }
+      const temp = path.join(root,".scope-tmp");
+      try { fs.mkdirSync(temp,{mode:0o700}); } catch (error) { if (error.code !== "EEXIST") throw error; }
+      if (!fs.lstatSync(temp).isDirectory() || fs.realpathSync(temp) !== temp) throw Error("temp_invalid");
+      add(temp);
       add(common);
       for (const marker of [`.dev-lock.${payload.branch}`, `.dev-mode.${payload.branch}`]) {
         if (!/^\.dev-(?:lock|mode)\.cp-[a-zA-Z0-9._-]+$/.test(marker)) throw Error("branch_invalid");

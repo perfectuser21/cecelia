@@ -23,10 +23,13 @@ it.each([
   for (const file of ['.github/workflows/ci.yml', 'scripts/ci/run-basic-check.mjs', 'scripts/ops/cecelia-worktrees.sh',
     'scripts/ci/__tests__/basic-workflow.test.mjs', 'scripts/ci/__tests__/basic-concurrency.test.mjs',
     'scripts/dev/__tests__/accepted-worktree.test.mjs', 'scripts/dev/__tests__/janitor-daily.test.mjs',
-    'scripts/dev/hooks/__tests__/worktree-manage-scan-main-guard.test.sh', 'outside']) {
+    'scripts/dev/hooks/__tests__/worktree-manage-scan-main-guard.test.sh', 'outside', '.gitignore']) {
     mkdirSync(dirname(join(source, file)), { recursive:true });
-    writeFileSync(join(source, file), 'before');
+    writeFileSync(join(source, file), file === '.gitignore' ? 'node_modules/\n' : 'before');
   }
+  const pkg = {name:'scope-fixture',version:'1.0.0'};
+  writeFileSync(join(source,'package.json'),JSON.stringify(pkg));
+  writeFileSync(join(source,'package-lock.json'),JSON.stringify({...pkg,lockfileVersion:3,requires:true,packages:{'':pkg}}));
   git('add', '.'); git('commit', '-m', 'fixture'); git('worktree', 'add', '-b', 'cp-test', repo);
   const original = `permissions={"commander_activity"={"extends"=":workspace","filesystem"={${JSON.stringify(repo)}="write",${JSON.stringify(root)}="write"},"network"={"enabled"=true}}}`;
   const args = join(root, 'args.json'); writeFileSync(args, JSON.stringify(['-c', original]), { mode:0o600 });
@@ -38,20 +41,24 @@ it.each([
     payload:{ director_coding_scope:scope, director_request_id:'test', base_repo:'perfectuser21/cecelia', depends_on:[], branch:'cp-test' } };
   const helper = resolve('scripts/codex-bridge/coding-skill.sh');
   const run = snapshot => execFileSync('bash', ['-c', 'source "$1"; f1_scope_permission_override', 'scope-test', helper], {
-    encoding:'utf8', stdio:['ignore','pipe','pipe'], env:{ ...process.env, TASK_SNAPSHOT:JSON.stringify(snapshot), PROJECT_ROOT:repo, CODEX_MANAGED_ARGS_FILE:args },
+    encoding:'utf8', stdio:['ignore','pipe','pipe'], env:{ ...process.env, TASK_SNAPSHOT:JSON.stringify(snapshot), PROJECT_ROOT:repo, WORKTREE_BASE:root, CODEX_MANAGED_ARGS_FILE:args },
   });
   const policy = run(task);
   expect(policy).toContain('"extends"=":read-only"');
   expect(policy).toContain(`${JSON.stringify(repo)}="read"`);
   expect(policy).toContain(`${JSON.stringify(join(repo, scope.exact_paths[0]))}="write"`);
   expect(policy).not.toContain(`${JSON.stringify(join(repo, 'outside'))}="write"`);
+  expect(policy).toContain(`${JSON.stringify(join(repo, 'node_modules'))}="write"`);
+  expect(policy).toContain(`${JSON.stringify(join(root, '.scope-tmp'))}="write"`);
   expect(readFileSync(join(repo, 'outside'), 'utf8')).toBe('before');
   if (process.platform === 'darwin') {
     execFileSync('codex', ['sandbox', '-c', policy, '-P', 'commander_activity', '--', '/bin/sh', '-c',
       `printf allowed > "$1"
        if printf denied > outside 2>/dev/null; then exit 1; fi
+       node -e 'require("node:fs").mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "scope-"))'
+       npm_config_cache="$PWD/node_modules/.cache/npm" npm_config_logs_dir="$PWD/node_modules/.cache/logs" npm ci --ignore-scripts --no-audit --no-fund >/dev/null
        git -c core.hooksPath=/dev/null add "$1"
-       git -c core.hooksPath=/dev/null commit -m scoped >/dev/null`, 'scope-test', scope.exact_paths[0]], { cwd:repo, stdio:'pipe' });
+       git -c core.hooksPath=/dev/null commit -m scoped >/dev/null`, 'scope-test', scope.exact_paths[0]], { cwd:repo, stdio:'pipe', env:{...process.env,TMPDIR:join(root,'.scope-tmp')} });
     expect(readFileSync(join(repo, 'outside'), 'utf8')).toBe('before');
     expect(readFileSync(join(repo, scope.exact_paths[0]), 'utf8')).toBe('allowed');
   }

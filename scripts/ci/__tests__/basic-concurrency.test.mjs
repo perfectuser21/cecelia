@@ -163,11 +163,11 @@ for (let pair = 1; pair <= 5; pair++) {
       const needs = Object.fromEntries(['checks','security','runtime-integration','codeql']
         .map(id => [id, {result:id === 'checks' ? result : 'success'}]));
       return execFileSync('flock', ['-n', lock(policy(event).group), process.execPath, script('check-basic-results.mjs')],
-        {cwd, env:{PATH:process.env.PATH, NEEDS_JSON:JSON.stringify(needs)}, stdio:'pipe'});
+        {cwd, env:{PATH:process.env.PATH, ...(process.env.TMPDIR ? {TMPDIR:process.env.TMPDIR} : {}), NEEDS_JSON:JSON.stringify(needs)}, stdio:'pipe'});
     };
     const deploy = ({event, cwd, sha}) => execute('flock', [
       lock(policy(event, release).group), 'bash', script('run-brain-deploy.sh'), f.url, sha, join(cwd, 'report.json'),
-    ], {cwd, timeout:15000, env:{PATH:process.env.PATH, GITHUB_SHA:sha, REQUIRE_EXACT_SHA:'1',
+    ], {cwd, timeout:15000, env:{PATH:process.env.PATH, ...(process.env.TMPDIR ? {TMPDIR:process.env.TMPDIR} : {}), GITHUB_SHA:sha, REQUIRE_EXACT_SHA:'1',
       POLL_INTERVAL_S:'0', MAX_POLLS:'3', MAX_RETRIGGER:'0', DEPLOY_TOKEN:'fixture'}});
     for (const [first, second] of [[a,b],[b,a]]) {
       runtime(f, f.a);
