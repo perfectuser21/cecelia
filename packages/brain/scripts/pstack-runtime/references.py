@@ -150,10 +150,18 @@ def scope(trees, path):
 
 
 def cohort(trees, path, directory, channel, token):
-    first = snapshot(trees, path)
-    # 仅接受复扫开始前已到达的请求，不持久化可复用的放行结果。
-    pending = list(directory.glob("request-*"))
-    require(snapshot(trees, path) == first and scope(trees, path) == token, "引用扫描后已变化")
+    try:
+        first = snapshot(trees, path)
+        # 仅接受复扫开始前已到达的请求，不持久化可复用的放行结果。
+        pending = list(directory.glob("request-*"))
+        require(snapshot(trees, path) == first and scope(trees, path) == token, "引用扫描后已变化")
+    except Exception:
+        for request in directory.glob("request-*"):
+            try:
+                channel.sendto(token + b"unstable", str(request))
+            except OSError:
+                pass
+        raise
     bindings, _, blocked = first
     registered = {bindings[t][1] for t in trees if t in bindings}
     issued = time.monotonic_ns().to_bytes(8, "big")
@@ -191,6 +199,7 @@ def check(trees, path, state):
                 response = channel.recv(64)
             except BlockingIOError:
                 response = None
+            require(response != token + b"unstable", "本批引用检查未通过")
             if (response and len(response) == 41 and response[:32] == token
                     and 0 <= time.monotonic_ns() - int.from_bytes(response[32:40], "big") < 5_000_000_000):
                 clear = response[-1] == 0
