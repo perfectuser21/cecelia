@@ -427,3 +427,7 @@ test('原始会话不符时不认领已有锁', async (t) => {
   assert.ok(existsSync(lock));
   assert.equal(state.worktreeClose.status, 'protected');
 });
+
+test('并发归还共享本轮双遍扫描，后续归还重新判断新增引用', () => {
+  execFileSync('python3', ['-I', '-B', fileURLToPath(new URL('./reference_batch_test.py', import.meta.url))]);
+});
