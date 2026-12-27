@@ -9,10 +9,20 @@ cp "$(dirname "$0")"/../../janitor{,-effects}.sh "$sandbox/scripts/ops/"
 for tool in dirname cat date df tail awk wc tr grep sed cut sort xargs mkdir; do
   ln -s "$(command -v "$tool")" "$sandbox/bin/$tool"
 done
+for tool in git python3; do
+  [ -x "$sandbox/bin/$tool" ] || ln -s "$(command -v "$tool")" "$sandbox/bin/$tool"
+done
+(
+  export HOME="$sandbox" GIT_CONFIG_NOSYSTEM=1
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+  cd "$sandbox"
+  git init -q -b main
+  git -c user.name=fixture -c user.email=fixture@example.invalid commit -qm base --allow-empty
+  git remote add origin https://github.com/perfectuser21/cecelia.git
+)
 cat > "$sandbox/env" <<'ENV'
 readonly PATH
 find() { :; }
-git() { :; }
 tee() { cat; }
 ENV
 cat > "$sandbox/bin/docker" <<'DOCKER'
