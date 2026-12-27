@@ -1,6 +1,6 @@
 import express from 'express';
 import request from 'supertest';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { registerTaskReadRoutes } from '../../routes/task-read-routes.js';
 
 export function managedDeliveryCases(database, delivery) {
@@ -22,6 +22,7 @@ export function managedDeliveryCases(database, delivery) {
   it.each([
     [{ rejected: true, lease: false }, 'needs_attention', 'VERIFIED_MERGE_GITHUB_MISMATCH'],
     [{ count: 10, lease: false }, 'needs_attention', 'DIRECTOR_RESULT_READ_REQUIRED'],
+    [{ count: 0, lease: false }, 'needs_attention', 'LEASE_REQUIRED'],
     [{ count: 1 }, 'exited_pending_delivery', 'DIRECTOR_RESULT_READ_REQUIRED'],
   ])('查询已退出候选保留原状态及交付原因 %j', async (options, state, reason) => {
     const { id, task } = await fixture(options);
@@ -30,15 +31,17 @@ export function managedDeliveryCases(database, delivery) {
     const before = await task();
     const detail = await request(app).get('/' + id).expect(200);
     const list = await request(app).get('/?status=in_progress').expect(200);
-    for (const row of [detail.body, list.body.find(item => item.id === id)]) {
-      expect(row).toMatchObject({ status: 'in_progress', managed_delivery: { state, reason,
+    const status = (await import('../../routes/status.js')).default;
+    const filtered = await request(express().use(status)).get('/tasks?status=in_progress&task_type=codex_dev').expect(200);
+    for (const row of [detail.body, ...[list, filtered].map(response => response.body.find(item => item.id === id))]) {
+      expect(row).toMatchObject({ status: 'in_progress', managed_delivery: { state, worker_status: 'exited', reason,
         lease_valid: options.lease !== false, retry_exhausted: options.count === 10 } });
     }
     expect(await task()).toEqual(before);
   });
 
   it.each([
-    [{ lease: false }, 'LEASE_REQUIRED'], [{ rejected: true }, 'REJECTED'], [{ count: 10 }, 'RETRY_LIMIT'],
+    [{ lease: false, count: 0 }, 'LEASE_REQUIRED'], [{ lease: false }, 'LEASE_REQUIRED'], [{ rejected: true }, 'REJECTED'], [{ count: 10 }, 'RETRY_LIMIT'],
   ])('显式和后台恢复都不能越过 %s', async (options, code) => {
     const { recover, resume, inspect, readPr, task } = await fixture(options);
     const before = await task();
@@ -50,11 +53,99 @@ export function managedDeliveryCases(database, delivery) {
     expect(await task()).toEqual(before);
   });
 
+  it('只有同一运行的签名核验通过才显示工作中', async () => {
+    const { id, fields } = await fixture({ count: 0 });
+    await database().query("UPDATE task_runs SET result='{}' WHERE task_id=$1", [id]);
+    const worker = await import('../../execution-directory/coding-worker.js');
+    const live = { ...fields, schema_version: 'fleet-coding-inspect/v1', status: 'running' };
+    const inspect = vi.spyOn(worker, 'inspectManagedCodingRun').mockResolvedValueOnce(live)
+      .mockResolvedValueOnce({ ...live, run_id: id }).mockRejectedValueOnce(Error('offline'));
+    const app = express();
+    registerTaskReadRoutes(app, database());
+    try {
+      for (const state of ['working', 'unconfirmed', 'unconfirmed']) {
+        const { body } = await request(app).get('/' + id).expect(200);
+        expect(body.managed_delivery.state).toBe(state);
+      }
+    } finally {
+      inspect.mockRestore();
+    }
+  });
+
+  it('恢复入口要求内服鉴权、原身份和互斥的授权类型', async () => {
+    const { createCodingMergeGateRouter } = await import('../../routes/coding-merge-gate.js');
+    const { id, managedRecovery, task, events } = await fixture();
+    const before = await task();
+    const app = express().use(express.json()).use(createCodingMergeGateRouter({ pool: database() }));
+    const body = { task_id: id, managed_recovery: managedRecovery };
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'fixture-only');
+    try {
+      await request(app).post('/reconcile').send(body).expect(401);
+      const post = payload => request(app).post('/reconcile').set('X-Internal-Token', 'fixture-only').send(payload);
+      await post({ ...body, history: {} }).expect(400);
+      for (const change of [{ claimer: 'other' }, { run_id: id }, { head_sha: '9'.repeat(40) },
+        { claim_epoch: new Date(0).toISOString() }]) {
+        await post({ ...body, managed_recovery: { ...managedRecovery, ...change } }).expect(409);
+      }
+      expect(await events('managed_delivery_recovery_attempt')).toHaveLength(0);
+      expect(await events('managed_delivery_rejected')).toHaveLength(0);
+      expect(await task()).toEqual(before);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    "UPDATE task_leases SET lease_until=NOW() WHERE task_id=$1",
+    "INSERT INTO task_events(task_id,event_type) VALUES($1,'owner_stop')",
+    "INSERT INTO callback_queue(task_id) VALUES($1)",
+    "INSERT INTO task_runs(task_id,run_id,status) VALUES($1,gen_random_uuid()::text,'running')",
+  ])('外部核验期间授权或运行变化时不得结单 %s', async sql => {
+    const { recover, readPr, task } = await fixture();
+    const before = await task();
+    await expect(recover({ readPr: async url => {
+      await database().query(sql, [before.result.ship_candidate.task_id]);
+      return readPr(url);
+    } })).rejects.toMatchObject({ code: expect.stringMatching(/^VERIFIED_MERGE_/) });
+    expect(readPr).toHaveBeenCalledOnce();
+    expect(await task()).toEqual(before);
+  });
+
   it('旧进程仍在运行时不触发验收', async () => {
     const { recover, readPr, inspect } = await fixture();
     await expect(recover({ inspect: async input => ({ ...await inspect(input), status: 'running' }) }))
       .rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_EXIT_UNCONFIRMED' });
     expect(readPr).not.toHaveBeenCalled();
+  });
+
+  it('内服请求验收原候选，重复提交只读回已有回执', async () => {
+    const { createCodingMergeGateRouter } = await import('../../routes/coding-merge-gate.js');
+    const { id, managedRecovery, resume, inspect, readPr } = await fixture();
+    const app = express().use(express.json()).use(createCodingMergeGateRouter({
+      pool: database(), reconcileMerge: options => resume(options),
+    }));
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'fixture-only');
+    try {
+      for (const replay of [false, true]) {
+        const { body } = await request(app).post('/reconcile').set('X-Internal-Token', 'fixture-only')
+          .send({ task_id: id, managed_recovery: managedRecovery }).expect(200);
+        expect(body).toMatchObject({ status: 'completed', replay, receipt: { task_id: id, managed_recovery: managedRecovery } });
+      }
+      expect(inspect).toHaveBeenCalledOnce();
+      expect(readPr).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('已预约但结果未知时，即使冷却期已过也只查证', async () => {
+    const { id, managedRecovery, recover, inspect, task } = await fixture();
+    await database().query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
+      VALUES($1,'managed_delivery_recovery_attempt',$2,NOW()-interval '3 minutes')`,
+    [id, { ...managedRecovery, retry: true, deferred_count: 1 }]);
+    await expect(recover()).rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_RETRY_PENDING' });
+    expect(inspect).not.toHaveBeenCalled();
+    expect((await task()).status).toBe('in_progress');
   });
 
   it('并发接续仅验收一次，保留候选并读回交接', async () => {

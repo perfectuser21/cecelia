@@ -19,6 +19,7 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
   const finish = finishRun ?? (await import('./task-run.js')).finishRun;
   const emitRunEvent = emit ?? (await import('../event-bus.js')).emit;
   const events = [];
+  let freshExit;
   const result = await transact(pool, async db => {
     const current = await load(db, taskId, true);
     if (!current || !isDeepStrictEqual(binding(current, { allowCandidate: true }), identity)
@@ -33,6 +34,7 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
     if (pendingDelivery) {
       const { recordPendingCodingExit } = await import('./task-run.js');
       await recordPendingCodingExit(db, record);
+      freshExit = { launch: current.coding_launch, receipt: record, candidate: current.result.ship_candidate };
     } else {
       const finished = await finish({ runId: identity.run_id, status: 'failed', exitCode: receipt.exit_code,
         artifacts: current.artifacts, error: 'managed_coding_worker_exited', result: { managed_coding_exit: record } },
@@ -46,7 +48,7 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
   if (result.status === 'released' && task.payload?.director_request === true) {
     const reconcile = reconcileMerge ?? (await import('./verified-merge-reconciliation.js')).reconcileVerifiedMerge;
     try {
-      const delivery = await reconcile({ pool, taskId, managedDelivery: true });
+      const delivery = await reconcile({ pool, taskId, managedDelivery: true, freshExit });
       return { ...result, delivery };
     } catch (error) {
       return { ...result, delivery: { status: 'deferred', reason: error.code ?? 'VERIFIED_MERGE_MANAGED_UNAVAILABLE' } };

@@ -7,6 +7,7 @@ import { getActivePolicy, getWorkingMemory, getTopTasks, getRecentDecisions, IDE
 import websocketService, { WS_EVENTS } from '../websocket.js';
 import { EXPECTED_SCHEMA_VERSION } from '../selfcheck.js';
 import { parseTaskListQuery } from '../lib/task-list-query.js';
+import { attachManagedDelivery } from '../lib/managed-delivery-status.js';
 
 const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url)));
 const router = Router();
@@ -341,11 +342,13 @@ router.get('/tasks', async (req, res) => {
       params.push(limit, offset);
 
       const result = await pool.query(query, params);
+      await attachManagedDelivery(pool, result.rows);
       return res.json(result.rows);
     }
 
     // Default behavior: use getTopTasks
     const tasks = offset > 0 ? await getTopTasks(limit, offset) : await getTopTasks(limit);
+    await attachManagedDelivery(pool, tasks);
     res.json(tasks);
   } catch (err) {
     console.error('[GET /api/brain/tasks] 查询失败:', err.message);

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { recheckLegacyExit, legacyExitStillMatches } from './legacy-managed-delivery.js';
+import { reserveManagedDelivery, checkManagedReservation, confirmManagedExit, recoveryIdentity } from './managed-delivery-recovery.js';
 import { createRequire } from 'node:module';
 import { lockBlockedMerge } from './blocked-merge-authority.js';
 import { blockedHandoff, prepareBlockedMerge, verifyBlockedSnapshot, verifyHost, verifyBlockedReplay } from './blocked-merge-evidence.js';
@@ -35,9 +36,9 @@ async function rejectManaged(pool, taskId, code, detail = {}) {
   throw error;
 }
 
-async function verifyManagedDelivery(pool, task, { lock = false, inspect, legacyCandidate, snapshot } = {}) {
+async function verifyManagedDelivery(pool, task, { lock = false, inspect, legacyCandidate, snapshot, explicit, freshExit } = {}) {
   const refuse = (code, detail) => {
-    if (!lock) return rejectManaged(pool, task.id, code, detail);
+    if (!lock && !explicit && !freshExit) return rejectManaged(pool, task.id, code, detail);
     reject(code);
   };
   const runId = task.payload?.current_run_id;
@@ -51,7 +52,9 @@ async function verifyManagedDelivery(pool, task, { lock = false, inspect, legacy
   if (!staticValid) return refuse('VERIFIED_MERGE_MANAGED_TASK_INELIGIBLE');
   const { rows } = await pool.query(`
     SELECT t.claimed_at::text AS claim_epoch, r.context->'coding_launch' AS launch,
-      r.result->'managed_coding_exit' AS receipt,
+      r.result->'managed_coding_exit' AS receipt, t.pr_url,
+      EXISTS(SELECT 1 FROM task_events WHERE task_id=t.id AND event_type IN
+        ('managed_delivery_deferred','managed_delivery_rejected','managed_delivery_recovery_attempt')) AS prior_delivery,
       EXISTS(SELECT 1 FROM task_runs other WHERE other.task_id=t.id AND other.run_id IS DISTINCT FROM r.run_id
         AND (other.ended_at IS NULL OR other.status NOT IN ('success','failed','timeout','cancelled'))) AS other_run,
       EXISTS(SELECT 1 FROM callback_queue WHERE task_id=t.id AND processed_at IS NULL) AS callback_pending,
@@ -88,27 +91,34 @@ async function verifyManagedDelivery(pool, task, { lock = false, inspect, legacy
     return refuse('VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID');
   }
   if (receipt == null) reject('VERIFIED_MERGE_MANAGED_EXIT_PENDING');
+  if ((explicit || freshExit) && legacy) reject('VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID');
   if (legacyCandidate !== undefined && (!legacy || !isDeepStrictEqual(candidate, legacyCandidate))) {
     reject('VERIFIED_MERGE_SNAPSHOT_CHANGED');
   }
   if (!receiptValid) return refuse('VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID');
-  if (callbackPending && !otherRun && !stopped && !leaseConflict) {
-    reject('VERIFIED_MERGE_MANAGED_CALLBACK_PENDING');
-  }
   if (otherRun || callbackPending || stopped || leaseConflict) {
-    return refuse('VERIFIED_MERGE_MANAGED_CONFLICT', {
+    const pending = callbackPending && !otherRun && !stopped && !leaseConflict;
+    const code = pending ? 'VERIFIED_MERGE_MANAGED_CALLBACK_PENDING' : 'VERIFIED_MERGE_MANAGED_CONFLICT';
+    if (!legacy && !lock && rows[0].prior_delivery) throw Object.assign(new Error(code), { code, managedAudited: true });
+    if (pending) reject(code);
+    return refuse(code, {
       other_run: otherRun, callback_pending: callbackPending, stopped, lease_conflict: leaseConflict,
     });
   }
   if (lock) {
-    if (legacy !== Boolean(snapshot) || (legacy && !await legacyExitStillMatches(pool, task, launch, receipt, snapshot))) {
-      reject('VERIFIED_MERGE_SNAPSHOT_CHANGED');
-    }
-  } else if (legacy) {
+    if ((!legacy && rows[0].pr_url != null && rows[0].pr_url !== candidate.pr_url)
+      || !isDeepStrictEqual(launch, snapshot.launch)
+      || !isDeepStrictEqual(receipt, snapshot.receipt)) reject('VERIFIED_MERGE_SNAPSHOT_CHANGED');
+    if (legacy && !await legacyExitStillMatches(pool, task, launch, receipt, snapshot)) reject('VERIFIED_MERGE_SNAPSHOT_CHANGED');
+    if (!legacy) await checkManagedReservation(pool, task.id, snapshot.attempt);
+    return;
+  }
+  if (legacy) {
     const proof = await recheckLegacyExit(pool, task, launch, receipt, inspect);
     if (!proof) return refuse('VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID');
     return proof;
   }
+  return reserveManagedDelivery(pool, task, launch, receipt, freshExit);
 }
 
 function identity(task, evidence) {
@@ -138,7 +148,7 @@ function replay(task) {
 async function reconcileVerifiedMergeInner({
   pool,
   taskId, history, historyGrant = grants[taskId],
-  managedDelivery = false, inspect, legacyCandidate,
+  managedDelivery = false, inspect, legacyCandidate, managedRecovery, freshExit, audit,
   verifyDelivery = checkCodingDelivery, verifyDirector, verifyRuntime = verifyDirectorRuntime,
   readIndependent = readIndependentE2E,
   readPr = readCompletionPr,
@@ -147,12 +157,17 @@ async function reconcileVerifiedMergeInner({
 } = {}) {
   if (!pool?.query || !pool?.connect || !UUID.test(taskId ?? '')) throw new TypeError('valid taskId and pool are required');
   const historical = history !== undefined;
+  const explicit = managedRecovery !== undefined;
+  if (explicit && (!managedDelivery || historical || freshExit || !managedRecovery)) throw new TypeError('invalid managed recovery');
   const direct = historical && historyGrant?.direct;
   const original = (await pool.query(
     'SELECT tasks.*, claimed_at::text AS claimed_at FROM tasks WHERE id=$1', [taskId],
   )).rows[0];
   if (!original) reject('VERIFIED_MERGE_TASK_MISSING');
   const prior = replay(original);
+  if (explicit && !isDeepStrictEqual(managedRecovery, prior ? prior.receipt.managed_recovery : recoveryIdentity(original))) {
+    reject('VERIFIED_MERGE_MANAGED_IDENTITY_MISMATCH');
+  }
   if (prior) {
     if (historical || ['blocked', 'queued'].includes(prior.receipt.source_status)) {
       const { receipt } = prior;
@@ -170,7 +185,9 @@ async function reconcileVerifiedMergeInner({
     return prior;
   }
   const initial = historical ? prepareBlockedMerge(original, historyGrant, history) : original;
-  const snapshot = managedDelivery && await verifyManagedDelivery(pool, initial, { inspect, legacyCandidate });
+  const snapshot = managedDelivery && await verifyManagedDelivery(pool, initial, { inspect, legacyCandidate, explicit, freshExit });
+  audit.attempt = snapshot?.attempt;
+  if (audit.attempt?.retry) await confirmManagedExit(pool, snapshot, inspect);
   const shipping = usesShippingEvidence(initial.result);
   const evidence = shipping ? readShippingEvidence(initial) : null;
   const complete = shipping ? evidence?.pending_criteria.length === 0
@@ -207,7 +224,8 @@ async function reconcileVerifiedMergeInner({
     contract_version: 'verified-merge-reconciliation/v1',
     task_id: taskId,
     source_status: original.status,
-    ...(snapshot && { legacy_exit_reverified: true }),
+    ...(snapshot && !snapshot.attempt && { legacy_exit_reverified: true }),
+    ...(explicit && { managed_recovery: managedRecovery }),
     source_error: direct ? 'expired_requeued' : historical ? 'PR_MERGE_UNVERIFIED'
       : managedDelivery ? 'managed_coding_exit' : 'orphan_detected',
     repo: expected.repo,
@@ -250,6 +268,7 @@ async function reconcileVerifiedMergeInner({
       await verifyManagedDelivery(client, initial, { lock: true, snapshot });
       Object.assign(mergeResult, await directorCompletion(initial, observed, mergeResult, verifyDirector,
         { recoverManagedHandoff: true, db: client }));
+      if (snapshot.attempt?.retry) await verifyManagedDelivery(client, initial, { lock: true, snapshot });
     }
     let recovery;
     if (historical) {
@@ -285,7 +304,8 @@ async function reconcileVerifiedMergeInner({
       },
       mergeResult,
       where: {
-        sql: 'payload IS NOT DISTINCT FROM $1::jsonb AND result IS NOT DISTINCT FROM $2::jsonb',
+        sql: 'payload IS NOT DISTINCT FROM $1::jsonb AND result IS NOT DISTINCT FROM $2::jsonb'
+          + (snapshot?.attempt?.retry ? ' AND EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=tasks.id AND l.lease_until>clock_timestamp())' : ''),
         params: [JSON.stringify(initial.payload), JSON.stringify({ ...initial.result, ...(direct && { ship_terminal: original.result.ship_terminal }) })],
       },
       returning: ['result', 'pr_url', 'pr_status', 'pr_merged_at', 'completed_at'],
@@ -310,15 +330,19 @@ async function reconcileVerifiedMergeInner({
 }
 
 export async function reconcileVerifiedMerge(options = {}) {
+  const audit = { enabled: options.managedDelivery && options.managedRecovery === undefined && !options.freshExit };
   try {
-    return await reconcileVerifiedMergeInner(options);
+    return await reconcileVerifiedMergeInner({ ...options, audit });
   } catch (error) {
-    if (options.managedDelivery && !error.managedAudited && options.pool?.query && UUID.test(options.taskId ?? '')) {
-      await options.pool.query(
-        `INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,$2,$3::jsonb,NOW())`,
-        [options.taskId, managedDeliveryEventType(error),
-          JSON.stringify({ code: error.code ?? 'VERIFIED_MERGE_MANAGED_UNAVAILABLE' })],
-      ).catch(() => {});
+    if ((audit.enabled || audit.attempt) && !error.managedAudited && options.pool?.query && UUID.test(options.taskId ?? '')) {
+      const params = [options.taskId, managedDeliveryEventType(error),
+        JSON.stringify({ code: error.code ?? 'VERIFIED_MERGE_MANAGED_UNAVAILABLE' })];
+      const { attempt } = audit;
+      if (attempt) params.push(attempt.claimer, attempt.claim_epoch, attempt.run_id, attempt.head_sha);
+      await options.pool.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
+        SELECT $1::uuid,$2,$3::jsonb,NOW() ${attempt ? `FROM tasks WHERE id=$1 AND status='in_progress'
+          AND claimed_by=$4 AND claimed_at=$5 AND payload->>'current_run_id'=$6
+          AND result#>>'{ship_candidate,head_sha}'=$7` : ''}`, params).catch(() => {});
     }
     throw error;
   }
