@@ -36,6 +36,7 @@ for arg do
   case "$arg" in branch=*) branch=\${arg#branch=} ;; esac
 done
 echo "gh $branch" >> "$TRACE"
+[ -n "$branch" ] || exit 1
 case "$branch" in
   cp-janitor-orphan) exit 1 ;;
   cp-auth) exit 4 ;;
@@ -43,6 +44,8 @@ case "$branch" in
   cp-invalid) echo '{'; exit 0 ;;
   cp-wrong) repo=example/other ;;
   cp-error) echo '{"errors":[{}],"data":{"repository":{"nameWithOwner":"perfectuser21/cecelia","pullRequests":{"totalCount":0}}}}'; exit 0 ;;
+  cp-duplicate) count='1,"totalCount":0' ;;
+  cp-invalid-number) count='0,"extra":NaN' ;;
   cp-open) count=1 ;;
   cp-false) count=false ;;
   cp-slow) exec sleep 20 ;;
@@ -108,7 +111,7 @@ test('精确识别已合并分支，预览无删除，应用后重跑为空', t 
 
 test('开放 PR、无授权、空响应、错误仓、异常数据与超时均不删除', t => {
   const f = fixture(t);
-  const names = ['auth', 'empty', 'invalid', 'wrong', 'error', 'false', 'slow'];
+  const names = ['auth', 'empty', 'invalid', 'wrong', 'duplicate', 'invalid-number', 'error', 'false', 'slow'];
   for (const name of [...names, 'open']) f.git('branch', 'cp-' + name);
   const before = f.git('show-ref');
   const {output, calls} = f.daily(true);
