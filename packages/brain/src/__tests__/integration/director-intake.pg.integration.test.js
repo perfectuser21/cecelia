@@ -1,3 +1,5 @@
+import { assertDispatchRoutingReceipt } from '../../lib/dispatch-receipt-authority.js';
+import { directorRequestOptions } from '../../workflow-foundation/director.js';
 import { verifyMachineAuthority } from './director-machine-cases.js';
 import { reservedRequestId, verifyF1Dispatch } from './director-f1-cases.js';
 import { randomUUID } from 'node:crypto';
@@ -325,24 +327,36 @@ it('无规划或无权时不派编码，授权编程沿原地图入队且依赖�
   [local, foreign, area_id, project_id, otherProject]);
   expect(await send('coding', { depends_on: [foreign] })).toMatchObject({ reason: 'dependency_denied' });
   expect(tick).not.toHaveBeenCalled();
+  fixture.env.DIRECTOR_CODING_REASONING_BY_TYPE = JSON.stringify({ general: 'xhigh' });
   const input = { request_id: randomUUID(), depends_on: [local], model: 'gpt-6.1-terra', reasoning_effort: 'high' };
   const created = await send('coding', input);
   expect(created).toMatchObject({ outcome: 'queued' });
   const row = (await pool.query('SELECT * FROM tasks WHERE id=$1', [created.task_id])).rows[0];
   expect(row).toMatchObject({ project_id, area_id, task_type: 'codex_dev', status: 'queued',
     payload: { map_scope: ['F1'], base_sha: repository.head, depends_on: [local], model: 'gpt-6.1-terra', reasoning_effort: 'high' } });
+  const receipt = (await pool.query('SELECT * FROM work_routing_receipts WHERE id=$1', [row.payload.routing_receipt_id])).rows[0];
+  expect(assertDispatchRoutingReceipt(row, receipt)).toBe(true);
+  expect(receipt.evidence.director_model_selection).toEqual({ model: 'gpt-6.1-terra', reasoning_effort: 'high', coding_task_type: 'general' });
+  expect(() => assertDispatchRoutingReceipt({ ...row, payload: { ...row.payload, reasoning_effort: 'xhigh' } }, receipt)).toThrow('route_violation');
+  expect(directorRequestOptions(row.payload)).toEqual({ model: 'gpt-6.1-terra', reasoning_effort: 'high' });
+  expect(directorRequestOptions({ ...row.payload, reasoning_effort: 'medium' })).toBeNull();
   expect(tick.mock.calls).toEqual([['dispatch-wake']]);
   expect(await send('coding', input)).toMatchObject({ outcome: 'duplicate', task_id: created.task_id });
   expect(tick).toHaveBeenCalledTimes(1);
   expect(await send('coding', { ...input, reasoning_effort: 'xhigh' })).toMatchObject({ outcome: 'unavailable', reason: 'request_conflict' });
   const deps = await call('get_task_dependencies', { project_id, task_id: created.task_id });
   expect(deps.items).toContainEqual(expect.objectContaining({ id: local, direction: 'blocked_by' }));
-  fixture.env.DIRECTOR_CODING_REASONING_BY_TYPE = JSON.stringify({ codex_dev: 'xhigh' });
-  const separate = await send('coding', { request_id: reservedRequestId, title: '其他项目复用请求号' });
+  fixture.env.DIRECTOR_CODING_REASONING_BY_TYPE = JSON.stringify({ feature: 'medium', review: 'xhigh' });
+  const separate = await send('coding', { request_id: reservedRequestId, title: '其他项目复用请求号', coding_task_type: 'review' });
   expect(separate).toMatchObject({ outcome: 'queued' });
   const { rows: [other] } = await pool.query('SELECT payload FROM tasks WHERE id=$1', [separate.task_id]);
   expect(other.payload.director_coding_scope.status).toBe('serial');
-  expect(other.payload).toMatchObject({ model: 'gpt-6.1-terra', reasoning_effort: 'xhigh' });
+  expect(other.payload).toMatchObject({ model: 'gpt-6.1-terra', reasoning_effort: 'xhigh', coding_task_type: 'review' });
+  const selectionReceipt = (await pool.query('SELECT * FROM work_routing_receipts WHERE id=$1', [other.payload.routing_receipt_id])).rows[0];
+  expect(selectionReceipt.evidence.director_model_selection.reasoning_effort).toBe('xhigh');
+  const { director_request_options: omittedOptions, ...tampered } = other.payload;
+  expect(omittedOptions).toEqual({ coding_task_type: 'review' });
+  expect(() => assertDispatchRoutingReceipt({ ...row, id: separate.task_id, payload: { ...tampered, reasoning_effort: 'medium' } }, selectionReceipt)).toThrow('route_violation');
   expect(tick).toHaveBeenCalledTimes(2);
   await pool.query(`CREATE TABLE allowed_titles (title text PRIMARY KEY);
     ALTER TABLE tasks ADD FOREIGN KEY (title) REFERENCES allowed_titles(title)

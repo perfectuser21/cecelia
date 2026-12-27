@@ -236,11 +236,11 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       decision.evidence = { ...decision.evidence, coding_investigation_task_id: request.parent_task_id,
         ...(targetScope && { toonflow_target_scope: targetScope }) };
     }
-    const { directorScope, machine } = options[trustedDirectorCodingScope] ?? {};
+    const { directorScope, machine, modelSelection } = options[trustedDirectorCodingScope] ?? {};
     if (directorScope !== undefined) {
       const directorIdentity = directorScope.status === 'frozen' && decision.repo === 'cecelia'
         ? { base_repo: 'perfectuser21/cecelia', base_ref: 'refs/heads/main' } : {};
-      decision.evidence = { ...decision.evidence, ...directorIdentity, director_coding_scope: directorScope };
+      decision.evidence = { ...decision.evidence, ...directorIdentity, director_coding_scope: directorScope, ...(modelSelection && { director_model_selection: modelSelection }) };
     }
     const task = request.task ?? {};
     // kind 真列（迁移 466，决策 df67a9d6）：调用方给了就校验后照写（Jev/人工判定优先），

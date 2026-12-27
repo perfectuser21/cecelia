@@ -165,12 +165,21 @@ describe('正式 Poteto Launcher',()=>{
       expect(args[args.indexOf('--model') + 1]).toBe('gpt-6.1-terra');
       expect(args).toContain('model_reasoning_effort="xhigh"');
     });
-    await fixture(async ({ requestFile, options, modelOutput, getBinding, setBinding, setWorkspaceShipping }) => {
-      setWorkspaceShipping({ model: 'gpt-6.1-terra' });
-      setBinding({ ...getBinding(), model: 'unapproved-fixture' });
-      expect(await legacy.exports.launchPoteto(requestFile, options)).toBe(1);
-      expect(existsSync(modelOutput)).toBe(false);
+    await fixture(async ({ requestFile, options, modelOutput, setWorkspaceShipping }) => {
+      setWorkspaceShipping({ model: 'old-fixture-model' });
+      await legacy.exports.launchPoteto(requestFile, options);
+      const args = JSON.parse(readFileSync(modelOutput, 'utf8')).args;
+      expect(args[args.indexOf('--model') + 1]).toBe('gpt-6.1-terra');
+      expect(args).toContain('model_reasoning_effort=\"medium\"');
     });
+    for (const patch of [{ model: 'unapproved-fixture' }, { model: null }, { reasoning_effort: false }]) {
+      await fixture(async ({ requestFile, options, modelOutput, getBinding, setBinding, setWorkspaceShipping }) => {
+        setWorkspaceShipping({ model: 'gpt-6.1-terra' });
+        setBinding({ ...getBinding(), ...patch });
+        expect(await legacy.exports.launchPoteto(requestFile, options)).toBe(1);
+        expect(existsSync(modelOutput)).toBe(false);
+      });
+    }
   });
   registeredProductCases(fixture, launchPoteto);
   it('Toonflow 正式 Shell 首轮使用产品锁的 dev、ship 和 Watchdog，子 shell 能验证隔离源', async () => {

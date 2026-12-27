@@ -26,7 +26,9 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
   const scripts = join(release, 'scripts');
   const bin = join(root, 'bin');
   for (const path of [dirname(controller), scripts, bin]) mkdirSync(path, { recursive: true });
-  copyFileSync(runner, controller);
+  writeFileSync(controller, readFileSync(runner, 'utf8').replace(
+    'if ! require_managed_model_hook; then', 'if ! printf \"x\\n\" >> \"$HOOK_CALLS\"; then'));
+
   for (const file of RECEIPT_FILES) {
     const target = join(release, 'packages/brain', file);
     mkdirSync(dirname(target), { recursive: true });
@@ -46,6 +48,8 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
   const managedArgs = join(root, 'managed.json');
   writeFileSync(managedArgs, JSON.stringify(['-c', 'default_permissions="fixture"', '-c', 'permissions={}']));
   const calls = join(root, 'prompts');
+  const hookCalls = join(root, 'hook-calls');
+  writeFileSync(hookCalls, '');
   const github = join(root, 'github');
   writeFileSync(calls, '');
   writeFileSync(github, '');
@@ -104,7 +108,7 @@ console.log(process.env.GITHUB_PR);
         }),
         POTETO_EXPECTED_RUN: legacy ? '' : 'original', POTETO_EXPECTED_OWNER: legacy ? '' : 'worker',
         CODEX_MAX_RETRIES: '2', BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`,
-        CALLS: calls, GITHUB_CALLS: github, REJECT_REMOTE: String(rejectRemote),
+        CALLS: calls, HOOK_CALLS: hookCalls, GITHUB_CALLS: github, REJECT_REMOTE: String(rejectRemote),
         GITHUB_PR: JSON.stringify({ number: 71, url, headRefName: branch, headRefOid: head, state: 'OPEN',
           isCrossRepository: false, ...remote }) },
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -117,7 +121,7 @@ console.log(process.env.GITHUB_PR);
     });
     const lines = path => readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
     const marker = calls + '.marker';
-    return { status, stderr, marker, methods, original: join(root, '.dev-mode.' + branch), lockPath: join(root, '.dev-lock.' + branch), prompts: lines(calls), github: lines(github) };
+    return { status, stderr, marker, methods, hookChecks: readFileSync(hookCalls, 'utf8').trim().split('\n').filter(Boolean).length, original: join(root, '.dev-mode.' + branch), lockPath: join(root, '.dev-lock.' + branch), prompts: lines(calls), github: lines(github) };
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -164,6 +168,7 @@ test('第一次交候选后中断，第二轮复用同一 PR 和验收', async t
   assert.doesNotMatch(marker, /^step_/m);
   assert.ok(result.prompts[1].includes(url));
   assertNativeDelivery(result.prompts[1]);
+  assert.equal(result.hookChecks, 2);
 });
 
 test('受管 Runner 在交候选后遇到 Brain 503，恢复同一 PR 且不重复运行', async t => {

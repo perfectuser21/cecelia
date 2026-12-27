@@ -68,7 +68,8 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
   try {
     for (const folder of [release,repo,worktrees,account,skills,home,config,runDir]) mkdirSync(folder,{mode:0o700,recursive:true});
     const files = {
-      [shellRunner]:readFileSync(join(source,shellRunner)), [authModule]:readFileSync(join(source,authModule)),
+      [shellRunner]:readFileSync(join(source,shellRunner), 'utf8').replace(
+        'if ! require_managed_model_hook; then', 'if false; then'), [authModule]:readFileSync(join(source,authModule)),
       '.skills-source.json':'{}',
       'scripts/skills-source.py':'# launcher fixture\n',
       'scripts/ensure-skills-source.sh': `set -e\ntest "$SKILLS_SOURCE_DIR" = ${JSON.stringify(skills)}\nmkdir -p "$1/.claude/skills/dev"\necho "固定开发方法" > "$1/.claude/skills/dev/SKILL.md"\n`,
