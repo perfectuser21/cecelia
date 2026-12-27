@@ -156,7 +156,7 @@ const requiredRuntimeChecks=[
   },
   {
     "name": "Verify Commander decisions and activity recovery",
-    "run": "node packages/brain/scripts/smoke/commander-foundation-smoke.mjs",
+    "run": "node packages/brain/scripts/smoke/commander-foundation-smoke.mjs\nnode packages/brain/scripts/smoke/commander-native-recovery-smoke.mjs\n",
     "env": {
       "TEST_DB_URL": "postgresql://onboarding_ci:onboarding_ci@127.0.0.1:5432/cecelia_scratch"
     },

@@ -179,7 +179,9 @@ jobs:
       - name: Verify Commander decisions and activity recovery
         env:
           TEST_DB_URL: postgresql://onboarding_ci:onboarding_ci@127.0.0.1:5432/cecelia_scratch
-        run: node packages/brain/scripts/smoke/commander-foundation-smoke.mjs
+        run: |
+          node packages/brain/scripts/smoke/commander-foundation-smoke.mjs
+          node packages/brain/scripts/smoke/commander-native-recovery-smoke.mjs
         if: '!cancelled()'
       - name: Verify bounded checker repair and host recovery
         env:

@@ -19,6 +19,7 @@ import {readPreflightDiagnostic} from './skill-tools-mcp.mjs';
 import {startHostHeartbeat} from './host-heartbeat.mjs';
 import {withDelegatedRunOwnership} from './delegated-run-ownership.mjs';
 import {bindWorkerAdb} from './activity-adb.mjs';
+import {nativeRecovery} from './native-recovery.mjs';
 import {runCodexWorkflowParent,frozenFile} from './codex-workflow-parent.mjs';
 import {runAgentsWorkflowParent} from './agents-workflow-parent.mjs';
 import {AGENTS_CLEANUP_BUDGET_MS} from '../../src/lib/openai-agents-cleanup.js';
@@ -33,7 +34,7 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
-const nativeLaunchFiles = ['capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','activity-progress-mcp.mjs','workflow-app-server.mjs','workflow-agent-bindings.mjs','workflow-agent-roles.mjs','agents-workflow-parent.mjs','agents-host-tool.mjs','../../src/lib/openai-agents-client.js','../../src/lib/openai-agents-cleanup.js','../../src/lib/openai-agents-worker-tool.js','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','run-review-policy.json','../../src/workflow-foundation/run-report.js','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
+const nativeLaunchFiles = ['native-recovery.mjs','capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','activity-progress-mcp.mjs','workflow-app-server.mjs','workflow-agent-bindings.mjs','workflow-agent-roles.mjs','agents-workflow-parent.mjs','agents-host-tool.mjs','../../src/lib/openai-agents-client.js','../../src/lib/openai-agents-cleanup.js','../../src/lib/openai-agents-worker-tool.js','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','run-review-policy.json','../../src/workflow-foundation/run-report.js','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
 export function agentsExecutionDeadline(jobDeadline,cleanupDeadline,now=Date.now()) {
   return Math.min(jobDeadline,cleanupDeadline-Math.min(AGENTS_CLEANUP_BUDGET_MS,Math.floor(Math.max(0,cleanupDeadline-now)/3)));
 }
@@ -77,7 +78,8 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
     delete process.env.OPENAI_AGENTS_API_KEY;
     if(typeof apiKey!=='string'||!apiKey.trim())throw Error('agents_api_key_unavailable');
   }
-  const agentRoot=openAgentRootControl(process.env.COMMANDER_AGENT_ROOT_SCOPE,run);
+  const rootScope=process.env.COMMANDER_AGENT_ROOT_SCOPE;
+  const agentRoot=openAgentRootControl(rootScope,run);
   const readbackVerifier=process.env.FOUNDATION_READBACK_VERIFIER_SHA256;
   delete process.env.COMMANDER_AGENT_ROOT_SCOPE;
   delete process.env.FOUNDATION_READBACK_VERIFIER_SHA256;
@@ -91,8 +93,22 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
       if((await pool.query('SELECT current_schema() AS schema')).rows[0].schema!==schema)
         throw Error('commander_action_schema_mismatch');
       const pin=file=>({path:file,sha256:profile.files[file]});
-      const executeParent=async(job,{deadlineMs})=>{
-        const runDir=path.dirname(manifestPath);
+      const runDir=path.dirname(manifestPath);
+      const actionStore=createCommanderActionStore(pool);
+      let recovery;
+      if(profile.commander.provider==='codex'){
+        try{recovery=await nativeRecovery({pool,store:actionStore,run,verify,runDir,
+          scope:agentRoot?JSON.parse(rootScope):null,readbackVerifier:readbackVerifier??null});}
+        catch(error){
+          if(!/^workflow_recovery_[a-z_]+$/.test(error.message))throw error;
+          await verify();
+          const output={task_id:run.task_id,run_id:run.run_id,status:'needs_review',business_pass:false,
+            reason:error.message,runtime_revision:run.runtime_revision,definition_sha256:run.definition_sha256};
+          durableWrite(resultPath,output);
+          return output;
+        }
+      }
+      const executeParent=async(job,{deadlineMs,checkpoint})=>{
         const {resource_provider:resourceEntry,result_verifier:verifierEntry}=profile.workflow_agent;
         const {codex_auth:auth,commander,agent_selection:agentSelection,...publishedProfile}=profile;
         if(agentSelection!==undefined && agentSelection?.workflow!==job.contract.workflow)
@@ -121,6 +137,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
             deadlineMs:agentsExecutionDeadline(job.deadline_ms,deadlineMs),cleanupDeadlineMs:deadlineMs,signal,workflowSkill:pin(profile.workflow_agent.workflow_skill),
             supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
           }) : await runCodexWorkflowParent({
+            checkpoint,registerServer:recovery.register,
             codex:{command:commander.codexBin,command_sha256:commander.codexBinSha256},
             codexAuth:auth,sourceDir:profile.cwd,runDir,agentSelection,
             taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources??profile.managed_resource_assignment,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
@@ -139,6 +156,11 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
           if(typeof channel?.close==='function')await channel.close();
         }
         const workflow_result=processReceipt.workflow_result??readWorkflowResult(runDir);
+        if(checkpoint){
+          if(!validWorkflowResult(workflow_result,job))throw Error('workflow_recovery_result_invalid');
+          if(workflow_result.status==='completed'&&(verifierEntry===undefined||Date.now()>=deadlineMs))
+            throw Error('workflow_recovery_verifier_required');
+        }
         if(workflow_result===undefined)return processReceipt;
         const result={...processReceipt,workflow_result};
         const remaining=deadlineMs-Date.now();
@@ -162,9 +184,16 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
             result.workflow_verification=workflow_verification;
         } catch {/* Missing or unverified business evidence keeps the original delivery pending. */}
         await verify();
+        if(checkpoint&&!result.workflow_verification)throw Error('workflow_recovery_verification_failed');
         return result;
       };
-      configureCommanderWorkflow({executeParent,run,revision:run.runtime_revision,verifySource:verify,actionStore:createCommanderActionStore(pool)});
+      const recoverParent=recovery&& (async(job,options)=>{
+        if(profile.workflow_agent.resource_provider!==undefined||profile.managed_resource_assignment!==undefined)
+          throw Error('workflow_recovery_resource_lease_unknown');
+        const checkpoint=await recovery.recover();
+        return executeParent(job,{...options,checkpoint});
+      });
+      configureCommanderWorkflow({executeParent,recoverParent,run,revision:run.runtime_revision,verifySource:verify,actionStore});
       DBOS.setConfig({name:'cecelia-commander-foundation',applicationVersion:run.runtime_revision,executorID:`commander-${run.run_id}`,
         systemDatabaseUrl:url,systemDatabaseSchemaName:dbosSchema});
       try {
