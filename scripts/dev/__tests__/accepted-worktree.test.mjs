@@ -86,6 +86,12 @@ for (const entry of ['dev', 'brain']) {
 const protections = {
   原单未知: f => rmSync(f.marker),
   未完成: f => { f.task.status = 'in_progress'; },
+  交接未完成: f => { f.task.result.handoff.not_done.push('待验'); },
+  不可信来源: f => f.git('remote', 'set-url', 'origin', 'https://github.com/other/cecelia'),
+  分支锁: f => writeFileSync(join(f.repo, '.git', 'refs', 'heads', branch + '.lock'), ''),
+  人工保留: f => writeFileSync(f.marker, 'human_hold: true\n', {flag: 'a'}),
+  进程查询失败: f => writeFileSync(join(f.bin, 'lsof'), '#!/bin/sh\nexit 1\n', {mode: 0o755}),
+  同级工作区引用: f => symlinkSync(join(f.wt, '.gitignore'), join(f.wt, '..', 'reference')),
   缺验收: f => { delete f.task.result.handoff; },
   尚有待验项: f => { f.task.result.ship_terminal.pending_criteria.push('待验'); },
   终态不匹配: f => { f.task.result.ship_terminal.head_sha = 'a'.repeat(40); },
