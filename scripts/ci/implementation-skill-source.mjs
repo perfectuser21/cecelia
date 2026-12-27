@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,realpathSync,readFileSync,lstatSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {readFixedLocalGitBlob,fixedLocalGit} from './fixed-local-git.mjs';
+import {parseWorkflowSkillPins} from './workflow-skill-pins.mjs';
 import {validateImplementationSnapshot} from '../../packages/brain/src/lib/implementation-ci-snapshot.js';
 import {PATROL_SCOPE,PATROL_REPO,validatePatrolSnapshot,canonical as patrolCanonical} from '../../packages/brain/src/lib/device-patrol-admission.js';
 import {join,resolve,dirname,isAbsolute} from 'node:path';
@@ -83,6 +84,15 @@ export function prepareImplementationSkillCache(root,repo,revisions,{snapshots=[
  for(const revision of business){
   let bytes;try{bytes=read(root,{revision,path:'.skills-source.json'},{allowMissing:true});}catch{fail('SKILL_CACHE_BUSINESS_OBJECT_OR_LOCK_UNAVAILABLE');}
   const lock=bytes===null?null:fixedLock(bounded(bytes),repo);locks.set(revision,lock);if(lock)selected.add(lock.revision);
+  // 仅为本次 Workspace 回归补齐对象。归档快照和来源绑定仍严格使用各自根锁。
+  if(lock&&repo==='perfectuser21/zenithjoy-workspace'&&revisions.includes(revision)){
+   const path='product-map/workflow-skill-sources.json';
+   const pinBytes=read(root,{revision,path},{allowMissing:true});
+   if(pinBytes!==null){
+    if(!fixedLocalGit(root,['ls-tree',revision,'--',path],{deadline,encoding:'utf8'}).startsWith('100644 blob '))fail('SKILL_CACHE_WORKFLOW_PINS_INVALID');
+    for(const sha of Object.values(parseWorkflowSkillPins(bounded(pinBytes))))selected.add(sha);
+   }
+  }
  }
  if(business.size+selected.size>16)fail('SKILL_CACHE_VERSION_LIMIT');
  for(const b of bindings){
