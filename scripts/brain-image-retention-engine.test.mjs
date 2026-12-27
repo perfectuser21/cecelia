@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createStore } from './brain-image-retention/storage.mjs';
 import { createRetentionEngine } from './brain-image-retention/engine.mjs';
+import { createDeploymentLedger } from './brain-image-retention/ledger.mjs';
+import { beginWithContentionRetry } from './brain-image-retention/begin.mjs';
 import { US_MACHINE_ID } from './brain-image-retention/policy.mjs';
 const image=n=>'sha256:'+String(n).repeat(64),GiB=2**30;
 async function setup(t){
@@ -13,11 +15,60 @@ async function setup(t){
  const store=createStore(root),now=Date.now(),state={ids:[1,2,3,4,5],removed:[],unknown:false,available:10*GiB};
  await store.withLock(lease=>store.save('ledger.json',{schema_version:1,generation:1,pending:null,successes:[1,2,3].map(n=>({deployment_id:randomUUID(),image_id:image(n),version:`1.0.${n}`,git_sha:'a'.repeat(40),confirmed_at:new Date(now-n*1000).toISOString()}))},lease));
  const docker={absent:async id=>!state.ids.some(n=>image(n)===id),snapshot:async()=>({machine_registry_id:US_MACHINE_ID,daemon_id:'daemon',docker_root_dir:'/mnt/data/docker',volume_dev:1,observed_at:new Date().toISOString(),
-  images:state.ids.map(n=>({id:image(n),tags:[`cecelia-brain:1.0.${n}`],digests:[],created_at:new Date(now-2*86400000).toISOString()})),
+  images:state.ids.map(n=>({id:image(n),git_sha:'a'.repeat(40),tags:[`cecelia-brain:1.0.${n}`],digests:[],created_at:new Date(now-2*86400000).toISOString()})),
   containers:[{id:'a'.repeat(64),image_id:image(1),name:'/cecelia-node-brain',running:true}],disk:{total_bytes:100*GiB,available_bytes:state.available}}),
   remove:async id=>{state.removed.push(id);if(!state.unknown){state.ids=state.ids.filter(n=>image(n)!==id);state.available+=6*GiB;}if(state.loseResponse)throw Error('lost response');}};
  const engine=createRetentionEngine({store,docker});return {store,docker,engine,state,run:randomUUID(),request:(plan,index=0)=>({run_id:plan.run_id,image_id:plan.images[index].id,intent_id:randomUUID(),task_id:randomUUID()})};
 }
+const deployment = () => ({ deployment_id: randomUUID(), version: '1.0.6', git_sha: 'e'.repeat(40) });
+
+test('空计划在返回前已结算，部署先于清理回读仍可开始，重读不重新挑选', async t => {
+  const x = await setup(t);
+  x.state.ids = [1, 2, 3];
+  const plan = await x.engine.plan(x.run);
+  assert.deepEqual(plan.images, []);
+  assert.equal(plan.status, 'skipped');
+  assert.deepEqual(await x.store.read(`plan-${x.run}.json`), plan);
+  assert.equal((await x.store.read('ledger.json')).cleanup_run_id ?? null, null);
+  const request = deployment();
+  await createDeploymentLedger(x).begin(request);
+  x.state.ids.push(4, 5);
+  assert.deepEqual(await x.engine.plan(x.run), plan);
+  assert.deepEqual(await x.engine.finishPlan(x.run), { run_id: x.run, status: 'skipped', freed_bytes: 0 });
+  assert.deepEqual((await x.store.read('ledger.json')).pending.request, request);
+  assert.deepEqual(x.state.removed, []);
+});
+
+test('真实清理持有预约时发布不写账，原清理收口后同一请求可按既有退避继续', async t => {
+  const x = await setup(t);
+  const plan = await x.engine.plan(x.run);
+  assert.equal(plan.images.length, 2);
+  const ledger = createDeploymentLedger(x), request = deployment();
+  const before = await x.store.read('ledger.json');
+  await assert.rejects(ledger.begin(request), { code: 'IMAGE_RETENTION_BUSY' });
+  assert.deepEqual(await x.store.read('ledger.json'), before);
+  assert.equal(await x.store.read(`deployment-${request.deployment_id}.json`), null);
+  let waits = 0;
+  const row = await beginWithContentionRetry(ledger, request, {
+    sleep: async () => {
+      waits++;
+      assert.equal((await x.engine.finishPlan(x.run)).status, 'skipped');
+    },
+  });
+  assert.equal(waits, 1);
+  assert.deepEqual(row.request, request);
+  assert.deepEqual(x.state.removed, []);
+});
+
+test('无法核实的清理标记不按过期或空计划释放', async t => {
+  const x = await setup(t);
+  const before = { ...await x.store.read('ledger.json'), cleanup_run_id: randomUUID() };
+  await x.store.withLock(lease => x.store.save('ledger.json', before, lease));
+  await assert.rejects(beginWithContentionRetry(createDeploymentLedger(x), deployment(), { waitMs: 0 }),
+    { code: 'IMAGE_RETENTION_BUSY_TIMEOUT' });
+  assert.deepEqual(await x.store.read('ledger.json'), before);
+});
+
 test('同run持久最多两项，精确删除/真实容量证明/同intent恢复不重删',async t=>{
  const x=await setup(t),plan=await x.engine.plan(x.run);assert.equal(plan.images.length,2);const a=x.request(plan);
  const receipt=await x.engine.execute(a);assert.equal(receipt.status,'success');assert.equal(receipt.evidence.absent,true);
