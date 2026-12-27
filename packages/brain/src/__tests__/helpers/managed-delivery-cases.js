@@ -202,6 +202,22 @@ export function managedDeliveryCases(database, delivery) {
     expect((await task()).status).toBe('in_progress');
   });
 
+  it('预约后原租约过期应记录本次延期，原租约恢复并冷却后可以接续', async () => {
+    const { id, recover, events, readPr } = await fixture({ count: 0 });
+    await expect(recover({ readPr: async url => {
+      await database().query('UPDATE task_leases SET lease_until=NOW() WHERE task_id=$1', [id]);
+      return readPr(url);
+    } })).rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_LEASE_REQUIRED' });
+    const [{ payload }] = await events('managed_delivery_recovery_attempt');
+    expect(await events('managed_delivery_deferred')).toEqual([
+      { payload: { code: 'VERIFIED_MERGE_MANAGED_LEASE_REQUIRED', attempt_id: payload.attempt_id } },
+    ]);
+    await database().query("UPDATE task_leases SET lease_until=NOW()+interval '1 hour' WHERE task_id=$1", [id]);
+    await expect(recover()).rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_RETRY_PENDING' });
+    await database().query("UPDATE task_events SET created_at=NOW()-interval '3 minutes' WHERE task_id=$1", [id]);
+    await expect(recover()).resolves.toMatchObject({ status: 'completed' });
+  });
+
   it('并发接续仅验收一次，保留候选并读回交接', async () => {
     const { recover, task, events, inspect, verifyDirector } = await fixture();
     const before = await task();
