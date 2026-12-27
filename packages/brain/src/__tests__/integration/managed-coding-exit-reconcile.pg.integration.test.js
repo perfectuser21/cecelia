@@ -62,7 +62,7 @@ it('并发对账同一已退出运行，仅提交一次终态和回执', async (
   ]);
   expect(outputs.filter(x => x.status === 'failed')).toHaveLength(1);
   const task = (await pool.query('SELECT status,result,claimed_by FROM tasks WHERE id=$1', [taskId])).rows[0];
-  expect(task).toEqual({ status: 'in_progress', claimed_by: 'owner', result: {} });
+  expect(task).toEqual({ status: 'blocked', claimed_by: 'owner', result: {} });
   const run = (await pool.query('SELECT status,ended_at,result FROM task_runs WHERE run_id=$1', [runId])).rows[0];
   expect(run).toMatchObject({ status: 'failed',
     result: { managed_coding_exit: { task_id: taskId, run_id: runId, exit_code: 1, claimed_by: 'owner' } } });
