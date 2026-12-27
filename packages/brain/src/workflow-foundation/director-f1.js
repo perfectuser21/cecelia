@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { pathOwnedCapabilities } from '../map/path-ownership.js';
 import { digest } from '../orchestrator/commander-decision.js';
+import { automaticF1Domain } from './director-f1-domains.js';
 import { freezeDirectorScope, F1_RESOLVER } from './director-scope.js';
 
 const repo = 'perfectuser21/cecelia';
@@ -18,8 +19,13 @@ const approved = Object.freeze({
   }),
 });
 
-export function isF1Request(request) {
+export function isLegacyF1Request(request) {
   return request?.area_id === area && request.project_id === project && Object.hasOwn(approved, request.request_id);
+}
+
+export function isF1Request(request) {
+  return isLegacyF1Request(request) || (request?.area_id === area && request.project_id === project
+    && Boolean(automaticF1Domain(request)));
 }
 
 async function centralRepository(db) {
@@ -39,8 +45,10 @@ export async function resolveF1Scope(db, request, grant) {
   if (!isF1Request(request) || grant?.area_id !== area || grant.project_id !== project
     || grant.coding?.map_node !== 'F1' || !(Date.parse(grant.expires_at) > Date.now())) return null;
   const entry = approved[request.request_id];
+  const domain = entry ? null : automaticF1Domain(request);
   if (Object.entries(grant.coding.request_map_nodes ?? {}).some(([id, node]) => Object.hasOwn(approved, id) || node === 'F1')
-    || digest(request) !== entry.requestHash || !await centralRepository(db)) return null;
+    || (!entry && Object.hasOwn(grant.coding.request_map_nodes ?? {}, request.request_id))
+    || (entry && digest(request) !== entry.requestHash) || !await centralRepository(db)) return null;
 
   const { rows: [projection] } = await db.query(`SELECT p.scope_key,p.id AS projection_run_id,p.projection_digest,p.manifest_version_id,
       p.manifest_digest,m.manifest->'capabilities' AS capabilities
@@ -57,9 +65,20 @@ export async function resolveF1Scope(db, request, grant) {
     if (!cap || !isDeepStrictEqual(attributes?.path_prefixes, cap.path_prefixes ?? [])
       || !isDeepStrictEqual(attributes?.exact_paths, cap.exact_paths ?? [])) return null;
   }
-  const owners = pathOwnedCapabilities(entry.path, rows);
-  if (owners.length !== 1 || owners[0].node_key !== 'F1') return null;
+  const exact = entry ? [entry.path] : domain.exact_paths;
+  const prefixes = entry ? [] : domain.path_prefixes;
+  for (const path of [...exact, ...prefixes.map(prefix => `${prefix}scope-probe`)]) {
+    const owners = pathOwnedCapabilities(path, rows);
+    if (owners.length !== 1 || owners[0].node_key !== 'F1') return null;
+  }
+  for (const node of rows.filter(node => node.node_key !== 'F1')) {
+    const paths = node.attributes?.exact_paths ?? [];
+    const otherPrefixes = node.attributes?.path_prefixes ?? [];
+    if (paths.some(path => prefixes.some(prefix => path.startsWith(prefix)))
+      || otherPrefixes.some(path => prefixes.some(prefix => path.startsWith(prefix)))) return null;
+  }
   const { projection_run_id, projection_digest, manifest_version_id, manifest_digest } = projection;
   if (!projection_run_id || !projection_digest || !manifest_version_id || !manifest_digest) return null;
-  return freezeDirectorScope(request, 'F1', [entry.path], projection, F1_RESOLVER);
+  return freezeDirectorScope(request, 'F1', [...exact], projection, F1_RESOLVER,
+    domain ? { path_prefixes: [...prefixes], domain: domain.name, domain_version: 1 } : {});
 }

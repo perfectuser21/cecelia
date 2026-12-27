@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { digest } from '../orchestrator/commander-decision.js';
 import { directorCodingAdmission, directorRequestOptions } from '../workflow-foundation/director.js';
+import { f1ScopedBranch } from '../workflow-foundation/director-f1-domains.js';
 import { resolveF1Scope } from '../workflow-foundation/director-f1.js';
 
 export async function currentF1Scope(db, task, route) {
@@ -27,7 +28,8 @@ export async function currentF1Scope(db, task, route) {
   const options = directorRequestOptions(p);
   if (!options) return null;
   const request = { kind: 'coding', request_id, area_id, project_id, title, goal, depends_on: p.depends_on, ...options };
-  if (digest(request) !== p.director_request_hash) return null;
+  if (digest(request) !== p.director_request_hash
+    || (p.director_coding_scope?.domain_version === 1 && p.branch !== f1ScopedBranch(request, p.director_coding_scope))) return null;
   const { grant } = await directorCodingAdmission(db, request, process.env, true);
   const current = await resolveF1Scope(db, request, grant);
   return isDeepStrictEqual(current, p.director_coding_scope) ? current : null;

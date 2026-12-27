@@ -1,3 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import express from 'express';
+import httpRequest from 'supertest';
+import { registerTaskReadRoutes } from '../../routes/task-read-routes.js';
+import { readLatestDispatchRoutingReceipt } from '../../lib/dispatch-receipt-authority.js';
 import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
 import { claimDispatchCandidate } from '../../lib/project-dispatch.js';
 import { expect, it, vi } from 'vitest';
@@ -203,4 +208,82 @@ export async function verifyF1Dispatch(fixture, repository, enableManagedCodingD
   expect(await claim(second)).toBe(1);
   const claimed = await pool.query("SELECT id FROM tasks WHERE project_id=$1 AND claimed_by='fixture-worker'", [project_id]);
   expect(claimed.rows.map(row => row.id).sort()).toEqual(ids.sort());
+}
+
+export async function verifyAutomaticF1Dispatch(fixture, repository, enableManagedCodingDispatch) {
+  const { pool, env } = fixture;
+  await pool.query("INSERT INTO areas(id,name) VALUES($1,'隔离部门')", [area_id]);
+  await pool.query("INSERT INTO projects(id,name,area_id) VALUES($1,'隔离项目',$2)", [project_id, area_id]);
+  await projectF1(fixture, repository.head, repository.path);
+  await enableManagedCodingDispatch(pool);
+  env.DIRECTOR_INTAKE_WRITE = '1';
+  env.DIRECTOR_PROJECT_ROUTES = JSON.stringify([{ ...grant, workflows: [] }]);
+  vi.stubEnv('DIRECTOR_INTAKE_WRITE', env.DIRECTOR_INTAKE_WRITE);
+  vi.stubEnv('DIRECTOR_PROJECT_ROUTES', env.DIRECTOR_PROJECT_ROUTES);
+  const goals = [
+    ['补充 CI 复合编辑事件的回归测试', '补充 CI 复合编辑事件的回归测试，覆盖同时修改目标分支与标题正文的场景。'],
+    ['补充工作树每日回收开关异常值的回归测试', '补充工作树每日回收开关异常值的回归测试，在隔离夹具下验证 true、01 等异常值仍保留。'],
+  ];
+  const tasks = [];
+  for (const [title, goal] of goals) {
+    const request = { kind: 'coding', request_id: randomUUID(), area_id, project_id, title, goal, depends_on: [],
+      model:'gpt-6.1-terra', reasoning_effort:'medium', coding_task_type:'test' };
+    const result = (await fixture.request('/workflow-foundation/director/requests', request)).body;
+    expect(result).toMatchObject({ outcome: 'queued' });
+    const { rows: [task] } = await pool.query('SELECT * FROM tasks WHERE id=$1', [result.task_id]);
+    expect(task.payload.director_coding_scope.status).toBe('frozen');
+    expect(task.payload).toMatchObject({model:'gpt-6.1-terra',reasoning_effort:'medium',coding_task_type:'test'});
+    tasks.push(task);
+  }
+  expect(tasks.map(task => task.payload.director_coding_scope.domain)).toEqual(['ci_tests', 'worktree_tests']);
+  expect(tasks[0].payload.branch).toMatch(/^cp-f1scope-v1-ci_tests-[a-f0-9]{16}$/);
+  expect(tasks[1].payload.branch).toMatch(/^cp-f1scope-v1-worktree_tests-[a-f0-9]{16}$/);
+  const [first, second] = tasks.map(task => task.payload.director_coding_scope.exact_paths);
+  expect(first.length).toBeGreaterThan(0);
+  expect(second.length).toBeGreaterThan(0);
+  expect(first.filter(path => second.includes(path))).toEqual([]);
+  const candidate = await selectNextDispatchableTask(null, []);
+  expect(tasks.map(task => task.id)).toContain(candidate.id);
+  expect((await claimDispatchCandidate(pool, candidate, 'fixture-worker')).rowCount).toBe(1);
+  const next = await selectNextDispatchableTask(null, []);
+  expect(next.id).not.toBe(candidate.id);
+  expect(tasks.map(task => task.id)).toContain(next.id);
+  expect((await claimDispatchCandidate(pool, next, 'fixture-worker-2')).rowCount).toBe(1);
+  const submit = async (title, goal, depends_on = []) => {
+    const request = { kind:'coding', request_id:randomUUID(), area_id, project_id, title, goal, depends_on };
+    const result = (await fixture.request('/workflow-foundation/director/requests', request)).body;
+    expect(result.outcome, JSON.stringify(result)).toBe('queued');
+    return (await pool.query('SELECT * FROM tasks WHERE id=$1', [result.task_id])).rows[0];
+  };
+  const conflicting = await submit('补充 CI 检查测试', '补充 CI 检查测试。');
+  expect(conflicting.payload.director_coding_scope.domain).toBe('ci_tests');
+  expect((await claimDispatchCandidate(pool, conflicting, 'fixture-worker-3')).rowCount).toBe(0);
+  const unknown = await submit('核验系统', '核验未确定范围的功能。');
+  expect(unknown.payload.director_coding_scope.status).toBe('serial');
+  const multi = await submit('CI 检查', '补充 CI 测试。还要给工作树加测试。');
+  expect(multi.payload.director_coding_scope.status).toBe('serial');
+  const dependency = await submit('含依赖的 CI 检查', '补充 CI 测试。', [candidate.id]);
+  expect(dependency.payload.director_coding_scope.status).toBe('serial');
+  expect(tasks[0].payload.director_coding_scope.exact_paths).not.toContain('.github/workflows/ci.yml');
+  const latest = await readLatestDispatchRoutingReceipt(pool, {...candidate, payload:{}}, {lock:true});
+  expect(latest.id).toBe(candidate.payload.routing_receipt_id);
+  expect(latest.evidence.director_coding_scope).toEqual(candidate.payload.director_coding_scope);
+  const run = randomUUID();
+  await pool.query(`UPDATE tasks SET status='in_progress', payload=jsonb_set(payload,'{current_run_id}',to_jsonb($2::text)) WHERE id=$1`, [candidate.id, run]);
+  const app = express(), routes = express.Router();
+  registerTaskReadRoutes(routes, pool);
+  app.use('/tasks', routes);
+  const read = () => httpRequest(app).get(`/tasks/${candidate.id}`).query({director_scope_run:run});
+  const verified = await read();
+  expect(verified.status).toBe(200);
+  expect(verified.body.director_scope_authority.scope).toEqual(candidate.payload.director_coding_scope);
+  await pool.query(`UPDATE tasks SET payload=payload-'director_coding_scope' WHERE id=$1`, [candidate.id]);
+  expect((await read()).status).toBe(409);
+  await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{director_coding_scope}',$2::jsonb) WHERE id=$1`,
+    [candidate.id, candidate.payload.director_coding_scope]);
+  await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{branch}',to_jsonb('cp-ordinary'::text)) WHERE id=$1`, [candidate.id]);
+  expect((await read()).status).toBe(409);
+  await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{branch}',to_jsonb($2::text)) WHERE id=$1`, [candidate.id, candidate.payload.branch]);
+  await pool.query("UPDATE execution_grants SET state='revoked'");
+  expect((await read()).status).toBe(409);
 }

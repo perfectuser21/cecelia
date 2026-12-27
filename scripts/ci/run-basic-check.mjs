@@ -3,6 +3,7 @@ import { readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { opsChecks } from './ops-checks.mjs';
+import { scopedTests } from './collect-scoped-tests.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -131,6 +132,7 @@ export function commandsFor(component, shard) {
           return entry.name;
         }).sort().map(name => `scripts/ci/__tests__/${name}`);
       if (!tests.length) throw new Error('Node测试集合为空');
+      tests.push(...scopedTests(root, 'scripts/ci/__tests__/director-ci'));
       return [
         step('packages/brain', 'npm', 'run', 'lint'),
         step('packages/mcp-readonly', 'npm', 'test', '--', '__tests__/director.test.js', '__tests__/director-projects.test.js', '__tests__/director-reads.test.js', '--reporter=verbose'),

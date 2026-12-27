@@ -1,5 +1,6 @@
 import { freezeDirectorScope } from './director-scope.js';
-import { isF1Request, resolveF1Scope } from './director-f1.js';
+import { f1ScopedBranch } from './director-f1-domains.js';
+import { isF1Request, isLegacyF1Request, resolveF1Scope } from './director-f1.js';
 import { z } from 'zod';
 import { requestDispatchWake } from '../lib/dispatch-wake.js';
 import { JOURNEY_ORGANIZATION_SQL } from '../lib/journey-organization.js';
@@ -208,8 +209,13 @@ export async function directorMachineScope(db, request, grant, scope) {
   };
 }
 
-export function codingScope(db, request, grant) {
-  return isF1Request(request) ? resolveF1Scope(db, request, grant) : resolveDirectorCodingScope(db, request, grant);
+export async function codingScope(db, request, grant) {
+  if (!isF1Request(request) || (!isLegacyF1Request(request)
+    && Object.hasOwn(grant.coding.request_map_nodes ?? {}, request.request_id))) {
+    return resolveDirectorCodingScope(db, request, grant);
+  }
+  const result = await resolveF1Scope(db, request, grant);
+  return result ?? (isLegacyF1Request(request) ? null : serialScope(grant, 'automatic_scope_unavailable'));
 }
 
 async function codingRequest(db, request, grant, context) {
@@ -240,6 +246,7 @@ export function directorCodingRoutingRequest(request, grant, context, directorSc
   };
   return {
     source: 'api', source_id: context.sourceId, title: request.title, description: request.goal,
+    ...(resolved.domain_version === 1 ? { branch: f1ScopedBranch(request, resolved) } : {}),
     requested_task_type: 'codex_dev', declared_change_kind: 'capability_change', mutation_intent: 'write',
     repo_hint: 'https://github.com/perfectuser21/cecelia', map_scope_hint: [resolved.map_node],
     metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on,

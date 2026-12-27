@@ -157,3 +157,141 @@ record_managed_shipping() {
     done
     rm -f "$SHIPPING_RUN_ROOT/shipping-request.json"
 }
+
+f1_scope_permission_override() {
+    node -e '
+      const fs = require("node:fs"), path = require("node:path"), {execFileSync} = require("node:child_process");
+      const task = JSON.parse(fs.readFileSync(0,"utf8")), payload = task.payload ?? {}, scope = payload.director_coding_scope;
+      if (scope?.domain_version == null) process.exit(0);
+      const domains = {
+        ci: {exact_paths:["scripts/ci/run-basic-check.mjs"],path_prefixes:["scripts/ci/"]},
+        ci_tests: {exact_paths:["scripts/ci/__tests__/basic-workflow.test.mjs","scripts/ci/__tests__/basic-concurrency.test.mjs"],path_prefixes:["scripts/ci/__tests__/director-ci/"]},
+        worktree_tests: {exact_paths:["scripts/dev/__tests__/accepted-worktree.test.mjs","scripts/dev/__tests__/janitor-daily.test.mjs","scripts/dev/hooks/__tests__/worktree-manage-scan-main-guard.test.sh"],path_prefixes:["scripts/dev/__tests__/worktree/"]},
+        worktree: {exact_paths:["scripts/ops/cecelia-worktrees.sh","scripts/dev/__tests__/accepted-worktree.test.mjs","scripts/dev/__tests__/janitor-daily.test.mjs","scripts/dev/hooks/__tests__/worktree-manage-scan-main-guard.test.sh"],path_prefixes:["scripts/dev/worktree/","scripts/ops/__tests__/cecelia-worktrees/","scripts/dev/__tests__/worktree/"]},
+      };
+      const rule = domains[scope.domain];
+      if (!rule || scope.domain_version !== 1 || scope.resolver !== "director-cecelia-f1-v1" || scope.status !== "frozen"
+          || task.area_id !== "bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358" || task.project_id !== "b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1"
+          || payload.base_repo !== "perfectuser21/cecelia" || scope.request_id !== payload.director_request_id
+          || JSON.stringify(payload.depends_on) !== "[]" || JSON.stringify(scope.exact_paths) !== JSON.stringify(rule.exact_paths)
+          || JSON.stringify(scope.path_prefixes) !== JSON.stringify(rule.path_prefixes)) throw Error("scope_invalid");
+      const repo = fs.realpathSync(process.argv[1]), args = JSON.parse(fs.readFileSync(process.argv[2],"utf8"));
+      const raw = args.find(value => typeof value === "string" && value.startsWith("permissions="));
+      if (!raw || !raw.includes("\"extends\"=\":workspace\"") || !raw.includes("\"network\"={\"enabled\"=true}")) throw Error("policy_invalid");
+      const entries = [...raw.matchAll(/("(?:\\\\.|[^"\\\\])*")="(read|write|deny)"/g)];
+      const access = Object.fromEntries(entries.map(entry => [JSON.parse(entry[1]), entry[2]]));
+      if (access[repo] !== "write") throw Error("repo_policy_invalid");
+      const roots = Object.keys(access).filter(key => access[key] === "write" && key !== repo && repo.startsWith(key + path.sep));
+      if (roots.length !== 1) throw Error("worktree_policy_invalid");
+      const root = roots[0];
+      if (!process.env.WORKTREE_BASE || fs.realpathSync(process.env.WORKTREE_BASE) !== root) throw Error("worktree_root_invalid");
+      const gitRaw = execFileSync("git", ["-C", repo, "rev-parse", "--git-common-dir"], {encoding:"utf8"}).trim();
+      const common = fs.realpathSync(path.resolve(repo,gitRaw));
+      if (!common.startsWith(root + path.sep) || !common.endsWith(path.sep + "source" + path.sep + ".git")) throw Error("gitdir_invalid");
+      const deny = Object.entries(access).filter(([, mode]) => mode === "deny").map(([key]) => key);
+      const overlaps = (a,b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
+      const add = target => { if (deny.some(item => overlaps(target,item))) throw Error("scope_private_overlap"); access[target] = "write"; };
+      for (const [key, value] of Object.entries(access)) if (value === "write") access[key] = "read";
+      const prepare = (relative, directory) => {
+        const parts = relative.replace(/\/$/, "").split("/");
+        if (parts.some(part => !part || part === "." || part === ".." || part === ".git")) throw Error("path_invalid");
+        let current = repo;
+        for (let i = 0; i < parts.length; i++) {
+          current = path.join(current,parts[i]);
+          const needDirectory = directory || i < parts.length - 1;
+          if (!fs.existsSync(current)) {
+            if (!needDirectory) throw Error("path_missing");
+            fs.mkdirSync(current);
+          }
+          const info = fs.lstatSync(current);
+          if (info.isSymbolicLink() || (needDirectory ? !info.isDirectory() : !info.isFile())) throw Error("path_invalid");
+        }
+        return current;
+      };
+      for (const file of rule.exact_paths) add(prepare(file,false));
+      for (const prefix of rule.path_prefixes) add(prepare(prefix,true));
+      const dependencies = ["node_modules/"];
+      for (const parent of ["packages", "apps"]) {
+        const base = path.join(repo,parent);
+        if (!fs.existsSync(base) || !fs.lstatSync(base).isDirectory()) continue;
+        for (const entry of fs.readdirSync(base,{withFileTypes:true})) {
+          if (entry.isDirectory() && fs.existsSync(path.join(base,entry.name,"package.json"))) {
+            dependencies.push(`${parent}/${entry.name}/node_modules/`);
+          }
+        }
+      }
+      for (const dir of dependencies) {
+        execFileSync("git",["-C",repo,"check-ignore","--no-index","-q",dir]);
+        add(prepare(dir,true));
+      }
+      const temp = path.join(root,".scope-tmp");
+      try { fs.mkdirSync(temp,{mode:0o700}); } catch (error) { if (error.code !== "EEXIST") throw error; }
+      if (!fs.lstatSync(temp).isDirectory() || fs.realpathSync(temp) !== temp) throw Error("temp_invalid");
+      add(temp);
+      add(common);
+      for (const marker of [`.dev-lock.${payload.branch}`, `.dev-mode.${payload.branch}`]) {
+        if (!/^\.dev-(?:lock|mode)\.cp-[a-zA-Z0-9._-]+$/.test(marker)) throw Error("branch_invalid");
+        add(path.join(repo,marker));
+      }
+      const toml = value => typeof value === "object" && value !== null && !Array.isArray(value)
+        ? `{${Object.entries(value).map(([key, entry]) => `${JSON.stringify(key)}=${toml(entry)}`).join(",")}}`
+        : JSON.stringify(value);
+      process.stdout.write(`permissions=${toml({commander_activity:{extends:":read-only",filesystem:access,network:{enabled:true}}})}`);
+    ' "$PROJECT_ROOT" "$CODEX_MANAGED_ARGS_FILE" <<< "$TASK_SNAPSHOT"
+}
+
+prepare_f1_scope_policy() {
+    local origin scope_now scope_policy
+    if [[ "$SKILL" == dev && -n "$BOUND_RUN" ]]; then
+        origin=$(git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)
+        if [[ "$origin" == 'https://github.com/perfectuser21/cecelia.git' || "$origin" == 'https://github.com/perfectuser21/cecelia' || "$origin" == 'git@github.com:perfectuser21/cecelia.git' ]]; then
+            if ! TASK_SNAPSHOT=$(curl -fsS --max-time 10 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}?director_scope_run=${BOUND_RUN}"); then
+                echo "coding_f1_scope_authority_unavailable" >&2
+                return 1
+            fi
+            require_runner_binding
+            scope_now=$(jq -cS --arg run "$BOUND_RUN" '
+              if .director_scope_authority.run_id == $run and (.director_scope_authority | has("scope")) then .director_scope_authority.scope else error("scope unavailable") end' <<< "$TASK_SNAPSHOT") || {
+                echo "coding_f1_scope_authority_unavailable" >&2; return 1;
+            }
+            if [[ -n "$F1_SCOPE_FIXED" && "$F1_SCOPE_FIXED" != "$scope_now" ]]; then
+                echo "coding_f1_scope_changed" >&2
+                return 1
+            fi
+            F1_SCOPE_FIXED="$scope_now"
+            if [[ "$scope_now" != null && -z "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+                echo "coding_f1_scope_permission_unavailable" >&2
+                return 1
+            fi
+        fi
+    fi
+    if [[ "$SKILL" == dev ]] && jq -e '.payload.director_coding_scope.domain_version != null' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
+        if [[ -z "$BOUND_RUN" || -z "${CODEX_MANAGED_ARGS_FILE:-}" || "$F1_SCOPE_FIXED" == "" || "$F1_SCOPE_FIXED" == null ]]; then
+            echo "coding_f1_scope_permission_unavailable" >&2
+            return 1
+        fi
+    fi
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && "$SKILL" == dev ]]; then
+        if ! scope_policy=$(f1_scope_permission_override); then
+            echo "coding_f1_scope_permission_unavailable" >&2
+            return 1
+        fi
+        if [[ -n "$scope_policy" ]]; then
+            export TMPDIR="${WORKTREE_BASE%/}/.scope-tmp"
+            CODEX_TURN_ARGS+=(-c "$scope_policy")
+        fi
+    fi
+}
+
+coding_task_scope_context() {
+        if jq -e '.payload.director_coding_scope.domain_version == 1' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
+            echo '本单使用服务端冻结的受限写域。只可变更下列精确文件或目录内的文件；公共版本声明不在本单写域。若任务需要域外变更，停止并报告范围不足。'
+            echo '专属新增测试目录只允许 .test.mjs 文件，必需 CI 会递归收集；其他写入会被拒绝。'
+            echo '依赖安装只允许写各工作区的 node_modules；如需 npm ci，请将 npm_config_cache 和 npm_config_logs_dir 指向当前仓库 node_modules 下的缓存目录，并使用 --ignore-scripts。'
+            if [[ $(jq -r '.payload.director_coding_scope.domain' <<< "$TASK_SNAPSHOT") == worktree_tests ]]; then
+                echo '受管 Mac 沙箱限制系统 ps；工作树测试先运行本次新增用例，完整文件由必需 CI 执行，不得放宽权限。'
+            fi
+            jq -r '.payload.director_coding_scope | (.exact_paths[] | "文件: " + .), (.path_prefixes[] | "目录: " + .)' <<< "$TASK_SNAPSHOT"
+        fi
+        echo '原请求明确允许无剩余问题时无改动，且调查已有证据时，可向原单 result 写 coding_no_change_proposal：schema_version=pstack-no-change-proposal/v1、task_id=原单 id、run_id=当前运行、actor=原 claimed_by、base_sha=原固定基线、verdict=review_requested、evidence=调查证据摘要。该提议仅交独立验收，不能自行结单；完成提议后正常结束本轮。'
+}

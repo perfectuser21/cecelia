@@ -92,7 +92,7 @@ function isolatedScriptList(t, withFile) {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const ci = join(directory, 'scripts/ci');
   mkdirSync(join(ci, '__tests__'), { recursive: true });
-  for (const name of ['run-basic-check.mjs', 'ops-checks.mjs']) copyFileSync(new URL(`../${name}`, import.meta.url), join(ci, name));
+  for (const name of ['run-basic-check.mjs', 'ops-checks.mjs', 'collect-scoped-tests.mjs']) copyFileSync(new URL(`../${name}`, import.meta.url), join(ci, name));
   if (withFile) writeFileSync(join(ci, '__tests__/basic-real.test.mjs'), "import {test} from 'node:test'; test('real', () => {});");
   return { directory, ci, run: () => spawnSync(process.execPath, [join(ci, 'run-basic-check.mjs'), '--list', 'scripts'], { encoding: 'utf8' }) };
 }

@@ -1,6 +1,6 @@
 import { verifyExplicitModel, verifyTypedModel } from './director-model-cases.js';
 import { verifyMachineAuthority } from './director-machine-cases.js';
-import { reservedRequestId, verifyF1Dispatch } from './director-f1-cases.js';
+import { reservedRequestId, verifyF1Dispatch, verifyAutomaticF1Dispatch } from './director-f1-cases.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -497,4 +497,9 @@ it('正式入口仅为授权 F1 新单冻结独立机器验收资格', () => ver
 it('正式入口冻结两份 F1 回执，选取与原子认领均重验当前授权和在途任务', async () => {
   repository = createIntakeRepositoryFixture();
   await verifyF1Dispatch(fixture, repository, enableManagedCodingDispatch);
+});
+
+it('自然语言指定互斥功能域的 F1 任务自动取得并行派工资格', async () => {
+  repository = createIntakeRepositoryFixture();
+  await verifyAutomaticF1Dispatch(fixture, repository, enableManagedCodingDispatch);
 });

@@ -1,3 +1,7 @@
+import { F1_RESOLVER } from '../workflow-foundation/director-scope.js';
+import { f1WriteSetContains } from '../workflow-foundation/director-f1-domains.js';
+import { readLatestDispatchRoutingReceipt } from '../lib/dispatch-receipt-authority.js';
+import { hasScopedManagedCodingAuthority } from '../lib/managed-project-dispatch.js';
 import { readShippingEvidence } from '../lib/coding-pathway-completion.js';
 import { usesShippingEvidence } from '../lib/shipping-evidence.js';
 import {readCandidateF1Impact} from '../f1-authority-source/candidate-impact.js';
@@ -144,8 +148,8 @@ function requireInternalService(req, res, next) {
 const reply=(status,body)=>({status,body});
 export function createCodingMergeGateRouter({ pool,
   f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
-  verifyPull = verifyGitHubCandidate, noChangeOptions = {},
-  reconcileMerge = reconcileVerifiedMerge }) {
+  verifyPull = verifyGitHubCandidate, verifyScopedAuthority = hasScopedManagedCodingAuthority,
+  readScopeReceipt = readLatestDispatchRoutingReceipt, noChangeOptions = {}, reconcileMerge = reconcileVerifiedMerge }) {
   const router = Router();
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -226,6 +230,28 @@ export function createCodingMergeGateRouter({ pool,
           }
           if (canonical_f1_route_valid !== true || typeof canonical_f1_required !== 'boolean') {
             return reply(409, { verdict: 'blocked', code: 'F1_AUTHORITY_UNAVAILABLE' });
+          }
+          const scope = current[0].payload?.director_coding_scope;
+          if (current[0].task_type === 'codex_dev' || scope?.domain_version != null) {
+            const route = await readScopeReceipt(db, current[0], { latest: true, lock: true });
+            const frozen = route?.evidence?.director_coding_scope;
+            const restricted = scope?.domain_version != null || frozen?.domain_version != null
+              || current[0].payload?.branch?.startsWith('cp-f1scope-');
+            if (restricted && (!route || route.superseded === true)) {
+              return reply(409, { verdict: 'blocked', code: 'DIRECTOR_F1_SCOPE_UNAVAILABLE' });
+            }
+            if (restricted) {
+              const evidence = impact.provenance;
+              if (frozen?.resolver !== F1_RESOLVER || frozen.domain_version !== 1
+                || !isDeepStrictEqual(scope, frozen) || !await verifyScopedAuthority(db, current[0])) {
+                return reply(409, { verdict: 'blocked', code: 'DIRECTOR_F1_SCOPE_UNAVAILABLE' });
+              }
+              if (evidence?.kind !== 'github_pr_files' || evidence.repo !== identity.repo || evidence.pr !== identity.pr
+                || evidence.head_revision !== identity.head || evidence.base_revision !== base
+                || !f1WriteSetContains(frozen, evidence.changed_files)) {
+                return reply(409, { verdict: 'blocked', code: 'DIRECTOR_F1_SCOPE_VIOLATION' });
+              }
+            }
           }
           const required = canonical_f1_required || impact.required;
           if (required) {

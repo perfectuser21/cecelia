@@ -65,7 +65,7 @@ function versionFixture(t, { version = '1.0.0', fragment = false } = {}) {
   };
   const put = (path, bytes) => { mkdirSync(dirname(join(directory, path)), { recursive: true }); writeFileSync(join(directory, path), bytes); };
   for (const path of [versionTestPath, 'scripts/ci/run-basic-check.mjs',
-    'scripts/ci/ops-checks.mjs', 'scripts/ci/check-brain-version-bump.sh', '.github/workflows/ci.yml']) {
+    'scripts/ci/ops-checks.mjs', 'scripts/ci/collect-scoped-tests.mjs', 'scripts/ci/check-brain-version-bump.sh', '.github/workflows/ci.yml']) {
     mkdirSync(dirname(join(directory, path)), { recursive: true }); copyFileSync(join(root, path), join(directory, path));
   }
   put('package.json', '{"type":"module"}');

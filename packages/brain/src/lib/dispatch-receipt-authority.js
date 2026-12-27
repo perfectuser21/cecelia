@@ -27,6 +27,17 @@ export async function readDispatchRoutingReceipt(db, task, { latest = false, loc
   return receipt ?? null;
 }
 
+export async function readLatestDispatchRoutingReceipt(db, task, { lock = false } = {}) {
+  const { rows: [receipt] } = await db.query(
+    `SELECT receipt.*,
+            EXISTS (SELECT 1 FROM work_routing_receipts successor
+              WHERE successor.supersedes_receipt_id = receipt.id) AS superseded
+       FROM work_routing_receipts receipt WHERE receipt.task_id=$1
+       ORDER BY receipt.anchor_generation DESC, receipt.created_at DESC LIMIT 1
+       ${lock ? 'FOR UPDATE OF receipt NOWAIT' : ''}`, [task.id]);
+  return receipt ?? null;
+}
+
 const CECELIA_REPO = 'perfectuser21/cecelia';
 const HEADED_REPOS = Object.freeze({ cecelia: CECELIA_REPO, 'zenithjoy-workspace': 'perfectuser21/zenithjoy-workspace' });
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;

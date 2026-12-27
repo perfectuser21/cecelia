@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { readCandidateF1Impact } from '../../f1-authority-source/candidate-impact.js';
 import * as f1Source from '../../f1-authority-source/source.js';
 const unitTransaction=async(db,_id,action)=>action(db);
 import express from 'express';
@@ -616,6 +621,91 @@ describe('F1 路由与事务单元边界',()=>{
     const response=await request(f.app).get('/candidate/authority').query({...match,base}).set('Authorization',`Bearer ${token}`);
     expect(response.status).toBe(409);expect(response.body.code).toBe('F1_AUTHORITY_UNAVAILABLE');
     expect(f.registry).toHaveBeenCalledWith(f.pool,{lock:true});
+  });
+
+  it.each([
+    [['scripts/ci/__tests__/basic-workflow.test.mjs'], 200],
+    [['scripts/ci/__tests__/basic-workflow.test.mjs', 'scripts/dev/worktree/worktree-manage.sh'], 409],
+    [['scripts/ci/../dev/worktree/worktree-manage.sh'], 409],
+  ])('实际候选差异必须属于冻结的测试写域 %j', async (changed_files, status) => {
+    const scope = { resolver:'director-cecelia-f1-v1', domain_version:1, status:'frozen',
+      exact_paths:['scripts/ci/__tests__/basic-workflow.test.mjs'], path_prefixes:['scripts/ci/__tests__/director-ci/'] };
+    const f = fixture({
+      readCandidateImpact:async()=>({required:false,provenance:{kind:'github_pr_files',repo,pr:number,
+        base_revision:base,head_revision:head,changed_files}}),
+      verifyScopedAuthority:async()=>true,
+      readScopeReceipt:async()=>({evidence:{director_coding_scope:scope}}),
+    });
+    f.row.payload.director_coding_scope = scope;
+    const response = await request(f.app).get('/candidate/authority').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(status);
+    if (status === 409) expect(response.body.code).toBe('DIRECTOR_F1_SCOPE_VIOLATION');
+  });
+
+  it('真实 Git 重命名候选通过正式差异读取后被写域门拒绝', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'director-scope-diff-'));
+    const git = (...args) => execFileSync('/usr/bin/git', ['-C', directory, ...args], { encoding:'utf8',
+      env:{ PATH:'/usr/bin:/bin', HOME:'/nonexistent', GIT_AUTHOR_NAME:'Fixture', GIT_AUTHOR_EMAIL:'fixture@invalid',
+        GIT_COMMITTER_NAME:'Fixture', GIT_COMMITTER_EMAIL:'fixture@invalid' } }).trim();
+    try {
+      git('init', '-b', 'main');
+      const oldPath = 'scripts/ci/__tests__/basic-workflow.test.mjs', newPath = 'scripts/dev/worktree/moved.test.mjs';
+      mkdirSync(dirname(join(directory, oldPath)), {recursive:true});
+      mkdirSync(dirname(join(directory, newPath)), {recursive:true});
+      writeFileSync(join(directory, oldPath), 'fixture content');
+      git('add', '.');
+      const realBase = git('commit-tree', git('write-tree'), '-m', 'base');
+      git('mv', oldPath, newPath);
+      git('add', '-A');
+      const realHead = git('commit-tree', git('write-tree'), '-p', realBase, '-m', 'head');
+      const [status, previous_filename, filename] = git('diff', '--name-status', '-M', realBase, realHead).split('\t');
+      expect(status).toMatch(/^R/);
+      const files = [{status:'renamed', previous_filename, filename}];
+      const pull = {number, state:'open', merged:false, base:{repo:{full_name:repo}, ref:'main', sha:realBase},
+        head:{sha:realHead}, changed_files:files.length};
+      const scope = {resolver:'director-cecelia-f1-v1',domain_version:1,status:'frozen',
+        exact_paths:[oldPath],path_prefixes:['scripts/ci/__tests__/director-ci/']};
+      const f = fixture({verifyPull:async()=>true, verifyScopedAuthority:async()=>true,
+        readScopeReceipt:async()=>({evidence:{director_coding_scope:scope}}),
+        readCandidateImpact:(db,identity)=>readCandidateF1Impact(db,identity,{
+          resolveToken:async()=> 'fixture-token',
+          radius:async()=>({freshness:{status:'fresh'},affected_nodes:[],unclaimed_files:[]}),
+          fetchFn:async url=>({ok:true,json:async()=>String(url).includes('/files?') ? files : pull}),
+        })});
+      f.row.payload.director_coding_scope = scope;
+      f.row.result.ship_candidate.head_sha = realHead;
+      f.row.result.coding_pathway_verification.head_sha = realHead;
+      const response = await request(f.app).get('/candidate').query({repo,pr:number,head:realHead,base:realBase})
+        .set('Authorization',`Bearer ${token}`);
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe('DIRECTOR_F1_SCOPE_VIOLATION');
+    } finally { rmSync(directory,{recursive:true,force:true}); }
+  });
+
+  it('普通历史编码候选没有范围收据时保持原有交付路径', async () => {
+    const f = fixture({readScopeReceipt:async()=>null});
+    f.row.task_type = 'codex_dev';
+    const response = await request(f.app).get('/candidate/authority').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(200);
+  });
+
+  it('受限分支缺少收据时拒绝合并', async () => {
+    const f = fixture({readScopeReceipt:async()=>null});
+    f.row.task_type = 'codex_dev';
+    f.row.payload.branch = 'cp-f1scope-v1-ci_tests-0123456789abcdef';
+    const response = await request(f.app).get('/candidate/authority').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('DIRECTOR_F1_SCOPE_UNAVAILABLE');
+  });
+
+  it('已冻结的测试域被从任务中删除时不能绕过候选检查', async () => {
+    const scope = { resolver:'director-cecelia-f1-v1', domain_version:1, status:'frozen',
+      exact_paths:['scripts/ci/__tests__/basic-workflow.test.mjs'], path_prefixes:['scripts/ci/__tests__/director-ci/'] };
+    const f = fixture({ readScopeReceipt:async()=>({evidence:{director_coding_scope:scope}}) });
+    f.row.task_type = 'codex_dev';
+    const response = await request(f.app).get('/candidate/authority').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('DIRECTOR_F1_SCOPE_UNAVAILABLE');
   });
 
   it('生产默认事务没有 connect 时失败，不回退到非事务 action',async()=>{

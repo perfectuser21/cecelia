@@ -24,7 +24,7 @@ fi
 REQUEST_BUDGET="${3:-60}"
 [[ "$REQUEST_BUDGET" =~ ^[0-9]+$ ]] && [ "$REQUEST_BUDGET" -gt 0 ] && [ "$REQUEST_BUDGET" -le 60 ] || exit 1
 CONNECT_BUDGET=30; [ "$REQUEST_BUDGET" -ge 30 ] || CONNECT_BUDGET="$REQUEST_BUDGET"
-RESP_FILE="$(mktemp)"
+RESP_FILE="$(mktemp "${TMPDIR:-/tmp}/cecelia-deploy-response.XXXXXX")"
 trap 'rm -f "$RESP_FILE"' EXIT
 
 HTTP_CODE=$(curl -s -o "$RESP_FILE" -w "%{http_code}" \

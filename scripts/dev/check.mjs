@@ -2,6 +2,7 @@ import {readdirSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {runSteps} from '../ci/run-basic-check.mjs';
+import {scopedTests} from '../ci/collect-scoped-tests.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -21,7 +22,7 @@ try {
   delete env.NODE_TEST_CONTEXT;
   process.exitCode = runSteps([
     {command: 'node', args: ['scripts/dev/check-syntax.mjs']},
-    {command: 'node', args: ['--test', ...tests('scripts/dev/__tests__', '.test.mjs')]},
+    {command: 'node', args: ['--test', ...tests('scripts/dev/__tests__', '.test.mjs'), ...scopedTests(root, 'scripts/dev/__tests__/worktree')]},
     {command: 'npx', args: ['--no-install', 'vitest', 'run', '--config', 'scripts/dev/vitest.config.mjs', '--reporter=dot']},
     ...tests('scripts/dev/hooks/__tests__', '.test.sh').map(path => ({command: 'bash', args: [path]})),
   ], {cwd: root, env});

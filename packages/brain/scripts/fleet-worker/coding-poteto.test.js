@@ -42,6 +42,14 @@ describe('正式 Poteto Launcher',()=>{
     });
   });
 
+  it('缺少服务端范围权威时不启动模型', async () => {
+    await fixture(async ({ requestFile, options, modelOutput, setScopeAuthority }) => {
+      setScopeAuthority(false);
+      expect(await launchPoteto(requestFile, options)).toBe(1);
+      expect(existsSync(modelOutput)).toBe(false);
+    });
+  });
+
   it('Cecelia 两个任务共用同一旧检出和工作树根时各自隔离写入', async () => {
     await fixture(async first => {
       await fixture(async second => {
