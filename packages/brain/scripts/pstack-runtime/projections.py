@@ -274,3 +274,30 @@ def discard(archive, manifest):
             remove_verified(fd, key.name, expected)
         finally:
             os.close(fd)
+
+
+def check_stamps(path, roots):
+    # 扫描前已完整散列，扫描后核对每项身份和变更时间。私有归档内释放前再验证完整内容。
+    def check(parent, name, expected):
+        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if fingerprint(info, None)[:5] != expected[:5]:
+            raise ValueError("引用扫描期间投影变化")
+        if stat.S_ISDIR(info.st_mode):
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            try:
+                if not os.path.samestat(info, os.fstat(fd)) or set(os.listdir(fd)) != expected[5].keys():
+                    raise ValueError("引用扫描期间目录变化")
+                for child, details in expected[5].items():
+                    check(fd, child, details)
+            finally:
+                os.close(fd)
+
+    for key, expected in roots.items():
+        parent = path / key.parent
+        if parent.resolve(strict=True) != parent:
+            raise ValueError("投影父目录变化")
+        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            check(fd, key.name, expected)
+        finally:
+            os.close(fd)

@@ -254,10 +254,11 @@ def run(request):
     delivery = accepted(task, snapshot)
     head = delivery["head_sha"]
     trees = checkout(path, main, admin, branch, head)
-    outputs = projections.verify(path, snapshot["projections"])
+    roots = projections.verified_roots(path, snapshot["projections"], False)
+    outputs = list(roots)
     inventory(path, branch, outputs)
+    require(accepted(task, snapshot) == delivery, "交付复核失败")
     references.check(trees, path, Path.cwd())
-    require(accepted(task, snapshot) == delivery, "引用扫描后交付发生变化")
     cleanup.no_users(path, admin)
     with cleanup.quickcheck_guard(admin) as held:
         require(checkout(path, main, admin, branch, head) == trees, "登记发生变化")
@@ -266,8 +267,8 @@ def run(request):
         require(not os.path.lexists(os.getenv("CLEANUP_LOCK_DIR", "/tmp/cecelia-cleanup.lock"))
                 and (cleanup.missing(guard) if held is None else os.path.samestat(held, guard.lstat())),
                 "存在回收锁或 QuickCheck 锁变化")
-        require(identity(request, path, main, admin) == frozen
-                and projections.verify(path, snapshot["projections"]) == outputs, "交还前复核失败")
+        projections.check_stamps(path, roots)
+        require(identity(request, path, main, admin) == frozen, "交还前复核失败")
         return archive(request, path, main, branch, outputs, delivery)
 
 
