@@ -6,7 +6,6 @@ import stat
 import sys
 import tempfile
 from datetime import datetime, timezone
-from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
@@ -17,6 +16,7 @@ if HERE.name == "pstack-runtime" and not (HERE / "accepted_cleanup.py").exists()
 
 import accepted_cleanup as cleanup
 import projections
+import references
 from accepted_cleanup import git, require
 
 
@@ -27,7 +27,7 @@ def directory(path):
     return f"{path}:{info.st_dev}:{info.st_ino}"
 
 
-def evidence(path, limit=4096):
+def evidence(path, limit=4096, heartbeat=False):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
@@ -36,6 +36,8 @@ def evidence(path, limit=4096):
         stamp = cleanup.stamp(path)
         require(stamp == (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
                 and len(data) == info.st_size, "凭证读取时已变化")
+        if heartbeat:
+            stamp = (info.st_dev, info.st_ino, info.st_mode)
         return data, f"{stamp}:{hashlib.sha256(data).hexdigest()}"
 
 
@@ -55,6 +57,32 @@ def supervisor(request):
     return dict(root=directory(root), pid=runtime["lockPid"], lock=stamp, guard=str(cleanup.stamp(guard)[:2]))
 
 
+def heartbeat(request, path, main):
+    branch = request["state"]["branch"]
+    session = request["session"]
+    if request["action"] == "release":
+        saved = request["snapshot"]["identity"]["heartbeat"]
+        if saved:
+            try:
+                os.kill(saved["pid"], 0)
+            except ProcessLookupError:
+                return saved
+            raise cleanup.Protect("原工作树心跳仍在运行")
+        return None
+    light = main / ".cecelia/lights" / f"{session[:8]}-{branch}.live"
+    if cleanup.missing(light):
+        return None
+    data, stamp = evidence(light, heartbeat=True)
+    record = json.loads(data)
+    pid = record["guardian_pid"]
+    require(light.resolve(strict=True) == light and record["session_id"] == session
+            and record["session_id_short"] == session[:8] and record["branch"] == branch
+            and record["worktree_path"] == str(path) and type(pid) is int and pid > 1
+            and cleanup.run("ps", "-ww", "-p", str(pid), "-o", "command=").strip().endswith(
+                f"bash {main}/.cecelia/hb.sh {light}"), "心跳归属不符")
+    return dict(pid=pid, path=str(light), stamp=stamp)
+
+
 def identity(request, path, main, admin):
     state, task = request["state"], request["task"]
     owner, branch, session = state["id"], state["branch"], request["session"]
@@ -72,24 +100,25 @@ def identity(request, path, main, admin):
             and task.get("claim_epoch") in (None, state["epoch"])
             and session and session != "unknown" and re.fullmatch("[a-zA-Z0-9_-]{1,128}", session),
             "缺少原会话或监督身份")
-    lock_data, lock_stamp = evidence(path / f".dev-lock.{branch}")
+    light = heartbeat(request, path, main)
+    lock_data, lock_stamp = evidence(path / f".dev-lock.{branch}", heartbeat=light)
     lock = json.loads(lock_data)
     require(lock == dict(task_id=owner, routing_receipt_id=routing, repo="cecelia", branch=branch,
                          worktree_path=str(path), owner_session=session, run_id="", base_sha=payload["base_sha"],
                          session_id=lock["session_id"], created_at=lock["created_at"])
             and lock["created_at"] and re.fullmatch(r"headed-[1-9][0-9]*-" + re.escape(branch), lock["session_id"]),
             "开发锁与原单或原会话不符")
-    marker, marker_stamp = evidence(path / f".dev-mode.{branch}")
+    marker, marker_stamp = evidence(path / f".dev-mode.{branch}", heartbeat=light)
     require(cleanup.task_id(path, branch) == owner and f"session_id: {session}" in marker.decode().splitlines(),
             "开发标记与原单或原会话不符")
     return dict(supervisor=supervisor(request), owner=state["owner"], epoch=state["epoch"],
                 task=owner, actor=actor, session=session,
-                selection=selection, payload=payload,
+                selection=selection, payload=payload, heartbeat=light,
                 lock=lock_stamp, marker=marker_stamp, tree=directory(path), primary=directory(main),
                 admin=directory(admin), common=directory(main / ".git"), gitfile=evidence(path / ".git")[1])
 
 
-def checkout(path, main, admin, branch, head):
+def checkout(path, main, admin, branch, head, light=None):
     trees = cleanup.registered(main)
     info = trees[path]
     require(next(iter(trees)) == main != path and "locked" not in info and "prunable" not in info
@@ -105,14 +134,14 @@ def checkout(path, main, admin, branch, head):
         f"https://github.com/{cleanup.REPO}", f"git@github.com:{cleanup.REPO}", f"ssh://git@github.com/{cleanup.REPO}"
     }, "主仓 origin 不符")
     cleanup.check_admin(path, admin)
-    check_locks(path, main, branch)
+    check_locks(path, main, branch, light)
     return trees
 
 
-def check_locks(path, main, branch):
+def check_locks(path, main, branch, light=None):
     require([p.name for p in path.iterdir() if p.name.startswith(".dev-lock")] == [f".dev-lock.{branch}"]
             and not os.path.lexists(main / ".git/refs/heads" / f"{branch}.lock")
-            and not any((main / ".cecelia/lights").glob(f"*-{branch}.live")), "存在其他锁或心跳")
+            and list((main / ".cecelia/lights").glob(f"*-{branch}.live")) == ([Path(light["path"])] if light else []), "存在其他锁或心跳")
 
 
 def inventory(path, branch, outputs):
@@ -178,31 +207,6 @@ def accepted(task, snapshot):
                 repo=cleanup.REPO, pr_url=url, pr_state=terminal["pr_state"], verdict=result["handoff"]["verdict"])
 
 
-def check_reference_paths(refs, path):
-    tree = path.stat()
-
-    @lru_cache(maxsize=None)
-    def traverse(entry):
-        if entry == entry.parent:
-            return entry
-        parent = traverse(entry.parent)
-        if entry.name == "..":
-            return parent.parent
-        item = parent / entry.name
-        info = item.lstat()
-        require(not os.path.samestat(tree, info), "外部引用路径经过工作树")
-        if stat.S_ISLNK(info.st_mode):
-            return traverse(parent / os.readlink(item))
-        return item
-
-    for link in refs.links:
-        if path not in link.parents:
-            try:
-                traverse(link)
-            except (FileNotFoundError, NotADirectoryError):
-                continue
-
-
 def archive(request, path, main, branch, outputs, delivery):
     root = Path.home() / ".local/state/pstack"
     snapshot = request["snapshot"]
@@ -217,12 +221,13 @@ def archive(request, path, main, branch, outputs, delivery):
         before = source.lstat()
         source.rename(dest)
         require(os.path.samestat(before, dest.lstat()), "投影归档时变化")
+    projections.discard(target / "projections", snapshot["projections"])
     lock = path / f".dev-lock.{branch}"
     check_locks(path, main, branch)
     before = lock.lstat()
     require(supervisor(request) == identity["supervisor"] and directory(path) == identity["tree"]
-            and evidence(lock)[1] == identity["lock"]
-            and evidence(path / f".dev-mode.{branch}")[1] == identity["marker"], "归还前身份已变化")
+            and evidence(lock, heartbeat=identity["heartbeat"])[1] == identity["lock"]
+            and evidence(path / f".dev-mode.{branch}", heartbeat=identity["heartbeat"])[1] == identity["marker"], "归还前身份已变化")
     lock.rename(target / lock.name)
     require(os.path.samestat(before, (target / lock.name).lstat()), "开发锁归档时变化")
     return dict(status="archived", archive=str(target))
@@ -240,9 +245,9 @@ def run(request):
     if request["action"] == "freeze":
         require(task["status"] == "in_progress" and task["claimed_by"] == request["actor"] and task["claimed_at"],
                 "原单不在执行中")
-        checkout(path, main, admin, branch, task["payload"]["base_sha"])
+        checkout(path, main, admin, branch, task["payload"]["base_sha"], frozen["heartbeat"])
         inventory(path, branch, [])
-        return dict(identity=frozen, claimed_at=task["claimed_at"], projections=projections.create(path, main))
+        return dict(identity=frozen, claimed_at=task["claimed_at"], projections=projections.create(path, task["payload"]["base_sha"]))
 
     snapshot = request["snapshot"]
     require(request["action"] == "release" and snapshot["identity"] == frozen, "原单身份漂移")
@@ -251,13 +256,12 @@ def run(request):
     trees = checkout(path, main, admin, branch, head)
     outputs = projections.verify(path, snapshot["projections"])
     inventory(path, branch, outputs)
-    refs = cleanup.ReferenceIndex(trees)
-    refs.build()
+    refs = references.snapshot(trees, path)
+    require(references.snapshot(trees, path) == refs, "引用扫描后已变化")
+    require(accepted(task, snapshot) == delivery, "引用扫描后交付发生变化")
     cleanup.no_users(path, admin)
     with cleanup.quickcheck_guard(admin) as held:
         require(checkout(path, main, admin, branch, head) == trees, "登记发生变化")
-        check_reference_paths(refs, path)
-        refs.check(path)
         inventory(path, branch, outputs)
         guard = admin / "quickcheck-worktree.lock"
         require(not os.path.lexists(os.getenv("CLEANUP_LOCK_DIR", "/tmp/cecelia-cleanup.lock"))
