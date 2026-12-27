@@ -122,3 +122,33 @@ for(const [label,file,mutate] of [
   await assert.rejects(run(f));
  });
 }
+
+test('独立版本的活动按固定档案执行，默认版本不同仍通过 CLI 与 Brain 读回',async t=>{
+ const {snapshotDatabase}=await import('./pilot-foundation.fixture.mjs');
+ const {readImplementationSnapshotInTransaction}=await import('../../../packages/brain/src/lib/implementation-ci-snapshot.js');
+ const {validatePilotReleaseEvidence,preparePilotReleaseValidation}=await import('../../../packages/brain/src/lib/pilot-release-verification.js');
+ const f=foundationFixture(t,{native:true,archived:true}),db=snapshotDatabase(f);
+ const s=await readImplementationSnapshotInTransaction(db,{scope:'zenithjoy',repo:f.repo,revision:f.B});
+ const {report,receipt}=await run(f,s);
+ const prepared=await preparePilotReleaseValidation(s,report);
+ const plan=await validatePilotReleaseEvidence(db,report,receipt,s.definitions,prepared);
+ assert.equal(plan.assertion_plan_sha256,report.assertion_plan_sha256);
+ assert.equal(receipt.verdict,'PASS');
+});
+for(const [label,pins] of [['缺清单',false],['缺本条',{other:'a'.repeat(40)}],['指错版本',{demo:'f'.repeat(40)}]]){
+ test('独立版本拒绝'+label,async t=>{
+  const f=foundationFixture(t,{native:true,archived:true,pins});
+  await assert.rejects(run(f));
+ });
+}
+for(const [label,mutate] of [
+ ['错档案',b=>b.revision='0'.repeat(40)],
+ ['错内容',b=>b.digest='sha256:'+hash('other')],
+ ['错版本',b=>b.version='2.0.0'],
+ ['伪造中央来源',b=>b.resolved_source.revision='c'.repeat(40)],
+ ['缺原始版本',b=>delete b.raw.revision],
+])test('独立版本拒绝'+label,async t=>{
+ const f=foundationFixture(t,{native:true,archived:true}),s=structuredClone(f.snapshot);
+ mutate(s.definitions.activities[0].payload.implementation_bindings.at(-1));
+ await assert.rejects(run(f,f.seal(s)));
+});

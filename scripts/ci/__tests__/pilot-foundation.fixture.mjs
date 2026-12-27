@@ -15,7 +15,7 @@ export function foundationFixture(t,options={}){
  const repo='perfectuser21/zenithjoy-workspace',cache=join(root,'.skills-source'),skill='services/phone-adb-controller/skills/demo/SKILL.md',source='business-skills/demo/SKILL.md',host='services/phone-adb-controller/host.mjs',profilePath='services/phone-adb-controller/profiles/demo.json';
  const parentSkill=skill.replace('/demo/','/demo-parent/'),parentSource='business-skills/demo-parent/SKILL.md';
  const support=skill.replace('SKILL.md','references/method.md'),supportSource='business-skills/demo/references/method.md';
- const content=options.native?'---\nmetadata:\n  support_files:\n    - '+support+'\n---\nmethod':'fixed central skill\n';
+ const content=options.native?'---\nname: demo\nmetadata:\n  version: 1.0.0\n  support_files:\n    - '+support+'\n---\nmethod':'fixed central skill\n';
  init(root);init(cache);put(cache,source,content);put(cache,parentSource,'parent');put(cache,supportSource,'reference');
  const entries=[{path:skill,source,sha256:hash(content)},{path:parentSkill,source:parentSource,sha256:hash('parent')},{path:support,source:supportSource,sha256:hash('reference')}];
  put(cache,'distribution/catalog.json',JSON.stringify({version:1,profiles:{zenithjoy:{files:entries}}}));const central=commit(cache);
@@ -54,13 +54,23 @@ export function foundationFixture(t,options={}){
  const profileRef={repo,path:profilePath,revision:A,digest:'sha256:'+hash(profileBytes)};
  const rawHost=[{kind:'code',...profileRef,purpose:'foundation_host'},...Object.entries(profile.profile.files).map(([path,digest])=>({kind:entries.some(item=>item.path===path)?'skill':'code',repo,revision:A,path,digest:'sha256:'+digest,purpose:'foundation_host'}))];
  const rawSkill={kind:'skill',repo,path:skill,revision:'contract'};
+ if(options.archived){
+  const resolved_source={repo:lock.repository,path:source,revision:central};
+  Object.assign(rawSkill,{name:'demo',version:'1.0.0',revision:A,resolved_source});
+  rawHost.find(b=>b.path===skill).resolved_source=resolved_source;
+  put(cache,source,'changed central skill');entries[0].sha256=hash('changed central skill');
+  put(cache,'distribution/catalog.json',JSON.stringify({version:1,profiles:{zenithjoy:{files:entries}}}));
+  const current=commit(cache);
+  put(root,'.skills-source.json',JSON.stringify({...lock,revision:current}));
+  if(options.pins!==false)put(root,'product-map/workflow-skill-sources.json',JSON.stringify(options.pins??{demo:central,other:current}));
+ }
  const activityContract={key:'run',implementation_bindings:[...rawHost,rawSkill]};
  const contract={runtime:{kind:'commander-foundation-v1',profile_ref:profileRef},activities:[activityContract],
   ...(options.registered||options.native?{implementation:{foundation_registration:{protocol:'commander-foundation-v1',profile:profilePath,
    binding_env_prefix:'DEMO',resource_scope:'demo-resource',...(options.native?{workflow_agent:{workflow_skill:parentSkill,...(options.nativeVerifier?{result_verifier:options.nativeVerifier}:{})}}:options.hybrid?{workflow_agent:hybridAgent}:{})}}}:{})};
  if(options.lock)put(root,'.skills-source.json',JSON.stringify(options.lock(structuredClone(lock))));put(root,'contract.json',JSON.stringify(contract));put(root,'scripts/smoke/pilot.sh','#!/bin/bash\nset -e\nprintf verified > output-regression\n');put(root,host,'export const host = "B must not replace A";\n');const B=commit(root);
  git(root,'remote','add','origin',`https://github.com/${repo}.git`);git(root,'update-ref','refs/remotes/origin/main',B);
- const normalized=(b,index)=>({...b,raw:b,revision:b.revision==='contract'?B:b.revision,scope:'activity',field:'implementation_bindings',index,status:'verified',content_sha256:b.digest?.slice(7)||hash(content),digest:b.digest||'sha256:'+hash(content),validation_scope:'reference_only',...(b.kind==='skill'?{resolved_source:{repo:lock.repository,path:entries.find(item=>item.path===b.path)?.source??source,revision:central}}:{})});
+ const normalized=(b,index)=>({...b,...(options.archived&&b.path===skill?{name:'demo',version:'1.0.0'}:{}),raw:b,revision:b.revision==='contract'?B:b.revision,scope:'activity',field:'implementation_bindings',index,status:'verified',content_sha256:b.digest?.slice(7)||hash(content),digest:b.digest||'sha256:'+hash(content),validation_scope:'reference_only',...(b.kind==='skill'?{resolved_source:{repo:lock.repository,path:entries.find(item=>item.path===b.path)?.source??source,revision:central}}:{})});
  const row=(n,payload,identity)=>({id:id(n),...identity,source_repo:repo,source_path:'contract.json',source_commit:B,payload,payload_sha256:pilotPlanHash({source:{repo,path:'contract.json',commit:B},payload})});
  const activity=row(2,{activity_id:id(3),definition_key:'demo.run',contract:activityContract,steps:[{step_id:id(4),locator:{activity_id:id(3),step_key:'verify'}}],implementation_bindings:[...rawHost,rawSkill].map(normalized)},{activity_id:id(3)});
  const workflow=row(1,{workflow_id:id(5),key:'demo',capability_id:id(6),contract,activities:[{slot_key:'run',source_ref:null,sequence_no:1,reference_id:id(7),activity_id:id(3),activity_version_id:id(2)}]},{workflow_id:id(5)});
