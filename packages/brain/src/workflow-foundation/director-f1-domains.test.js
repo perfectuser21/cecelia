@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { automaticF1Domain, disjointF1Paths } from './director-f1-domains.js';
 
 describe('Director F1 自动功能域', () => {
-  const ci = { title: 'CI 检查', goal: '修复 CI 工作流失败。', depends_on: [] };
+  const ci = { title: 'CI 检查', goal: '修复 CI 脚本失败。', depends_on: [] };
   const tree = { title: '工作树盘点', goal: '修复工作树治理。', depends_on: [] };
   it('识别明确互斥的受控域', () => {
     expect(automaticF1Domain(ci)?.name).toBe('ci');
@@ -49,6 +49,13 @@ describe('Director F1 自动功能域', () => {
     expect(automaticF1Domain({ title:'测试任务',goal:'补充 CI 测试，补支付模块测试',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'CI 测试',goal:'补充 CI 并发回归测试。提交时同步修改认证模块。',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'CI 测试',goal:'补充 CI 并发回归测试。调用现有脚本清理环境。',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'CI 测试',goal:'补充 CI 并发回归测试（修改用户服务）',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'CI 测试',goal:'补充 CI 并发回归测试。覆盖用户服务流程。',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'CI 支付测试',goal:'补充 CI 并发回归测试。',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'修复 CI 工作流',goal:'补充 CI 并发回归测试',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'工作树测试',goal:'补充工作树回收测试清理分支',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'工作树回收测试',goal:'修复工作树治理',depends_on:[] })).toBeNull();
+    expect(automaticF1Domain({ title:'CI 并发测试',goal:'修复 CI 工作流',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'修复任务',goal:'修复 CI 工作流（同步更新数据库脚本）',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ title:'修复任务',goal:'修复 CI 工作流，维护数据库配置',depends_on:[] })).toBeNull();
     expect(automaticF1Domain({ ...ci, depends_on: ['a'] })).toBeNull();
@@ -66,8 +73,8 @@ describe('Director F1 自动功能域', () => {
 describe('冻结写集核验', () => {
   it('拒绝域外及不安全路径，包括重命名旧路径', async () => {
     const { f1WriteSetContains } = await import('./director-f1-domains.js');
-    const scope = automaticF1Domain({title:'CI 检查',goal:'修复 CI 工作流',depends_on:[]});
-    expect(f1WriteSetContains(scope, ['scripts/ci/a.mjs', '.github/workflows/ci.yml'])).toBe(true);
+    const scope = automaticF1Domain({title:'CI 检查',goal:'修复 CI 脚本',depends_on:[]});
+    expect(f1WriteSetContains(scope, ['scripts/ci/a.mjs', 'scripts/ci/run-basic-check.mjs'])).toBe(true);
     expect(f1WriteSetContains(scope, ['scripts/ci/a.mjs', 'scripts/dev/worktree/x'])).toBe(false);
     expect(f1WriteSetContains(scope, ['scripts/ci/../dev/worktree/x'])).toBe(false);
     expect(f1WriteSetContains(scope, [])).toBe(false);

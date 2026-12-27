@@ -336,10 +336,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Validate Director frozen write scope
+        if: github.event_name == 'pull_request'
+        env:
+          F1_SCOPE_BRANCH: ${{ github.event.pull_request.head.ref }}
+          F1_SCOPE_BASE: ${{ github.event.pull_request.base.sha }}
+          F1_SCOPE_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          case "$F1_SCOPE_BRANCH" in cp-f1scope-*) ;; *) exit 0 ;; esac
+          git show "$F1_SCOPE_BASE:packages/brain/src/workflow-foundation/director-f1-domains.js" > "$RUNNER_TEMP/director-f1-domains.mjs"
+          git show "$F1_SCOPE_BASE:scripts/ci/check-director-f1-scope.mjs" > "$RUNNER_TEMP/check-director-f1-scope.mjs"
+          F1_SCOPE_RULES_PATH="$RUNNER_TEMP/director-f1-domains.mjs" node "$RUNNER_TEMP/check-director-f1-scope.mjs"
       - name: Require every selected check to finish successfully
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}

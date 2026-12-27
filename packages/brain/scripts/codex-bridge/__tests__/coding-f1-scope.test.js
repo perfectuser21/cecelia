@@ -9,7 +9,7 @@ let root;
 afterEach(() => { if (root) rmSync(root, { recursive: true, force: true }); });
 
 it.each([
-  ['ci', '修复 CI 工作流'], ['ci_tests', '补充 CI 并发回归测试'],
+  ['ci', '修复 CI 脚本'], ['ci_tests', '补充 CI 并发回归测试'],
   ['worktree', '改进工作树治理工具'], ['worktree_tests', '补充工作树回收测试'],
 ])('受管 runner 为 %s 收窄权限并拒绝篡改的写集', (domain, goal) => {
   root = mkdtempSync(join(tmpdir(), 'director-scope-'));
@@ -20,7 +20,7 @@ it.each([
   git('init', '-b', 'main');
   git('config', 'user.name', 'Scope Test');
   git('config', 'user.email', 'scope@example.test');
-  for (const file of ['.github/workflows/ci.yml', 'scripts/ops/cecelia-worktrees.sh',
+  for (const file of ['.github/workflows/ci.yml', 'scripts/ci/run-basic-check.mjs', 'scripts/ops/cecelia-worktrees.sh',
     'scripts/ci/__tests__/basic-workflow.test.mjs', 'scripts/ci/__tests__/basic-concurrency.test.mjs',
     'scripts/dev/__tests__/accepted-worktree.test.mjs', 'scripts/dev/__tests__/janitor-daily.test.mjs',
     'scripts/dev/hooks/__tests__/worktree-manage-scan-main-guard.test.sh', 'outside']) {

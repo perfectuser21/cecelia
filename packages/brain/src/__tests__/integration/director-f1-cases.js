@@ -233,6 +233,8 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
     tasks.push(task);
   }
   expect(tasks.map(task => task.payload.director_coding_scope.domain)).toEqual(['ci_tests', 'worktree_tests']);
+  expect(tasks[0].payload.branch).toMatch(/^cp-f1scope-v1-ci_tests-[a-f0-9]{16}$/);
+  expect(tasks[1].payload.branch).toMatch(/^cp-f1scope-v1-worktree_tests-[a-f0-9]{16}$/);
   const [first, second] = tasks.map(task => task.payload.director_coding_scope.exact_paths);
   expect(first.length).toBeGreaterThan(0);
   expect(second.length).toBeGreaterThan(0);
@@ -273,6 +275,9 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   expect((await read()).status).toBe(409);
   await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{director_coding_scope}',$2::jsonb) WHERE id=$1`,
     [candidate.id, candidate.payload.director_coding_scope]);
+  await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{branch}',to_jsonb('cp-ordinary'::text)) WHERE id=$1`, [candidate.id]);
+  expect((await read()).status).toBe(409);
+  await pool.query(`UPDATE tasks SET payload=jsonb_set(payload,'{branch}',to_jsonb($2::text)) WHERE id=$1`, [candidate.id, candidate.payload.branch]);
   await pool.query("UPDATE execution_grants SET state='revoked'");
   expect((await read()).status).toBe(409);
 }

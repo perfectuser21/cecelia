@@ -1,4 +1,5 @@
 import { freezeDirectorScope } from './director-scope.js';
+import { f1ScopedBranch } from './director-f1-domains.js';
 import { isF1Request, isLegacyF1Request, resolveF1Scope } from './director-f1.js';
 import { z } from 'zod';
 import { requestDispatchWake } from '../lib/dispatch-wake.js';
@@ -245,6 +246,7 @@ export function directorCodingRoutingRequest(request, grant, context, directorSc
   };
   return {
     source: 'api', source_id: context.sourceId, title: request.title, description: request.goal,
+    ...(resolved.domain_version === 1 ? { branch: f1ScopedBranch(request, resolved) } : {}),
     requested_task_type: 'codex_dev', declared_change_kind: 'capability_change', mutation_intent: 'write',
     repo_hint: 'https://github.com/perfectuser21/cecelia', map_scope_hint: [resolved.map_node],
     metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on,

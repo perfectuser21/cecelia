@@ -164,7 +164,7 @@ f1_scope_permission_override() {
       const task = JSON.parse(fs.readFileSync(0,"utf8")), payload = task.payload ?? {}, scope = payload.director_coding_scope;
       if (scope?.domain_version == null) process.exit(0);
       const domains = {
-        ci: {exact_paths:[".github/workflows/ci.yml"],path_prefixes:["scripts/ci/"]},
+        ci: {exact_paths:["scripts/ci/run-basic-check.mjs"],path_prefixes:["scripts/ci/"]},
         ci_tests: {exact_paths:["scripts/ci/__tests__/basic-workflow.test.mjs","scripts/ci/__tests__/basic-concurrency.test.mjs"],path_prefixes:["scripts/ci/__tests__/director-ci/"]},
         worktree_tests: {exact_paths:["scripts/dev/__tests__/accepted-worktree.test.mjs","scripts/dev/__tests__/janitor-daily.test.mjs","scripts/dev/hooks/__tests__/worktree-manage-scan-main-guard.test.sh"],path_prefixes:["scripts/dev/__tests__/worktree/"]},
         worktree: {exact_paths:["scripts/ops/cecelia-worktrees.sh","scripts/dev/__tests__/accepted-worktree.test.mjs","scripts/dev/__tests__/janitor-daily.test.mjs","scripts/dev/hooks/__tests__/worktree-manage-scan-main-guard.test.sh"],path_prefixes:["scripts/dev/worktree/","scripts/ops/__tests__/cecelia-worktrees/","scripts/dev/__tests__/worktree/"]},
