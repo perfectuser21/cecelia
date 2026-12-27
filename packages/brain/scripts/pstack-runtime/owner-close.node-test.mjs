@@ -37,15 +37,13 @@ function install({ repo, home, env, git }) {
   return join(home, '.local/bin/pstack-runtime.mjs');
 }
 
-async function delivery(t, change, prepare, pulse = false) {
+async function delivery(t, change, prepare, pulse = false, guardian = false) {
   const f = nativeWorktreeFixture({ cecelia: true });
   t.after(f.dispose);
   const { home, repo, bin, git } = f;
   const id = randomUUID(),
-    branch = 'cp-close',
     routing = randomUUID();
-  const cwd = join(home, 'worktrees/cecelia', branch);
-  const lock = join(cwd, '.dev-lock.' + branch);
+
   const remote = 'perfectuser21/cecelia';
   git('remote', 'add', 'origin', 'https://github.com/' + remote + '.git');
   writeFileSync(join(repo, '.gitignore'), '.dev-mode.*\n.dev-lock.*\nnode_modules/\n.cache/\n');
@@ -72,7 +70,7 @@ async function delivery(t, change, prepare, pulse = false) {
   git('commit', '-qam', 'base');
   const entry = change ? fileURLToPath(new URL('./cli.mjs', import.meta.url)) : install(f);
   const base = git('rev-parse', 'HEAD');
-  git('worktree', 'add', '-qb', branch, cwd);
+
   mkdirSync(join(repo, 'node_modules/demo'), { recursive: true });
   const session = randomUUID();
   const env = {
@@ -88,7 +86,21 @@ async function delivery(t, change, prepare, pulse = false) {
     WATCHDOG_CLAIM_RECEIPT: join(home, 'claim'),
     PSTACK_CODEX_BIN: join(bin, 'codex'),
   };
-  execFileSync('bash', [WORKTREE_MANAGE, 'init-or-check'], { cwd, env });
+  let branch = 'cp-close';
+  if (guardian) {
+    execFileSync('bash', [WORKTREE_MANAGE, 'create', 'close'], {
+      cwd: repo,
+      env: { ...env, WORKTREE_BASE: join(home, 'worktrees'), GIT_ALLOW_PROTOCOL: 'file' },
+      stdio: 'pipe',
+    });
+    branch = f.guardians()[0].branch;
+  }
+  const cwd = join(home, 'worktrees/cecelia', branch);
+  const lock = join(cwd, '.dev-lock.' + branch);
+  if (!guardian) {
+    git('worktree', 'add', '-qb', branch, cwd);
+    execFileSync('bash', [WORKTREE_MANAGE, 'init-or-check'], { cwd, env });
+  }
   assert.ok(existsSync(lock));
   const claim = {
     id,
@@ -180,6 +192,19 @@ else require('readline').createInterface({input:process.stdin}).on('line',line=>
   const pid = Number(readFileSync(join(home, 'alive')));
   assert.ok(existsSync(lock));
   process.kill(pid, 0);
+  if (guardian === 'released') {
+    const light = f.guardians()[0];
+    renameSync(light.file, join(home, 'released'));
+    for (let i = 0; i < 100; i++) {
+      try {
+        process.kill(light.guardian_pid, 0);
+      } catch (e) {
+        if (e.code === 'ESRCH') break;
+        throw e;
+      }
+      await sleep(50);
+    }
+  }
   git('-C', cwd, 'commit', '-q', '--allow-empty', '-m', 'candidate');
   const head = git('-C', cwd, 'rev-parse', 'HEAD');
   git('merge', '--ff-only', branch);
@@ -263,6 +288,14 @@ test('不接管监督前已有的同名依赖目录', async (t) => {
   assert.ok(existsSync(lock));
   assert.equal(readFileSync(join(cwd, 'node_modules/private'), 'utf8'), '保留');
 });
+
+for (const mode of ['released', 'active']) {
+  test('真实 create 本人心跳' + mode, async (t) => {
+    const { lock, state } = await delivery(t, () => {}, undefined, false, mode);
+    assert.equal(existsSync(lock), mode === 'active', JSON.stringify(state));
+    assert.equal(state.worktreeClose.status, mode === 'active' ? 'protected' : 'archived');
+  });
+}
 
 const protectedCases = {
   ...Object.fromEntries(
