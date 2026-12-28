@@ -56,12 +56,24 @@ export async function checkManagedPrCandidateWrite(db, task, candidate, {deadlin
     if(!isDeepStrictEqual(remote,latest)||!isDeepStrictEqual(reservation,await read())) throw Error('managed_pr_candidate_unconfirmed');
   }
   const {consumeManagedPrReview,verifyPriorManagedReview}=await import('./managed-pr-review.js');
-  let rebind;
+  if(previous?.current_run_id===reservation.new_run_id) {
+    const priorRecord=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_recorded' AND payload->>'run_id'=$2 AND payload->>'candidate_sha256'=$3",[task.id,reservation.new_run_id,digest(previous)]);
+    if(priorRecord.rowCount>1)throw Error('managed_pr_candidate_unconfirmed');
+    if(priorRecord.rowCount===1)await (await import('./managed-pr-candidate-refresh.js')).verifyRefreshOrigin(db,task,previous,reservation,remote,priorRecord.rows[0].payload,{fetchFn:budget.fetchFn,signal:budget.signal});
+    else if((await db.query("SELECT 1 FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_refreshed' AND payload->>'run_id'=$2",[task.id,reservation.new_run_id])).rowCount)throw Error('managed_pr_candidate_unconfirmed');
+  }
+  let rebind,refresh;
   if(previous?.current_run_id && previous.current_run_id!==reservation.new_run_id) {
-    const {current_run_id:_oldRun,recorded_at:_oldTime,...oldRest}=previous;
-    const {current_run_id:_newRun,recorded_at:newTime,...newRest}=candidate;
-    if(!isDeepStrictEqual(oldRest,newRest)||typeof newTime!=='string'||!Number.isFinite(Date.parse(newTime)))throw Error('managed_pr_candidate_unconfirmed');
-    rebind=await verifyPriorManagedReview(db,task,previous,reservation,remote,{requireNoOutgoing:true,fetchFn:budget.fetchFn,signal:budget.signal});
+    if(previous.head_sha!==candidate.head_sha) {
+      const {verifyCandidateRefresh,sameRefreshedCandidate}=await import('./managed-pr-candidate-refresh.js');
+      if(!sameRefreshedCandidate(previous,candidate,reservation.new_run_id,remote.head))throw Error('managed_pr_candidate_unconfirmed');
+      refresh=await verifyCandidateRefresh(db,task,previous,reservation,remote,{fetchFn:budget.fetchFn,signal:budget.signal});
+    } else {
+      const {current_run_id:_oldRun,recorded_at:_oldTime,...oldRest}=previous;
+      const {current_run_id:_newRun,recorded_at:newTime,...newRest}=candidate;
+      if(!isDeepStrictEqual(oldRest,newRest)||typeof newTime!=='string'||!Number.isFinite(Date.parse(newTime)))throw Error('managed_pr_candidate_unconfirmed');
+      rebind=await verifyPriorManagedReview(db,task,previous,reservation,remote,{requireNoOutgoing:true,fetchFn:budget.fetchFn,signal:budget.signal});
+    }
   } else await consumeManagedPrReview(db,task,candidate,reservation,remote);
   remaining();
   const run=await db.query("SELECT context->'coding_launch' AS launch FROM task_runs WHERE task_id=$1 AND run_id=$2",[task.id,reservation.new_run_id]);
@@ -72,13 +84,24 @@ export async function checkManagedPrCandidateWrite(db, task, candidate, {deadlin
     task_id:task.id,run_id:reservation.new_run_id,machine_id:launch.machine_id,account_id:launch.account_id,repo:launch.repo,branch:launch.branch,fetchFn:budget.fetchFn});
   if(receipt?.schema_version!=='fleet-coding-inspect/v1'||receipt.status!=='running'||!isDeepStrictEqual(reservation,await read()))throw Error('managed_pr_candidate_unconfirmed');
   remaining();
+  if(refresh)await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_candidate_refreshed',$2::jsonb)",
+    [task.id,{...refresh,task_id:task.id,run_id:reservation.new_run_id,claim_epoch:reservation.claim_epoch,
+      old_candidate:previous,new_candidate_sha256:digest(candidate)}]);
   if(rebind)await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_candidate_rebound',$2::jsonb)",
     [task.id,{schema_version:'managed-pr-candidate-rebound/v1',task_id:task.id,run_id:reservation.new_run_id,claim_epoch:reservation.claim_epoch,
       ...rebind,old_candidate:previous,new_candidate_sha256:digest(candidate)}]);
+  const refreshOrigins=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_refreshed' AND payload->>'run_id'=$2",[task.id,reservation.new_run_id]);
+  if(refreshOrigins.rowCount>1)throw Error('managed_pr_candidate_unconfirmed');
+  const refreshOrigin=refresh??refreshOrigins.rows[0]?.payload;
+  if(refreshOrigin&&previous?.current_run_id===reservation.new_run_id&&digest(previous)!==digest(candidate)) {
+    const outgoing=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_advanced' AND payload->>'run_id'=$2 AND payload->>'old_candidate_sha256'=$3",[task.id,reservation.new_run_id,digest(previous)]);
+    if(outgoing.rowCount>1||(outgoing.rowCount===1&&outgoing.rows[0].payload?.new_candidate_sha256!==digest(candidate)))throw Error('managed_pr_candidate_unconfirmed');
+    if(!outgoing.rowCount)await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_candidate_advanced',$2::jsonb)",[task.id,{schema_version:'managed-pr-candidate-advanced/v1',task_id:task.id,run_id:reservation.new_run_id,claim_epoch:reservation.claim_epoch,old_candidate_sha256:digest(previous),new_candidate_sha256:digest(candidate)}]);
+  }
   const recorded=await db.query("SELECT 1 FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_recorded' AND payload->>'run_id'=$2 AND payload->>'claim_epoch'=$3 AND payload->>'candidate_sha256'=$4",[task.id,reservation.new_run_id,reservation.claim_epoch,digest(candidate)]);
   if(recorded.rowCount>1)throw Error('managed_pr_candidate_unconfirmed');
   if(!recorded.rowCount)await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_candidate_recorded',$2::jsonb)",
-    [task.id,{run_id:reservation.new_run_id,claim_epoch:reservation.claim_epoch,candidate_sha256:digest(candidate),...(rebind?{rebound_from:rebind.old_run_id}:{})}]);
+    [task.id,{run_id:reservation.new_run_id,claim_epoch:reservation.claim_epoch,candidate_sha256:digest(candidate),...(rebind?{rebound_from:rebind.old_run_id}:refreshOrigin?{refreshed_from:refreshOrigin.old_run_id}:{})}]);
   } finally {budget.close();await budget.settle();}
 }
 
@@ -95,20 +118,26 @@ export async function readManagedPrCandidateCapability(db,taskId,runId,options={
     const taskRows=await db.query('SELECT * FROM tasks WHERE id=$1',[taskId]);if(taskRows.rowCount!==1)throw Error('unconfirmed');
     const remote=await readManagedPrResumeGithub({repo:m.repo,branch:m.branch,base:m.base_sha,scope:m.scope},options.githubOptions);
     const {verifyPriorManagedReview}=await import('./managed-pr-review.js');
-    const proof=await verifyPriorManagedReview(db,taskRows.rows[0],c,m,remote,{...options,requireNoOutgoing:true});
+    const refresh=c.head_sha!==remote.head;
+    const proof=refresh?await (await import('./managed-pr-candidate-refresh.js')).verifyCandidateRefresh(db,taskRows.rows[0],c,m,remote,options)
+      :await verifyPriorManagedReview(db,taskRows.rows[0],c,m,remote,{...options,requireNoOutgoing:true});
     const run=await db.query("SELECT context->'coding_launch' AS launch FROM task_runs WHERE task_id=$1 AND run_id=$2",[taskId,runId]);
     const launch=run.rows[0]?.launch;
     const status=await (options.inspect??inspectManagedCodingRun)({pool:db,task_id:taskId,run_id:runId,repo:m.repo,branch:m.branch,machine_id:launch?.machine_id,account_id:launch?.account_id});
     const latest=await db.query("SELECT result->'ship_candidate' AS candidate FROM tasks WHERE id=$1",[taskId]);
     if(status?.schema_version!=='fleet-coding-inspect/v1'||status.status!=='running'||!isDeepStrictEqual(m,await read())||!isDeepStrictEqual(c,latest.rows[0]?.candidate))throw Error('unconfirmed');
+    if(refresh)return {...response,candidate:null,candidate_refresh:{schema_version:proof.schema_version,old_run_id:proof.old_run_id,old_candidate_sha256:proof.old_candidate_sha256,old_head_sha:proof.old_head_sha,head_sha:proof.head_sha,main_sha:proof.main_sha,update_action_ids:proof.update_action_ids}};
     return {...response,candidate:null,candidate_rebind:{schema_version:'managed-candidate-rebind/v1',old_run_id:proof.old_run_id,old_candidate_sha256:proof.old_candidate_sha256,head_sha:proof.head_sha,main_sha:proof.main_sha}};
   }
-  const event=await db.query(`SELECT 1 FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_recorded'
-    AND payload->>'run_id'=$2 AND payload->>'claim_epoch'=$3 AND payload->>'candidate_sha256'=$4 LIMIT 1`,[taskId,runId,m.claim_epoch,digest(c)]);
+  const event=await db.query(`SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_recorded'
+    AND payload->>'run_id'=$2 AND payload->>'claim_epoch'=$3 AND payload->>'candidate_sha256'=$4`,[taskId,runId,m.claim_epoch,digest(c)]);
   if(!event.rowCount)return {...response,candidate:null};
+  if(event.rowCount!==1)throw Error('unconfirmed');
   const remote=await readManagedPrResumeGithub({repo:m.repo,branch:m.branch,base:m.base_sha,scope:m.scope},{...options.githubOptions,includePrBase:true});
   if(c.task_id!==taskId||c.actor!==m.claimed_by||c.repo!==m.repo||c.pr_number!==m.pr.number
     ||c.pr_number!==remote.number||c.pr_url!==remote.url||c.head_sha!==remote.head)throw Error('unconfirmed');
+  const taskRows=await db.query('SELECT * FROM tasks WHERE id=$1',[taskId]);if(taskRows.rowCount!==1)throw Error('unconfirmed');
+  await (await import('./managed-pr-candidate-refresh.js')).verifyRefreshOrigin(db,taskRows.rows[0],c,m,remote,event.rows[0].payload,options);
   const again=await read(),current=await db.query("SELECT result->'ship_candidate' AS candidate FROM tasks WHERE id=$1",[taskId]);
   if(!isDeepStrictEqual(m,again)||!isDeepStrictEqual(c,current.rows[0]?.candidate))throw Error('unconfirmed');
   if(!/^[a-f0-9]{40}$/.test(remote.pr_base_sha??''))throw Error('unconfirmed');

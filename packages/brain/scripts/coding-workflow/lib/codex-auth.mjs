@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
 
 // 这里只冻结认证引用；密钥检查必须留在模型调用边界，不能阻断Code或动作读回。
 export function normalizeCodexAuth(value,legacyHome){
@@ -344,7 +345,15 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
   }catch{console.error('managed_request_unconfirmed');process.exitCode=1;}finally{if(fd!==undefined)fs.closeSync(fd);}
 }
 
-export async function rebindManagedCandidate({api,taskId,runId,owner,trusted,main,waitBudgetMs=150000,pollMs=1000,taskPollMs=5000}) {
+function observeRefreshedPr(trusted) {
+  const bytes=execFileSync('gh',['pr','view',String(trusted.pr_number),'--repo',trusted.repo,'--json','number,url,state,headRefOid'],{timeout:20000,maxBuffer:1048576});
+  const observed=JSON.parse(bytes.toString('utf8'));
+  if(observed.number!==trusted.pr_number||observed.url!==trusted.pr_url||observed.state!=='OPEN'||observed.headRefOid!==trusted.head_sha)throw Error('managed_candidate_observation_unconfirmed');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'managed-pr-refresh-')),file=path.join(dir,'pr.json');
+  fs.writeFileSync(file,bytes,{flag:'wx',mode:0o600});
+  return {path:file,sha256:createHash('sha256').update(bytes).digest('hex'),command:'gh pr view --json number,url,state,headRefOid',result:'OBSERVED'};
+}
+export async function rebindManagedCandidate({api,taskId,runId,owner,trusted,main,waitBudgetMs=150000,pollMs=1000,taskPollMs=5000,observe=observeRefreshedPr}) {
   const fail=()=>{throw Error('managed_candidate_rebind_unconfirmed');},sha=/^[a-f0-9]{64}$/,oid=/^[a-f0-9]{40}$/,uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   if(!/^https?:\/\/(?:localhost|127\.0\.0\.1):[0-9]+$/.test(api)||!uuid.test(taskId)||!uuid.test(runId)||!oid.test(main)||trusted.task_id!==taskId||trusted.run_id!==runId||trusted.claimed_by!==owner)fail();
   const deadline=Date.now()+waitBudgetMs,controller=new AbortController(),remaining=()=>{const ms=deadline-Date.now();if(ms<=0)fail();return ms;};
@@ -354,10 +363,17 @@ export async function rebindManagedCandidate({api,taskId,runId,owner,trusted,mai
   const taskRead=async()=>{const t=await read(url);if(t.id!==taskId||t.status!=='in_progress'||t.claimed_by!==owner||!t.claimed_at||(claimedAt!==undefined&&t.claimed_at!==claimedAt)||t.payload?.current_run_id!==runId||t.payload?.branch!==trusted.branch||t.payload?.base_repo!==trusted.repo||t.payload?.base_sha!==trusted.base_sha||t.payload?.stop_requested||t.payload?.cancel_requested||t.payload?.owner_hold||t.managed_delivery?.execution_authority?.state==='blocked'||['expired','released','conflict'].includes(t.managed_delivery?.lease_status)||(t.lease_until!=null&&!(Date.parse(t.lease_until)>Date.now())))fail();claimedAt=t.claimed_at;return t;};
   const checkCap=c=>{if(c.schema_version!=='managed-candidate-patch/v1'||c.task_id!==taskId||c.run_id!==runId||c.claimed_by!==owner||c.claim_epoch!==trusted.claim_epoch)fail();};
   try {
-    const before=await taskRead(),old=before.result?.ship_candidate,guard=await read(capUrl),proof=guard.candidate_rebind;checkCap(guard);
-    if(guard.candidate!==null||!proof||Object.keys(proof).sort().join(',')!=='head_sha,main_sha,old_candidate_sha256,old_run_id,schema_version'||proof.schema_version!=='managed-candidate-rebind/v1'||!uuid.test(proof.old_run_id??'')||proof.old_run_id===runId||!sha.test(proof.old_candidate_sha256??'')||proof.head_sha!==trusted.head_sha||proof.main_sha!==main
-      ||!old||old.schema_version!==1||old.stage!=='candidate'||old.task_id!==taskId||old.current_run_id!==proof.old_run_id||old.actor!==owner||old.repo!==trusted.repo||old.branch!==trusted.branch||old.pr_number!==trusted.pr_number||old.pr_url!==trusted.pr_url||old.head_sha!==trusted.head_sha||old.pr_state!=='OPEN'||old.merged!==false||hash(old)!==proof.old_candidate_sha256)fail();
-    const expected={...old,current_run_id:runId},expectedHash=hash(expected);
+    const before=await taskRead(),old=before.result?.ship_candidate,guard=await read(capUrl),refresh=guard.candidate_refresh,proof=refresh??guard.candidate_rebind;checkCap(guard);
+    if(guard.candidate!==null||!proof||!uuid.test(proof.old_run_id??'')||proof.old_run_id===runId||!sha.test(proof.old_candidate_sha256??'')||proof.head_sha!==trusted.head_sha||proof.main_sha!==main
+      ||!old||old.schema_version!==1||old.stage!=='candidate'||old.task_id!==taskId||old.current_run_id!==proof.old_run_id||old.actor!==owner||old.repo!==trusted.repo||old.branch!==trusted.branch||old.pr_number!==trusted.pr_number||old.pr_url!==trusted.pr_url||old.pr_state!=='OPEN'||old.merged!==false||hash(old)!==proof.old_candidate_sha256)fail();
+    if(refresh) {
+      if(Object.keys(proof).sort().join(',')!=='head_sha,main_sha,old_candidate_sha256,old_head_sha,old_run_id,schema_version,update_action_ids'
+        ||proof.schema_version!=='managed-candidate-refresh/v1'||proof.old_head_sha!==old.head_sha||old.head_sha===trusted.head_sha
+        ||!Array.isArray(proof.update_action_ids)||!proof.update_action_ids.length||!proof.update_action_ids.every(x=>uuid.test(x)))fail();
+    } else if(Object.keys(proof).sort().join(',')!=='head_sha,main_sha,old_candidate_sha256,old_run_id,schema_version'
+      ||proof.schema_version!=='managed-candidate-rebind/v1'||old.head_sha!==trusted.head_sha)fail();
+    const {dod_report_link:_link,dod_report_links:_links,...cleanOld}=old;
+    const expected=refresh?{...cleanOld,current_run_id:runId,head_sha:trusted.head_sha,recorded_at:new Date().toISOString(),facts:[],evidence:[await observe(trusted)],dod_evidence:{}}:{...old,current_run_id:runId},expectedHash=hash(expected);
     if(JSON.stringify(canonicalObservation(await read(capUrl)))!==JSON.stringify(canonicalObservation(guard))||hash((await taskRead()).result?.ship_candidate)!==proof.old_candidate_sha256)fail();
     monitor=setInterval(()=>{if(busy)return;busy=true;taskRead().catch(()=>controller.abort()).finally(()=>{busy=false;});},taskPollMs);monitor.unref();
     try {const response=await fetch(url,{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({result:{ship_candidate:expected}}),redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(Math.min(120000,remaining()))])});if(response.status>=400&&response.status<500)fail();}

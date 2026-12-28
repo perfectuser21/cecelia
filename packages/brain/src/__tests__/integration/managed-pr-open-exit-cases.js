@@ -61,6 +61,20 @@ export async function checkOpenPrExitRecovery({pool,f,run,remote,setLive}) {
   expect(after.result.ship_candidate).toEqual(candidateBefore);expect(runRow).toMatchObject({status:'failed',error_message:'managed_coding_worker_exited'});
   expect(runRow.result.managed_coding_exit.run_id).toBe(run);expect(runRow.result.exit_code).toBe(1);
   const event=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_open_pr_exit_blocked'",[taskId]);expect(event.rowCount).toBe(1);
+  const {allPeersExited}=await import('../../lib/project-slot.js');
+  expect(await allPeersExited(pool,[taskId],false)).toBe(true);
+  await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,facts}', '[\"changed\"]'::jsonb) WHERE id=$1",[taskId]);
+  expect(await allPeersExited(pool,[taskId],false)).toBe(false);
+  await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate}',$2::jsonb) WHERE id=$1",[taskId,candidateBefore]);
+  await pool.query("UPDATE task_events SET event_type='hidden_open_pr_exit' WHERE task_id=$1 AND event_type='managed_open_pr_exit_blocked'",[taskId]);
+  expect(await allPeersExited(pool,[taskId],false)).toBe(false);
+  await pool.query("UPDATE task_events SET event_type='managed_open_pr_exit_blocked' WHERE task_id=$1 AND event_type='hidden_open_pr_exit'",[taskId]);
+  const conflict=(await pool.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_merge_reserved',$2) RETURNING id",[taskId,{run_id:run}])).rows[0].id;
+  expect(await allPeersExited(pool,[taskId],false)).toBe(false);
+  await pool.query('DELETE FROM task_events WHERE id=$1',[conflict]);
+  await pool.query("UPDATE tasks SET payload=jsonb_set(payload,'{stop_requested}','true') WHERE id=$1",[taskId]);
+  expect(await allPeersExited(pool,[taskId],false)).toBe(false);
+  await pool.query("UPDATE tasks SET payload=payload-'stop_requested' WHERE id=$1",[taskId]);
   // 恢复隔离夹具到已对账但仍待交付的现场，再构造耗尽的历史。
   await pool.query(`UPDATE tasks SET status=$2,blocked_reason=$3,blocked_at=$4,blocked_until=$5,error_message=$6 WHERE id=$1`,[taskId,pendingTask.status,pendingTask.blocked_reason,pendingTask.blocked_at,pendingTask.blocked_until,pendingTask.error_message]);
   await pool.query('UPDATE task_runs SET status=$3,ended_at=$4,result=$5,error_message=$6 WHERE task_id=$1 AND run_id=$2',[taskId,run,pendingRun.status,pendingRun.ended_at,pendingRun.result,pendingRun.error_message]);

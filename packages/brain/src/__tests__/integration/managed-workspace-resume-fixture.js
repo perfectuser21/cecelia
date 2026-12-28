@@ -20,7 +20,7 @@ async function setup(){
   task_type text,status text,executor_kind text,claimed_by text,claimed_at timestamptz,payload jsonb,result jsonb,
   pr_url text,pr_status text,pr_merged_at timestamptz,blocked_reason text,blocked_at timestamptz,blocked_until timestamptz,
   blocked_detail jsonb,error_message text,updated_at timestamptz,completed_at timestamptz,started_at timestamptz,review_status text);
-  CREATE TABLE task_runs(id uuid DEFAULT gen_random_uuid(),task_id uuid,run_id text,status text,started_at timestamptz DEFAULT now(),ended_at timestamptz,error_message text,context jsonb,result jsonb,updated_at timestamptz DEFAULT now());
+  CREATE TABLE task_runs(id uuid DEFAULT gen_random_uuid(),task_id uuid,run_id text,status text,started_at timestamptz DEFAULT now(),ended_at timestamptz,error_message text,context jsonb,result jsonb,updated_at timestamptz DEFAULT now(),notion_synced_at timestamptz,notion_id text,notion_digest text);
   CREATE TABLE work_routing_receipts(id uuid,task_id uuid,source text,source_id text,canonical_task_type text,work_kind text,orchestrator text,repo text,evidence jsonb,supersedes_receipt_id uuid);
   CREATE TABLE task_events(id uuid DEFAULT gen_random_uuid(),task_id uuid,event_type text,payload jsonb,created_at timestamptz DEFAULT now());
   CREATE TABLE task_leases(task_id uuid,claimer text,claimed_at timestamptz,released_at timestamptz,source text,lease_until timestamptz);
