@@ -50,8 +50,19 @@ export async function machineAuthority(db, task, env = process.env) {
   const request = { kind: 'coding', area_id, project_id, request_id, title, goal, depends_on: frozen.depends_on, ...options };
   const { grant } = await directorCodingAdmission(db, request, env, true);
   if (!grant) return null;
-  const scope = await codingScope(db, request, grant);
-  if (!isDeepStrictEqual(scope, p.director_coding_scope)) return null;
+  let scope = await codingScope(db, request, grant);
+  if (!isDeepStrictEqual(scope, p.director_coding_scope)) {
+    if (p.director_coding_scope?.domain_version !== 1 || rows[0].coding_launch?.machine_id !== 'us-mac-m4') return null;
+    const locked = await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('harness_attempt_machine:'||$1::text,0)) AS acquired", ['us-mac-m4']);
+    if (locked.rows[0]?.acquired !== true) {
+      const error = new Error('director_machine_authority_busy');
+      error.code = 'DIRECTOR_MACHINE_AUTHORITY_BUSY';
+      throw error;
+    }
+    const { hasScopedManagedCodingAuthority } = await import('./managed-project-dispatch.js');
+    if (!await hasScopedManagedCodingAuthority(db, task)) return null;
+    scope = p.director_coding_scope;
+  }
   const current = await directorMachineScope(db, request, grant, scope);
   return current && isDeepStrictEqual({ ...current, task_id: id }, frozen) ? frozen : null;
 }
