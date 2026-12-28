@@ -2,9 +2,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { readManagedPrCandidateCapability } from './managed-pr-candidate-write.js';
 import { createCodingCandidateHandler } from '../routes/coding-merge-gate.js';
 import { inspectManagedCodingRun } from '../execution-directory/coding-worker.js';
+import { verifyActionsStatus } from './managed-pr-actions-proof.js';
 
 const fail=()=>{throw Object.assign(Error('MANAGED_PR_SHIPPING_UNCONFIRMED'),{code:'MANAGED_PR_SHIPPING_UNCONFIRMED'});};
-export async function readManagedPrCi({repo,head},{tokenFn,fetchFn=globalThis.fetch}={}) {
+export async function readManagedPrCi(input,{tokenFn,fetchFn=globalThis.fetch}={}) {
+ const {repo,head}=input;
  if((process.env.NODE_ENV==='test'||process.env.VITEST||process.env.NODE_TEST_CONTEXT)&&(!tokenFn||!fetchFn))fail();
  const resolve=tokenFn??(await import('../github-credentials.js')).resolveGitHubToken;
  const token=await resolve();if(!token||repo!=='perfectuser21/cecelia'||!/^[a-f0-9]{40}$/.test(head??''))fail();
@@ -28,7 +30,10 @@ export async function readManagedPrCi({repo,head},{tokenFn,fetchFn=globalThis.fe
   const statuses=status.statuses.filter(x=>x?.context===name);
   const check=checks.length===1&&checks[0].head_sha===head&&checks[0].status==='completed'&&checks[0].conclusion==='success';
   const legacy=(app==null||app===-1)&&statuses.length===1&&statuses[0].state==='success';
-  if(!check&&!legacy)fail();
+  if(name==='P-Stack original task') {
+   if(app!==15368||statuses.length!==1||statuses[0].state!=='success'||(checks.length&&!check))fail();
+   await verifyActionsStatus(read,input,statuses[0]);
+  } else if(!check&&!legacy)fail();
  }
  return {strict:true,required_checks:contexts};
 }
@@ -48,9 +53,9 @@ export async function readManagedPrShippingReadiness(pool,taskId,runId,options={
  await handler({query:{repo:c.repo,pr:String(c.pr_number),head:c.head_sha,base:c.main_sha,task_id:taskId}},
   {set(){return this;},status(code){this.code=code;return this;},json(body){decision={status:this.code??200,body};return this;}});
  if(decision?.status!==200||decision.body?.verdict!=='pass'||decision.body.task_id!==taskId||decision.body.head!==c.head_sha)fail();
- const ci=await readCi({repo:c.repo,head:c.head_sha},options.ciOptions);
+ const ci=await readCi({repo:c.repo,head:c.head_sha,pr_number:c.pr_number,branch:c.branch,pr_base_sha:c.pr_base_sha,main_sha:c.main_sha},options.ciOptions);
  const again=await capability(pool,taskId,runId,options.reservationOptions);
- const ciAgain=await readCi({repo:c.repo,head:c.head_sha},options.ciOptions);
+ const ciAgain=await readCi({repo:c.repo,head:c.head_sha,pr_number:c.pr_number,branch:c.branch,pr_base_sha:c.pr_base_sha,main_sha:c.main_sha},options.ciOptions);
  if(!isDeepStrictEqual(first,again)||!isDeepStrictEqual(ci,ciAgain))fail();
  const observedAt=Date.now();
  const lastReceipt=await inspect({pool,task_id:taskId,run_id:runId,repo:c.repo,branch:c.branch,machine_id:launch.machine_id,account_id:launch.account_id});

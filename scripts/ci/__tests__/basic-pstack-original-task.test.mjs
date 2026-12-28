@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 const { load: parse } = createRequire(import.meta.url)('js-yaml');
 import assert from 'node:assert/strict';
-import { checkOriginalTask } from '../pstack-original-task.mjs';
+import { checkOriginalTask, failOriginalTaskProof } from '../pstack-original-task.mjs';
 
 const repo = 'perfectuser21/cecelia';
 const env = {
@@ -57,7 +57,7 @@ function fixture() {
       assert.equal(body.target_url, 'https://github.com/' + repo + '/actions/runs/45');
       statuses.push(body.state);
       samples.description = body.description;
-      return Response.json({}, { status: 201 });
+      return Response.json({ id: 99 }, { status: 201 });
     }
     assert.equal(origin, env.BRAIN_URL);
     assert.equal(options.headers.Authorization, 'Bearer brain-fixture');
@@ -76,6 +76,8 @@ function fixture() {
   samples.run = (attempts = 1) => checkOriginalTask(env, {
     fetchImpl, attempts, wait: ms => { waits.push(ms); samples.onWait?.(); },
   });
+  samples.runUnsigned = () => checkOriginalTask(env, { fetchImpl, attempts: 1, publishSuccess: false });
+  samples.runSigned = expectedProof => checkOriginalTask(env, { fetchImpl, attempts: 1, expectedProof });
   return samples;
 }
 
@@ -83,9 +85,22 @@ test('同版原单已有独立验证即可通过，允许合并后继续验收�
   const f = fixture();
   f.missing = true;
   f.onWait = () => { f.missing = false; };
-  await f.run(2);
+  const proof = await f.run(2);
+  assert.deepEqual(proof, { number: 123, head, base, branch, status_id: 99 });
   assert.deepEqual(f.waits, [30000]);
   assert.deepEqual(f.statuses, ['pending', 'success']);
+});
+
+test('先完成核验并保存回执，再复核同一候选发布成功状态', async () => {
+  const f = fixture();
+  const proof = await f.runUnsigned();
+  assert.deepEqual(proof, { number: 123, head, base, branch });
+  assert.deepEqual(f.statuses, ['pending']);
+  await assert.rejects(f.runSigned({ ...proof, head: 'e'.repeat(40) }));
+  assert.deepEqual(f.statuses, ['pending', 'pending', 'failure']);
+  const signed = await f.runSigned(proof);
+  assert.equal(signed.status_id, 99);
+  assert.deepEqual(f.statuses.slice(-2), ['pending', 'success']);
 });
 
 test('Brain 阻塞原因只发布固定文案，不转发响应内容', async () => {
@@ -217,12 +232,20 @@ test('本仓 PR 有编号即随 CI 自动核验，只执行主干脚本并保留
     "github.event.workflow_run.pull_requests[0].number > 0 &&",
     "github.event.workflow_run.pull_requests[0].base.ref == 'main'))",
   ].join(' '));
-  const [checkout, , run] = job.steps;
+  const [checkout, , run, verification, signed, upload] = job.steps;
+  assert.equal(run.id, 'pstack');
+  assert.equal(verification.uses, 'actions/upload-artifact@v4');
+  assert.equal(verification.with['if-no-files-found'], 'error');
+  assert.match(verification.with.name, /^pstack-verification-v1-/);
+  assert.equal(signed.id, 'signed');
+  assert.equal(upload.uses, 'actions/upload-artifact@v4');
+  assert.equal(upload.with['if-no-files-found'], 'error');
+  assert.equal(upload.with.name, 'pstack-proof-v1-pr-${{ steps.signed.outputs.pr }}-head-${{ steps.signed.outputs.head }}-base-${{ steps.signed.outputs.base }}-status-${{ steps.signed.outputs.status_id }}-attempt-${{ github.run_attempt }}');
   assert.match(checkout.uses, /^actions\/checkout@/);
   assert.equal(checkout.with.ref, 'refs/heads/main');
   assert.equal(checkout.with['persist-credentials'], false);
   assert.equal(job.steps.filter(s => s.uses?.startsWith('actions/checkout@')).length, 1);
-  assert.deepEqual(job.steps.filter(s => s.run).map(s => s.run), ['node scripts/ci/pstack-original-task.mjs']);
+  assert.deepEqual(job.steps.filter(s => s.run).map(s => s.run), ['node scripts/ci/pstack-original-task.mjs', 'node scripts/ci/pstack-original-task.mjs --success', 'node scripts/ci/pstack-original-task.mjs --failure']);
   assert.equal(workflow.concurrency.group, 'pstack-origin-' + run.env.PR_NUMBER);
   assert.equal(run.env.PR_NUMBER, '${{ github.event.workflow_run.pull_requests[0].number || inputs.pr }}');
 });
@@ -364,4 +387,15 @@ test('只接受原单与同版独立报告一致的发布后只读待验项', as
     await assert.rejects(f.run());
     assert.deepEqual(f.statuses, ['pending','failure']);
   }
+});
+
+
+test('上传回执失败时发布失败状态', async () => {
+  const calls=[],proof={number:123,head,base,branch,status_id:99};
+  const fetchImpl=async (url,options)=>{calls.push({url:String(url),options});return Response.json({}, {status:201});};
+  await failOriginalTaskProof(env,proof,{fetchImpl});
+  assert.equal(calls.length,1);
+  assert.equal(JSON.parse(calls[0].options.body).state,'failure');
+  await assert.rejects(failOriginalTaskProof(env,{...proof,number:124},{fetchImpl}));
+  assert.equal(calls.length,1);
 });

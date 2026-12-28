@@ -44,9 +44,41 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
       - name: 核对原单与独立验证，向 PR 的完整提交写入状态
+        id: pstack
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || inputs.pr }}
           BRAIN_URL: ${{ secrets.BRAIN_DEPLOY_URL || 'http://100.79.41.61:5221' }}
           CECELIA_INTERNAL_TOKEN: ${{ secrets.CECELIA_INTERNAL_TOKEN }}
+          PSTACK_PROOF_FILE: ${{ runner.temp }}/pstack-proof.json
         run: node scripts/ci/pstack-original-task.mjs
+      - name: 保存同运行的原单验证回执
+        uses: actions/upload-artifact@v4
+        with:
+          name: pstack-verification-v1-pr-${{ steps.pstack.outputs.pr }}-head-${{ steps.pstack.outputs.head }}-base-${{ steps.pstack.outputs.base }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pstack-proof.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: 复核当前候选并发布成功状态
+        id: signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || inputs.pr }}
+          BRAIN_URL: ${{ secrets.BRAIN_DEPLOY_URL || 'http://100.79.41.61:5221' }}
+          CECELIA_INTERNAL_TOKEN: ${{ secrets.CECELIA_INTERNAL_TOKEN }}
+          PSTACK_PROOF_FILE: ${{ runner.temp }}/pstack-proof.json
+        run: node scripts/ci/pstack-original-task.mjs --success
+      - name: 保存绑定成功状态的合并回执
+        uses: actions/upload-artifact@v4
+        with:
+          name: pstack-proof-v1-pr-${{ steps.signed.outputs.pr }}-head-${{ steps.signed.outputs.head }}-base-${{ steps.signed.outputs.base }}-status-${{ steps.signed.outputs.status_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pstack-proof.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: 回执保存失败时标记原单验证失败
+        if: failure() && steps.pstack.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || inputs.pr }}
+          PSTACK_PROOF_FILE: ${{ runner.temp }}/pstack-proof.json
+        run: node scripts/ci/pstack-original-task.mjs --failure

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -159,7 +160,7 @@ async function verifiedEvidence(task, receipt, pr, selection, query, readBrain, 
       matchesPending(proof, initial, selection)));
 }
 
-export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, attempts = 61 } = {}) {
+export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, attempts = 61, publishSuccess = true, expectedProof } = {}) {
   const { PR_NUMBER, GITHUB_RUN_ID, GH_TOKEN, BRAIN_URL, CECELIA_INTERNAL_TOKEN } = env;
   requireMatch(/^[1-9]\d{0,8}$/.test(PR_NUMBER) && /^[1-9]\d*$/.test(GITHUB_RUN_ID) &&
     text(GH_TOKEN) && text(CECELIA_INTERNAL_TOKEN) && text(BRAIN_URL), '缺少原单核验参数');
@@ -197,6 +198,11 @@ export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, 
       target_url: `https://github.com/${repo}/actions/runs/${GITHUB_RUN_ID}`,
     });
     requireMatch(response.ok, '无法登记原单核验状态');
+    if (state === 'success') {
+      const saved = await response.json();
+      requireMatch(Number.isSafeInteger(saved?.id) && saved.id > 0, '无法确认状态身份');
+      return saved.id;
+    }
   }
 
   const query = new URLSearchParams({ repo, pr: PR_NUMBER, head: pr.head, base: pr.base });
@@ -235,8 +241,11 @@ export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, 
       const current = await readPull();
       requireMatch(current.head === pr.head && current.base === pr.base && current.branch === pr.branch,
         '核验期间 PR 已变化');
-      await status('success', 'P-Stack 原单、执行者和同版独立验证一致');
-      return;
+      const verified = { number: pr.number, head: pr.head, base: pr.base, branch: pr.branch };
+      requireMatch(!expectedProof || Object.keys(verified).every(key => verified[key] === expectedProof[key]), '上传回执后 PR 已变化');
+      if (!publishSuccess) return verified;
+      const statusId = await status('success', 'P-Stack 原单、执行者和同版独立验证一致');
+      return { ...verified, status_id: statusId };
     }
     throw Error('未取得匹配的 P-Stack 原单和独立验证');
   } catch (error) {
@@ -245,8 +254,35 @@ export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, 
   }
 }
 
+export async function failOriginalTaskProof(env, proof, { fetchImpl = fetch } = {}) {
+  requireMatch(/^[1-9]\d{0,8}$/.test(env.PR_NUMBER) && /^[1-9]\d*$/.test(env.GITHUB_RUN_ID) && text(env.GH_TOKEN)
+    && proof?.number === Number(env.PR_NUMBER) && sha(proof.head), '原单回执无效');
+  const response = await fetchImpl(api + '/statuses/' + proof.head, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+    headers: { Authorization: 'Bearer ' + env.GH_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ context: 'P-Stack original task', state: 'failure', description: '原单验证回执未能保存',
+      target_url: `https://github.com/${repo}/actions/runs/${env.GITHUB_RUN_ID}` }) });
+  requireMatch(response.ok, '无法登记失败状态');
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  checkOriginalTask(process.env).catch(() => {
+  const execute = async () => {
+    if (!process.env.PSTACK_PROOF_FILE) throw Error('missing_workflow_proof_output');
+    if (process.argv[2] === '--failure') {
+      await failOriginalTaskProof(process.env, JSON.parse(await readFile(process.env.PSTACK_PROOF_FILE, 'utf8')));
+      return;
+    }
+    if (![2, 3].includes(process.argv.length) || (process.argv[2] && process.argv[2] !== '--success') || !process.env.GITHUB_OUTPUT) throw Error('invalid_workflow_invocation');
+    const prior = process.argv[2] === '--success' ? JSON.parse(await readFile(process.env.PSTACK_PROOF_FILE, 'utf8')) : undefined;
+    const proof = await checkOriginalTask(process.env, { publishSuccess: !!prior, expectedProof: prior });
+    try {
+      await writeFile(process.env.PSTACK_PROOF_FILE, JSON.stringify(proof), { mode: 0o600 });
+      await appendFile(process.env.GITHUB_OUTPUT, `pr=${proof.number}\nhead=${proof.head}\nbase=${proof.base}\n${proof.status_id ? `status_id=${proof.status_id}\n` : ''}`);
+    } catch (error) {
+      await failOriginalTaskProof(process.env, proof);
+      throw error;
+    }
+  };
+  execute().catch(() => {
     console.error('P-Stack 原单检查失败，请核对原单执行权、候选、独立验收与服务状态。');
     process.exitCode = 1;
   });
