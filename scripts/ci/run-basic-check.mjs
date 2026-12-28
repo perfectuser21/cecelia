@@ -76,6 +76,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/managed-workspace-pr-resume.pg.integration.test.js',
           'src/__tests__/integration/managed-workspace-pr-empty.pg.integration.test.js',
           'src/__tests__/integration/managed-pr-candidate-epoch.pg.integration.test.js',
+          'src/__tests__/integration/managed-pr-candidate-write.pg.integration.test.js',
           'src/__tests__/integration/managed-run-metrics.pg.integration.test.js',
           'src/__tests__/integration/managed-coding-pause.pg.integration.test.js',
           'src/__tests__/integration/studio-coding.pg.integration.test.js',

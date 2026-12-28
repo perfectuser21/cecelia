@@ -16,8 +16,17 @@ export async function readCandidateF1Impact(db,identity,{fetchFn=globalThis.fetc
  try{
   if(!Number.isSafeInteger(identity.pr)||identity.pr<1||!SHA.test(identity.head||''))throw fail();
   const token=await resolveToken();if(typeof token!=='string'||!token)throw fail();
-  const get=async suffix=>{const response=await fetchFn(`https://api.github.com/repos/${F1_IDENTITY.repo}/pulls/${identity.pr}${suffix}`,{redirect:'error',headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000)});if(!response.ok)throw fail();return response.json();};
+  const getRepo=async path=>{const response=await fetchFn(`https://api.github.com/repos/${F1_IDENTITY.repo}/${path}`,{redirect:'error',headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000)});if(!response.ok)throw fail();return response.json();};
+  const get=suffix=>getRepo(`pulls/${identity.pr}${suffix}`);
   const before=pullIdentity(await get(''),identity),files=[];
+  const currentBase=identity.base??before.base;
+  if(!SHA.test(currentBase))throw fail();
+  if(identity.base!==undefined){
+   const main=await getRepo('git/ref/heads/main');
+   if(main?.ref!=='refs/heads/main'||main.object?.type!=='commit'||main.object.sha!==currentBase)throw fail();
+   if(before.base!==currentBase){const compare=await getRepo(`compare/${before.base}...${currentBase}`);
+    if(compare?.base_commit?.sha!==before.base||compare?.merge_base_commit?.sha!==before.base||compare.status!=='ahead')throw fail();}
+  }
   for(let page=1;page<=31;page++){
    const batch=await get(`/files?per_page=100&page=${page}`);
    if(!Array.isArray(batch)||batch.length>100)throw fail();files.push(...batch);
@@ -34,11 +43,12 @@ export async function readCandidateF1Impact(db,identity,{fetchFn=globalThis.fetc
    else if(file.previous_filename!==undefined)throw fail();
   }
   const after=pullIdentity(await get(''),identity);if(JSON.stringify(before)!==JSON.stringify(after))throw fail();
-  const changed_files=[...paths].sort(),provenance={kind:'github_pr_files',repo:identity.repo,pr:identity.pr,base_revision:before.base,head_revision:before.head,changed_files};
+  if(identity.base!==undefined){const main=await getRepo('git/ref/heads/main');if(main?.ref!=='refs/heads/main'||main.object?.type!=='commit'||main.object.sha!==currentBase)throw fail();}
+  const changed_files=[...paths].sort(),provenance={kind:'github_pr_files',repo:identity.repo,pr:identity.pr,base_revision:currentBase,head_revision:before.head,changed_files};
   if(changed_files.some(p=>protectedPaths.has(p)))return {required:true,provenance:{...provenance,basis:'protected_f1_source'}};
   const safeDocument=path=>['README.md','CHANGELOG.md','LICENSE'].includes(path)||/^docs\/[^\0]*\.md$/.test(path);
   if(changed_files.length&&changed_files.every(safeDocument))return {required:false,provenance:{...provenance,basis:'non_executable_documentation'}};
-  const impact=await radius({repo:'cecelia',base_revision:before.base,changed_files},{db});
+  const impact=await radius({repo:'cecelia',base_revision:currentBase,changed_files},{db});
   if(impact?.freshness?.status!=='fresh'||!Array.isArray(impact.affected_nodes)||!Array.isArray(impact.unclaimed_files)||impact.unclaimed_files.length)throw fail();
   const required=impact.affected_nodes.some(node=>node?.capability_id==='F1'||node?.capability_id===F1_IDENTITY.capability_id);
   return {required,provenance:{...provenance,basis:'server_map_radius',freshness:impact.freshness,affected_nodes:impact.affected_nodes}};

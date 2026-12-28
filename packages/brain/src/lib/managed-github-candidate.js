@@ -50,10 +50,10 @@ export function verifyCodingMergeCandidate(task, identity) {
   };
 }
 
-export async function verifyGitHubCandidate(identity, base, expectedBranch) {
+export async function verifyGitHubCandidate(identity, base, expectedBranch, options={}) {
   const managedBranch = codingBaseBranch(identity.repo);
   if (!managedBranch) return false;
-  return verifyPullRefs(identity, base, expectedBranch, managedBranch);
+  return verifyPullRefs(identity, base, expectedBranch, managedBranch,options);
 }
 
 export async function verifyRegisteredWorkerCandidate(pool, task, identity, base) {
@@ -100,13 +100,13 @@ export async function verifyHeadedQaCandidate(pool, task, identity, base) {
   return verifyGitHubCandidate(identity, base, task.payload.branch);
 }
 
-async function verifyPullRefs({ repo, pr, head, url }, base, expectedBranch, managedBranch) {
+async function verifyPullRefs({ repo, pr, head, url }, base, expectedBranch, managedBranch, options={}) {
   if (!Number.isSafeInteger(pr) || pr <= 0
     || typeof head !== 'string' || !SHA.test(head) || typeof base !== 'string' || !SHA.test(base)) return false;
-  const token = await resolveGitHubToken();
-  const signal = AbortSignal.timeout(10_000);
+  const token = await (options.tokenFn??resolveGitHubToken)();
+  const signal = options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(10_000)]):AbortSignal.timeout(10_000);
   const read = async target => {
-    const response = await fetch(target, {
+    const response = await (options.fetchFn??globalThis.fetch)(target, {
       method: 'GET',
       redirect: 'error',
       headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
@@ -124,12 +124,20 @@ async function verifyPullRefs({ repo, pr, head, url }, base, expectedBranch, man
     && pull.draft === false && pull.merged === false && pull.head?.repo?.full_name === repo
     && pull.head.sha === head && (!expectedBranch || pull.head.ref === expectedBranch)
     && pull.base?.repo?.full_name === repo && pull.base.repo.default_branch === baseBranch
-    && pull.base.ref === baseBranch && pull.base.sha === base;
+    && pull.base.ref === baseBranch && SHA.test(pull.base.sha??'')
+    && (pull.base.sha === base || (repo==='perfectuser21/cecelia' && baseBranch==='main'));
   if (!samePull) return false;
   const branchUrl = new URL('https://api.github.com');
   branchUrl.pathname = `/repos/${repo}/git/ref/heads/${baseBranch.split('/').map(encodeURIComponent).join('/')}`;
   const branch = await read(branchUrl);
-  return branch?.ref === `refs/heads/${baseBranch}` && branch.object?.type === 'commit' && branch.object.sha === base;
+  if(branch?.ref !== `refs/heads/${baseBranch}` || branch.object?.type !== 'commit' || branch.object.sha !== base) return false;
+  if(pull.base.sha===base)return true;
+  const compareUrl=new URL('https://api.github.com');compareUrl.pathname=`/repos/${repo}/compare/${pull.base.sha}...${base}`;
+  const comparison=await read(compareUrl);
+  if(comparison?.base_commit?.sha!==pull.base.sha||comparison?.merge_base_commit?.sha!==pull.base.sha||comparison.status!=='ahead')return false;
+  const [again,mainAgain]=await Promise.all([read(pullUrl),read(branchUrl)]);
+  return JSON.stringify(again)===JSON.stringify(pull)&&mainAgain?.ref===branch.ref
+    && mainAgain.object?.type==='commit'&&mainAgain.object.sha===base;
 }
 
 const protectedToonflowPaths = new Set([

@@ -66,11 +66,11 @@ async function snapshot({repo,branch,base,scope},read) {
  files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
  return {repo,branch,base,number:pr.number,url:pr.html_url,head,main,merge_base:compare.merge_base_commit.sha,files,pr_base_sha:pr.base.sha};
 }
-export async function verifyManagedPrResumeGithub(input,read) {
+export async function verifyManagedPrResumeGithub(input,read,{includePrBase=false}={}) {
  if(!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(input?.repo??'')
   ||!/^cp-[A-Za-z0-9._-]{1,120}$/.test(input?.branch??'')||!sha.test(input?.base??'')||typeof read!=='function'||!input.scope||typeof input.scope!=='object')fail();
  const first=await snapshot(input,read),second=await snapshot(input,read);if(!isDeepStrictEqual(first,second))fail();
- const {pr_base_sha:_pr_base_sha,...result}=first;return result;
+ const {pr_base_sha,...result}=first;return includePrBase?{...result,pr_base_sha}:result;
 }
 export async function readManagedPrResumeGithub(input,options={}) {
  if((process.env.NODE_ENV==='test'||process.env.VITEST||process.env.NODE_TEST_CONTEXT)&&(!options.tokenFn||!options.fetchFn))fail();
@@ -87,5 +87,5 @@ export async function readManagedPrResumeGithub(input,options={}) {
    if(entry) {const nextUrl=new URL(entry[1]),expected=new URL(target);expected.searchParams.set('page',String(Number(target.searchParams.get('page'))+1));if(nextUrl.href!==expected.href)fail();next=true;}
   }
   return {data:await response.json(),next};
- });
+ },{includePrBase:options.includePrBase===true});
 }

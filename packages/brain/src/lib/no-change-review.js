@@ -65,9 +65,8 @@ export function verifyNoChangeReport(task, report, reportBytes, liveMain, author
     pending_criteria:[], source:'native_external_independent_review' };
 }
 
-/** Caller owns the transaction; read-only, does not decide status or manufacture authority. */
-export async function lockNoChangeSource(db, input, {prResume=false} = {}) {
-  const report = validateNoChangeInput(input);
+/** Caller holds the authority owner lock and transaction. */
+export async function lockResearchAuthority(db,input) {
   const { rows: auth } = await db.query(`SELECT a.id FROM tasks a
     JOIN work_routing_receipts ar ON ar.task_id=a.id AND ar.id::text=a.payload->>'routing_receipt_id'
     WHERE a.id=$1 AND a.claimed_at=$2::timestamptz AND a.claimed_by=$3 AND a.status='in_progress'
@@ -90,6 +89,13 @@ export async function lockNoChangeSource(db, input, {prResume=false} = {}) {
     [input.authority_id,input.authority_claimer,input.authority_epoch]);
     if (valid.rowCount!==1) deny();
   }
+  return leases.rowCount===1;
+}
+
+/** Caller owns the transaction; read-only, does not decide status or manufacture authority. */
+export async function lockNoChangeSource(db, input, {prResume=false} = {}) {
+  const report = validateNoChangeInput(input);
+  const authorityHasLease=await lockResearchAuthority(db,input);
   const {rows:[finished]} = await db.query(`SELECT result->'coding_no_change_verification' AS proof FROM tasks
     WHERE id=$1 AND status='completed' FOR UPDATE`,[input.task_id]);
   if (finished?.proof) {
@@ -157,7 +163,7 @@ export async function lockNoChangeSource(db, input, {prResume=false} = {}) {
     || !Number.isInteger(receipt.exit_code) || receipt.exit_code===0
     || !(receipt.signal===null || /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal ?? ''))
     || !Number.isFinite(Date.parse(receipt.observed_at)) || Date.parse(receipt.observed_at)>Date.now()) deny();
-  return { task, report, identity, authorityHasLease:leases.rowCount===1 };
+  return { task, report, identity, authorityHasLease };
 }
 
 const grants = new WeakMap();

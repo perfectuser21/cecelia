@@ -25,12 +25,21 @@ export function createExecutionDirectory({now=Date.now,ttlMs=30_000}={}) {
   return g?{node:n,grant:g}:null;
  }
  return Object.freeze({current,targets,matches,withSnapshot:(s,fn)=>context.run(s,fn),
-  async refresh({pool}) {
+  async refresh({pool,signal}) {
+   let started=false;
    const operation=refreshTail.then(async()=>{
+    signal?.throwIfAborted();started=true;
     const {rows}=await pool.query(DIRECTORY_QUERY);const nodes=structuredClone(rows);
     const version=hashConfig(nodes);published=freeze({version,nodes,expiresAt:now()+ttlMs});return published;
    });
-   refreshTail=operation.catch(()=>{});return operation;
+   refreshTail=operation.catch(()=>{});
+   if(!signal)return operation;
+   return new Promise((resolve,reject)=>{
+    const aborted=()=>{if(!started)reject(signal.reason);};
+    signal.addEventListener('abort',aborted,{once:true});
+    operation.then(resolve,reject).finally(()=>signal.removeEventListener('abort',aborted));
+    if(signal.aborted)aborted();
+   });
 
   },
  });

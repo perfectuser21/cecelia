@@ -48,7 +48,7 @@ function inspect(mode){
 test('PR现役PG入口仍可选；汇总叶合同在 deep 只登记一次',()=>{
  const {files}=inspect('glob');
  const pr=commandsFor('brain-integration').find(step=>step.ciScratchDatabase).args.filter(arg=>arg.endsWith('.test.js'));
- assert.equal(pr.length,66);
+ assert.equal(pr.length,67);
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/health-monitor.pg.integration.test.js').length,1,'健康事件的真实 PG 回归必须由必需 CI 执行一次');
  for(const name of ['mcp-result-dedup.pg.integration','task-lifecycle.pg.integration','recurring-engine.pg.integration','script-settlement.pg.integration','agent-lifecycle.integration','brain-endpoint-contracts','retired-qa-cancel.pg.integration','skill-registry-binding.pg.integration','managed-run-metrics.pg.integration','studio-coding.pg.integration']){
   assert.equal(pr.filter(file=>file===`src/__tests__/integration/${name}.test.js`).length,1);
@@ -64,6 +64,7 @@ test('PR现役PG入口仍可选；汇总叶合同在 deep 只登记一次',()=>{
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/managed-workspace-pr-resume.pg.integration.test.js').length,1,'已有 PR 续接真实 PG 回归必须执行一次');
  for(const name of ['managed-workspace-resume-f1','managed-workspace-pr-empty']) assert.equal(pr.filter(file=>file===`src/__tests__/integration/${name}.pg.integration.test.js`).length,1,'拆分的续接真实 PG 回归必须执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/managed-pr-candidate-epoch.pg.integration.test.js').length,1,'候选认领代次真实 PG 回归必须执行一次');
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/managed-pr-candidate-write.pg.integration.test.js').length,1,'候选写入竞争真实 PG 回归必须执行一次');
  for (const phase of ['activate','read']) assert.equal(pr.filter(file=>file===`src/__tests__/integration/managed-workspace-resume-${phase}.pg.integration.test.js`).length,1,'工作区续接真实 PG 回归必须执行一次');
  for (const kind of ['race','stale','lock']) assert.equal(pr.filter(file=>file===`src/__tests__/integration/task-run-projection-${kind}.pg.integration.test.js`).length,1);
  for (const n of ['diagnosis','claim','bounded','native','brake','history']) assert.equal(pr.filter(file=>file===`src/__tests__/integration/alertness-queue-${n}.pg.integration.test.js`).length,1);
