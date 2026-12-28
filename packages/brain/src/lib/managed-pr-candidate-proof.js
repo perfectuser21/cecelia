@@ -8,7 +8,7 @@ export async function readManagedPrCandidate(pool,taskId,runId,options={}) {
  const readReservation=options.readReservation??readManagedWorkspaceResumeReservation;
  const readRemote=options.readRemote??readManagedPrResumeGithub;
  const reservation=await readReservation(pool,taskId,runId,options.reservationOptions);
- if(reservation?.schema_version!=='managed-workspace-resume/v2')fail();
+ if(!['managed-workspace-resume/v2','managed-workspace-resume/v3'].includes(reservation?.schema_version))fail();
  const identity={repo:reservation.repo,branch:reservation.branch,base:reservation.base_sha,scope:reservation.scope};
  const remote=await readRemote(identity);
  if(remote.number!==reservation.pr.number||remote.repo!==reservation.repo||remote.branch!==reservation.branch

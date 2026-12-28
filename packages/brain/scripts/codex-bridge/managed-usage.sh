@@ -32,6 +32,40 @@ const components = (root, rel) => {
   for (const part of rel.split('/')) { p=path.join(p,part); if (fs.lstatSync(p).isSymbolicLink()) fail(); }
   return p;
 };
+const verifyEntries=(dir,entries)=>{
+    const markers=[`.dev-lock.${branch}`,`.dev-mode.${branch}`], deps=['node_modules/','apps/dashboard/node_modules/','packages/brain/node_modules/'];
+    const emptyDeps=['apps/api/node_modules/','packages/mcp-readonly/node_modules/'];
+    const found=[];
+    for(const item of entries) {
+      const kind=item.slice(0,3), name=item.slice(3);
+      if (/^[MADT]  /.test(item)) continue;
+      if ((kind==='?? ' || kind==='!! ') && markers.includes(name)) {found.push(name);continue;}
+      if (kind==='!! ' && deps.includes(name)) {const p=components(dir,name.slice(0,-1)), st=fs.lstatSync(p);if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==process.getuid()) fail();continue;}
+      if (kind==='!! ' && emptyDeps.includes(name)) {
+        const check=spawnSync('python3',['-c',`import os,sys
+f=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+try:
+ for part in sys.argv[2].split('/'):
+  n=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=f);os.close(f);f=n
+ s=os.fstat(f)
+ if s.st_uid!=os.getuid(): sys.exit(1)
+ with os.scandir(f) as entries:
+  if next(entries,None) is not None: sys.exit(1)
+finally: os.close(f)`,dir,name.slice(0,-1)],{stdio:'ignore'});
+        if(check.status!==0) fail();continue;
+      }
+      fail();
+    }
+    if(found.length!==0 && (found.length!==2 || new Set(found).size!==2)) fail();
+    for(const name of found) {
+      const fd=fs.openSync(path.join(dir,name),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+      try {const st=fs.fstatSync(fd);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||st.size>4096)fail();
+        const lines=fs.readFileSync(fd,'utf8').split('\n');for(const [key,value] of [['branch',branch],['session_id',`CODEX_${task}`],['task_id',task]]) {
+          const matches=lines.filter(x=>x.startsWith(`${key}:`));if(matches.length!==1||matches[0]!==`${key}: ${value}`)fail();
+        }
+      } finally {fs.closeSync(fd);}
+    }
+};
 const json = p => {
   const fd=fs.openSync(p,fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
@@ -42,13 +76,13 @@ const json = p => {
 };
 try {
   if (!uuid(task) || !uuid(run) || !owner) fail();
-  const response=await fetch(`${api}/api/brain/tasks/${task}/managed-workspace-resume?run_id=${run}`, {redirect:'error', signal:AbortSignal.timeout(10000)});
+  const response=await fetch(`${api}/api/brain/tasks/${task}/managed-workspace-resume?run_id=${run}`, {redirect:'error', signal:AbortSignal.timeout(120000)});
   if (response.status===204) process.exit(0);
   if (response.status!==200) fail();
   const body=await response.text(); if (Buffer.byteLength(body)>1024*1024) fail();
   const m=JSON.parse(body);
   const authority=async()=>{
-    const r=await fetch(`${api}/api/brain/tasks/${task}/managed-workspace-resume?run_id=${run}`, {redirect:'error',signal:AbortSignal.timeout(10000)});
+    const r=await fetch(`${api}/api/brain/tasks/${task}/managed-workspace-resume?run_id=${run}`, {redirect:'error',signal:AbortSignal.timeout(120000)});
     if (r.status!==200 || await r.text()!==body) fail();
   };
   const inventory=m.review_evidence?.operator_verified_inventory;
@@ -62,7 +96,7 @@ try {
     || inventory.main+inventory.attached!==inventory.total || inventory.kept+inventory.removed!==inventory.attached
     || reasons.reduce((sum,k)=>sum+inventory.reasons[k],0)!==inventory.kept)) fail();
   const taskSnapshot=JSON.parse(process.env.MANAGED_RESUME_TASK_SNAPSHOT);
-  if (!['managed-workspace-resume/v1','managed-workspace-resume/v2'].includes(m.schema_version) || m.task_id!==task || m.new_run_id!==run
+  if (!['managed-workspace-resume/v1','managed-workspace-resume/v2','managed-workspace-resume/v3'].includes(m.schema_version) || m.task_id!==task || m.new_run_id!==run
       || !uuid(m.old_run_id) || m.old_run_id===run || m.claimed_by!==owner || m.branch!==branch
       || typeof m.claim_epoch!=='string' || !m.claim_epoch || taskSnapshot.id!==task
       || taskSnapshot.payload?.current_run_id!==run || taskSnapshot.claimed_by!==owner
@@ -78,37 +112,55 @@ try {
       || path.basename(path.dirname(taskRoot))!==repo || path.basename(path.dirname(path.dirname(taskRoot)))!==org
       || path.basename(path.dirname(path.dirname(path.dirname(taskRoot))))!=='registered-products'
       || fs.realpathSync(project)!==project) fail();
-  const oldRoot=path.join(taskRoot,m.old_run_id), old=path.join(oldRoot,'repository');
+  const v3=m.schema_version==='managed-workspace-resume/v3';
+  if (v3 && (!uuid(m.source_run_id) || [run,m.old_run_id].includes(m.source_run_id) || typeof m.source_machine_id!=='string' || !m.source_machine_id.trim() || typeof m.source_account_id!=='string' || !m.source_account_id.trim())) fail();
+  const sourceRun=v3?m.source_run_id:m.old_run_id, oldRoot=path.join(taskRoot,sourceRun), old=path.join(oldRoot,'repository');
   if (fs.realpathSync(old)!==old) fail();
   const adapter=path.resolve(script,'../../../..'), stateRun=path.dirname(adapter), stateTask=path.dirname(stateRun);
   if (path.basename(adapter)!=='.poteto-adapter' || path.basename(stateRun)!==run || path.basename(stateTask)!==task
       || fs.realpathSync(stateRun)!==stateRun) fail();
-  const stateOld=path.join(stateTask,m.old_run_id);
-  if (fs.realpathSync(stateOld)!==stateOld) fail();
-  const request=json(components(stateOld,'request.json')), state=json(components(stateOld,'state.json'));
-  const submitted=json(components(stateOld,'submitted.json'));
-  if (request.task_id!==task || request.run_id!==m.old_run_id || request.repo!==m.repo || request.branch!==branch
-      || request.machine_id!==m.old_machine_id || request.account_id!==m.old_account_id
-      || state.status!=='exited' || submitted.run_id!==m.old_run_id || !Number.isSafeInteger(submitted.supervisor_pid)
-      || submitted.supervisor_pid<=1) fail();
-  try { process.kill(-submitted.supervisor_pid,0); fail(); } catch (e) { if (e.code!=='ESRCH') throw e; }
-  if (m.schema_version==='managed-workspace-resume/v2') {
+  const verifyRun=(id,machine,account)=>{
+    const dir=path.join(stateTask,id); if (fs.realpathSync(dir)!==dir) fail();
+    const request=json(components(dir,'request.json')), state=json(components(dir,'state.json')), submitted=json(components(dir,'submitted.json'));
+    if (request.task_id!==task || request.run_id!==id || request.repo!==m.repo || request.branch!==branch
+        || request.machine_id!==machine || request.account_id!==account || state.status!=='exited'
+        || submitted.run_id!==id || !Number.isSafeInteger(submitted.supervisor_pid) || submitted.supervisor_pid<=1) fail();
+    try { process.kill(-submitted.supervisor_pid,0); fail(); } catch (e) { if (e.code!=='ESRCH') throw e; }
+  };
+  verifyRun(m.old_run_id,m.old_machine_id,m.old_account_id);
+  if(v3) {
+    verifyRun(sourceRun,m.source_machine_id,m.source_account_id);
+    const e=m.restore_failure_evidence, failed=path.join(taskRoot,m.old_run_id,'repository');
+    if (!exact(e,['schema_version','run_id','source_run_id','actor','phase','model_started','output_produced','workspace_clean','workspace_head','evidence_sha256'])
+      || e.schema_version!=='managed-restore-failure-evidence/v1' || e.run_id!==m.old_run_id || e.source_run_id!==sourceRun
+      || typeof e.actor!=='string' || !e.actor.trim() || e.phase!=='workspace_restore' || e.model_started!==false || e.output_produced!==false
+      || e.workspace_clean!==true || e.workspace_head!==m.base_sha || !/^[a-f0-9]{64}$/.test(e.evidence_sha256??'') || fs.realpathSync(failed)!==failed) fail();
+    verifyGitConfig(failed,true); verifyGitConfig(project,true);
+    if (git(failed,'ls-files','-v','-z').split('\0').filter(Boolean).some(x=>!x.startsWith('H '))
+      || git(failed,'symbolic-ref','--short','HEAD').trim()!==branch || git(failed,'rev-parse','HEAD').trim()!==m.base_sha
+      || ![`https://github.com/${m.repo}`,`https://github.com/${m.repo}.git`,`git@github.com:${m.repo}.git`].includes(git(failed,'remote','get-url','origin').trim())
+      || git(failed,'ls-files','--stage','-z')!==git(project,'ls-files','--stage','-z')
+      ) fail();
+    if (git(project,`--work-tree=${failed}`,'status','--porcelain=v1','-z','--ignored=matching','--untracked-files=normal','--ignore-submodules=none')!=='') fail();
+  }
+  if (m.schema_version==='managed-workspace-resume/v2' || v3) {
     const pr=m.pr, sha=x=>/^[a-f0-9]{40}$/.test(x??''), oldHead=m.old_checkout_head??m.pr?.head, updates=m.pr_updates??[];
     if (m.files.length!==0 || m.review_evidence?.workspace_clean!==true || !exact(pr,['repo','branch','base','number','url','head','main','merge_base','files'])
       || pr.repo!==m.repo || pr.branch!==branch || pr.base!==m.base_sha || !sha(pr.head) || !sha(pr.main) || !sha(pr.merge_base)
       || !Number.isSafeInteger(pr.number) || pr.number<1 || pr.number>999999999 || pr.url!==`https://github.com/${m.repo}/pull/${pr.number}`
       || !Array.isArray(pr.files) || pr.files.length>1000 || !/^[A-Za-z0-9._-]+$/.test(branch)) fail();
-    if (!sha(oldHead) || !Array.isArray(updates) || m.pr_update!==undefined) fail();
-    let cursor=oldHead; const actions=new Set();
+    if (!sha(oldHead) || !Array.isArray(updates) || m.pr_update!==undefined || (v3 && !sha(m.source_main))) fail();
+    let cursor=oldHead, switched=false; const actions=new Set();
     for (const update of updates) {
       if (!exact(update,['schema_version','action_id','task_id','old_run_id','claimed_by','claim_epoch','repo','branch','pr_number','old_head','new_head','main'])
         || update.schema_version!=='managed-pr-update-verified/v1' || !uuid(update.action_id) || actions.has(update.action_id)
-        || update.task_id!==task || update.old_run_id!==m.old_run_id || update.claimed_by!==owner || update.claim_epoch!==m.claim_epoch
+        || update.task_id!==task || !(update.old_run_id===sourceRun || (v3 && update.old_run_id===m.old_run_id)) || (switched && update.old_run_id!==m.old_run_id) || update.claimed_by!==owner || update.claim_epoch!==m.claim_epoch
         || update.repo!==m.repo || update.branch!==branch || update.pr_number!==pr.number || update.old_head!==cursor
         || !sha(update.new_head) || !sha(update.main) || update.new_head===cursor) fail();
+      if (v3 && update.old_run_id===m.old_run_id) switched=true;
       actions.add(update.action_id); cursor=update.new_head;
     }
-    if (cursor!==pr.head || (updates.length>0 && updates[updates.length-1].main!==pr.main)) fail();
+    if (cursor!==pr.head || (!v3 && updates.length>0 && updates[updates.length-1].main!==pr.main)) fail();
     for (const dir of [old,project]) {
       verifyGitConfig(dir,true);
       if (git(dir,'ls-files','-v','-z').split('\0').filter(Boolean).some(x=>!x.startsWith('H '))
@@ -128,11 +180,13 @@ try {
     if (git(project,'rev-parse','refs/cecelia/resume-head').trim()!==pr.head || git(project,'rev-parse','refs/cecelia/resume-main').trim()!==pr.main
       || git(project,'merge-base',pr.main,pr.head).trim()!==pr.merge_base) fail();
     git(project,'merge-base','--is-ancestor',m.base_sha,pr.head);
+    if(v3) git(project,'merge-base','--is-ancestor',m.source_main,pr.main);
     if(updates.length) {
       const rows=execFileSync('/usr/bin/git',['--no-optional-locks','-C',project,'-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null','rev-list','--parents','--no-walk=unsorted','--stdin'],
         {env:gitEnv,input:updates.map(x=>x.new_head).join('\n')+'\n',encoding:'utf8',maxBuffer:16*1024*1024}).trim().split('\n');
       const parents=new Map(rows.map(row=>{const [commit,...p]=row.split(' ');return [commit,p.join(' ')];}));
       if(parents.size!==updates.length || updates.some(x=>parents.get(x.new_head)!==`${x.old_head} ${x.main}`)) fail();
+      if(v3) for(const update of updates) git(project,'merge-base','--is-ancestor',update.main,pr.main);
     }
     const raw=git(project,'diff-tree','--no-commit-id','--no-renames','--no-ext-diff','--no-textconv','-r','--raw','-z',pr.merge_base,pr.head).split('\0');
     const actual=[];
@@ -150,25 +204,7 @@ try {
       '-c','core.attributesFile=/dev/null','-c','core.hooksPath=/dev/null',...args],{env:{...gitEnv,GIT_INDEX_FILE:index},encoding:'utf8',maxBuffer:16*1024*1024});
     indexed('read-tree',oldHead);
     if (git(old,'ls-files','--stage','-z')!==indexed('ls-files','--stage','-z')) fail();
-    const markers=[`.dev-lock.${branch}`,`.dev-mode.${branch}`], deps=['node_modules/','apps/dashboard/node_modules/','packages/brain/node_modules/'];
-    const entries=indexed('-c','status.renames=false',`--work-tree=${old}`,'status','--porcelain=v1','-z','--ignored=matching','--untracked-files=normal','--ignore-submodules=none').split('\0').filter(Boolean);
-    const found=[];
-    for(const item of entries) {
-      const kind=item.slice(0,3), name=item.slice(3);
-      if (/^[MADT]  /.test(item)) continue;
-      if ((kind==='?? ' || kind==='!! ') && markers.includes(name)) {found.push(name);continue;}
-      if (kind==='!! ' && deps.includes(name)) {const p=components(old,name.slice(0,-1)), st=fs.lstatSync(p);if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==process.getuid()) fail();continue;}
-      fail();
-    }
-    if(found.length!==0 && (found.length!==2 || new Set(found).size!==2)) fail();
-    for(const name of found) {
-      const fd=fs.openSync(path.join(old,name),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
-      try {const st=fs.fstatSync(fd);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||st.size>4096)fail();
-        const lines=fs.readFileSync(fd,'utf8').split('\n');for(const [key,value] of [['branch',branch],['session_id',`CODEX_${task}`],['task_id',task]]) {
-          const matches=lines.filter(x=>x.startsWith(`${key}:`));if(matches.length!==1||matches[0]!==`${key}: ${value}`)fail();
-        }
-      } finally {fs.closeSync(fd);}
-    }
+    verifyEntries(old,indexed('-c','status.renames=false',`--work-tree=${old}`,'status','--porcelain=v1','-z','--ignored=matching','--untracked-files=normal','--ignore-submodules=none').split('\0').filter(Boolean));
     await authority();
     git(project,'reset','--hard',pr.head);
     if(git(project,'rev-parse','HEAD').trim()!==pr.head || git(project,'status','--porcelain=v1','-z','--untracked-files=all','--ignore-submodules=none')!=='') fail();
@@ -304,10 +340,10 @@ try {
    || (snapshot.lease_until!=null && !(Date.parse(snapshot.lease_until)>Date.now()))
    || candidate?.task_id!==id || candidate.actor!==owner || candidate.current_run_id!==run || candidate.repo!==repo
    || String(candidate.pr_number)!==pr || candidate.pr_url!==trusted.pr_url || candidate.head_sha!==head) throw Error();
- const read=async url=>{const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(10000)});if(r.status!==200)throw Error();return r.json();};
+ const read=async (url,timeout=10000)=>{const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(timeout)});if(r.status!==200)throw Error();return r.json();};
  const taskUrl=`${api}/api/brain/tasks/${id}`, first=await read(taskUrl);
  if(!isDeepStrictEqual(first,snapshot))throw Error();
- const proof=await read(`${api}/api/brain/tasks/${id}/managed-pr-candidate?run_id=${encodeURIComponent(run)}`);
+ const proof=await read(`${api}/api/brain/tasks/${id}/managed-pr-candidate?run_id=${encodeURIComponent(run)}`,120000);
  if(proof.schema_version!=='managed-workspace-resume-candidate/v1'||proof.verdict!=='pass'||proof.task_id!==id||proof.run_id!==run
    ||proof.claimed_by!==owner||proof.claim_epoch!==trusted.claim_epoch||proof.repo!==repo||proof.branch!==branch
    ||String(proof.pr_number)!==pr||proof.pr_url!==trusted.pr_url||proof.head_sha!==head||!/^[a-f0-9]{40}$/.test(proof.main_sha??''))throw Error();
