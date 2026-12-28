@@ -2,6 +2,18 @@
 set -euo pipefail
 export GIT_NO_REPLACE_OBJECTS=1
 
+acquire_release_lock() {
+  local rc
+  flock -E 42 -x -w 90 9 && return 0
+  rc=$?
+  # 仅在尚未进入发布流程的锁超时时允许重新核验。
+  if [[ "$rc" == 42 ]]; then
+    printf 'locked %s\n' "$1"
+    exit 0
+  fi
+  return "$rc"
+}
+
 verify_running() {
   local sha=$1 dir
   dir="$releases/$sha"
@@ -49,7 +61,7 @@ if [[ "${BASH_SOURCE[0]:-}" == "" ]]; then
   director_node=/usr/bin/node
   [[ "$("$director_node" -p 'process.versions.node.split(".")[0]')" == 20 ]]
   exec 9>logs/brain-release.lock
-  flock -x -w 90 9
+  acquire_release_lock "$1"
   [[ "$(git rev-parse HEAD)" == "$1" ]]
   git merge-base --is-ancestor "$1" refs/remotes/origin/main
   host=$(git show "$1:scripts/deploy/director-host.sh")
