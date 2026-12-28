@@ -109,6 +109,7 @@ test('受管工具只接受实例名，主线程及动作账均不持有私有�
  let reads=0;
  const {instance_key,...refs}=args;
  const {launch,recover,saved}=await scenario(t,{async phaseReadback(key,deadline,observations){
+  assert.equal(observations.definition_sha256,'c'.repeat(64));
   assert.notEqual(observations.delivery.thread,observations.readback.thread);
   assert.deepEqual(observations.delivery.checks,observations.readback.checks);
   assert.match(observations.readback.query,/^[a-f0-9]{64}$/);

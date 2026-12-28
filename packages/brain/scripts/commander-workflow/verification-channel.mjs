@@ -123,7 +123,7 @@ export async function verificationSession({plan,run,store,verify,agentRoot,chann
    }
    need(instances[receipts.size]?.key===key);
    const prior=[...receipts.values()].map(r=>r.refs);
-   const packet=managed?await agentRoot.phaseReadback(key,run.deadline_ms,observer.take(key)):undefined;
+   const packet=managed?await agentRoot.phaseReadback(key,run.deadline_ms,{...observer.take(key),definition_sha256:run.definition_sha256}):undefined;
    const pointers=managed?packet.object.refs:args;
    const refs=fields.slice(1).map(k=>pointers[k]).filter(Boolean).map(ref=>digest(ref));
    if(managed)await verify();
