@@ -93,7 +93,7 @@ export async function verificationSession({plan,run,store,verify,agentRoot,chann
  need(mode===undefined||mode==='file'||managed&&typeof agentRoot?.phaseReadback==='function');
  const identity=key=>actionIdentity(run,'@verification:'+key,{runtime_revision:run.runtime_revision,plan});
  const receipts=new Map(),restoredRefs=new Set();
- let busy=false,observer;
+ let busy=false,observer,pending;
  function attach(source){
   observer=phaseObserver({...source,instances});
   return observer;
@@ -111,6 +111,7 @@ export async function verificationSession({plan,run,store,verify,agentRoot,chann
  }
  async function call(args){
   checkArgs(args,mode);
+  args={...args};
   need(!busy&&Date.now()<run.deadline_ms);
   busy=true;
   try{
@@ -122,20 +123,37 @@ export async function verificationSession({plan,run,store,verify,agentRoot,chann
     return {instance_key:key,verdict:'PASS',evidence_sha256:previous.evidence_sha256};
    }
    need(instances[receipts.size]?.key===key);
-   const prior=[...receipts.values()].map(r=>r.refs);
-   const packet=managed?await agentRoot.phaseReadback(key,run.deadline_ms,{...observer.take(key),definition_sha256:run.definition_sha256}):undefined;
-   const pointers=managed?packet.object.refs:args;
-   const refs=fields.slice(1).map(k=>pointers[k]).filter(Boolean).map(ref=>digest(ref));
-   if(managed)await verify();
-   const evidence_sha256=await requestVerification(args,prior,run.deadline_ms,channel,packet);
+   const observations=managed?observer.take(key):null;
+   const source=digest(observations);
+   if(!pending){
+    const prior=[...receipts.values()].map(r=>r.refs);
+    const packet=managed?await agentRoot.phaseReadback(key,run.deadline_ms,{...observations,definition_sha256:run.definition_sha256}):undefined;
+    const pointers=managed?packet.object.refs:args;
+    const refs=fields.slice(1).map(k=>pointers[k]).filter(Boolean).map(ref=>digest(ref));
+    if(managed)await verify();
+    const evidence_sha256=await requestVerification(args,prior,run.deadline_ms,channel,packet);
+    // 宿主已推进实例。此处只缓存本次摘要，动作账确认之前不能推进主线程。
+    pending={source,result:{instance_key:key,verdict:'PASS',evidence_sha256,request_sha256,refs}};
+   }
+   const {result}=pending;
+   need(result.instance_key===key&&result.request_sha256===request_sha256&&pending.source===source);
    await verify();
    need(Date.now()<run.deadline_ms);
-   const receipt={instance_key:key,verdict:'PASS',evidence_sha256};
    const id=identity(key);
-   need((await store.reserve(id,{deadline_ms:run.deadline_ms})).created);
-   const saved=await store.settle(id,{...receipt,request_sha256,refs});
+   const row=await store.lookup(id);
+   if(row){
+    need(row.deadline_ms===run.deadline_ms&&(row.state==='settled'||(row.state==='reserved'&&pending.reserving&&row.result==null)));
+   }else{
+    pending.reserving=true;
+    const reservation=await store.reserve(id,{deadline_ms:run.deadline_ms});
+    pending.reserving=reservation.created;
+    need(reservation.created);
+   }
+   const saved=row?.state==='settled'?row.result:await store.settle(id,structuredClone(result));
+   need(digest(saved)===digest(result));
    receipts.set(key,saved);
-   return receipt;
+   pending=undefined;
+   return {instance_key:key,verdict:'PASS',evidence_sha256:result.evidence_sha256};
   }finally{busy=false;}
  }
  return {instances,mode,call,attach,requireComplete(){need(!busy&&receipts.size===instances.length);}};

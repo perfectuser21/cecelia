@@ -21,7 +21,7 @@ function request(params=args,thread='threadId'){
  `;
 }
 
-async function scenario(t,agentRoot){
+async function scenario(t,agentRoot,verify=async()=>{}){
  const launch=fixture(t);
  const channel=spawn(process.execPath,['--input-type=module','-e',`
   import {serveVerification} from '${new URL('../verification-channel.mjs',import.meta.url).href}';
@@ -52,9 +52,9 @@ async function scenario(t,agentRoot){
   runtime_revision:'b'.repeat(64),definition_sha256:'c'.repeat(64),input:launch.input};
  const plan={instances:[{key:'final',after:'work',scope:['work']}],binding_sha256:'a'.repeat(64)};
  if(agentRoot)plan.mode='managed';
- const recover=()=>verificationSession({plan,run,store,verify:async()=>{},channel,agentRoot});
+ const recover=()=>verificationSession({plan,run,store,verify,channel,agentRoot});
  launch.verification=await recover();
- return {launch,recover,saved};
+ return {launch,recover,saved,store};
 }
 
 test('主线程经 app-server 动态工具和独立 IPC 调用，恢复只读同一回执',async t=>{
@@ -151,4 +151,62 @@ test('打印假查询、查询摘要不符、未重读交件或未完成的子�
   await assert.rejects(runCodexWorkflowParent(launch,nativeFixture(phaseMessages(launch,variant)+request({instance_key:'final'}))),/verification_required/);
   assert.equal(calls,0);
  }
+});
+
+test('核验后校验瞬时失败，仅同一请求可以接续落账，未落账不能完成',async t=>{
+ let calls=0;
+ const {launch:{verification},saved}=await scenario(t,undefined,async()=>{
+  if(++calls===2)throw Error('ownership unavailable');
+ });
+ await assert.rejects(verification.call(args),/ownership unavailable/);
+ assert.throws(verification.requireComplete,/verification_required/);
+ assert.equal(saved.size,0);
+ await assert.rejects(verification.call({...args,readback:'different'}),/verification_required/);
+ assert.throws(verification.requireComplete,/verification_required/);
+ assert.equal((await verification.call(args)).verdict,'PASS');
+ verification.requireComplete();
+ assert.equal(saved.size,1);
+});
+
+test('动作账操作异常先查回原行，保留预约或已落账事实，不重做已通过核验',async t=>{
+ for(const failure of ['reserve','before-settle','after-settle']){
+  const {launch:{verification},store,saved}=await scenario(t);
+  const operations=[],{lookup,settle}=store;
+  let failed=false;
+  store.lookup=id=>{operations.push('lookup');return lookup(id);};
+  store.reserve=(id,{deadline_ms})=>{
+   operations.push('reserve');
+   assert.equal(saved.size,0);
+   saved.set(id.action_id,{state:'reserved',deadline_ms,result:null});
+   if(failure==='reserve')throw Error('transient');
+   return {created:true};
+  };
+  store.settle=(id,result)=>{
+   operations.push('settle');
+   if(!failed&&failure==='before-settle'){failed=true;throw Error('transient');}
+   const row=settle(id,result);
+   if(failure==='after-settle')throw Error('transient');
+   return row;
+  };
+  await assert.rejects(verification.call(args),/transient/);
+  assert.throws(verification.requireComplete,/verification_required/);
+  const index=operations.length;
+  assert.equal((await verification.call(args)).verdict,'PASS');
+  assert.equal(operations[index],'lookup');
+  verification.requireComplete();
+  assert.equal(operations.filter(op=>op==='reserve').length,1);
+ }
+});
+
+test('落账响应丢失后不能认可被替换的持久回执',async t=>{
+ const {launch:{verification},store,saved}=await scenario(t);
+ const settle=store.settle;
+ store.settle=(id,result)=>{
+  settle(id,result);
+  throw Error('lost response');
+ };
+ await assert.rejects(verification.call(args),/lost response/);
+ [...saved.values()][0].result.evidence_sha256='f'.repeat(64);
+ await assert.rejects(verification.call(args),/verification_required/);
+ assert.throws(verification.requireComplete,/verification_required/);
 });
