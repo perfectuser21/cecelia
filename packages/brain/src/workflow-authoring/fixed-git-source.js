@@ -272,3 +272,8 @@ export async function validateFixedImplementationBindings(contract, source, opti
     return resolved?{...binding,resolved_source:resolved}:binding;
   });
 }
+
+// 中央固定文件仍走相同的 Git commit、tree、blob 字节验证。
+export function readCentralSkillFile(path,revision,options){
+  return readGitFile({repo:CENTRAL_REPO,path,revision},options,true);
+}
