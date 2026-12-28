@@ -234,3 +234,39 @@ test('受管和有头签名验证必须读回对应任务同版的 Brain 独立�
     assert.deepEqual(f.statuses, ['pending','failure']);
   }
 });
+
+test('已冻结的单条报告按原判据和同一版本核对，不接受冲突来源', async () => {
+  const f = fixture();
+  f.task.executor_kind = 'headed-session';
+  f.candidate.dod_evidence.implemented = 'e'.repeat(64);
+  f.candidate.dod_report_link = {
+    criterion: 'implemented', original_sha256: 'e'.repeat(64), report_sha256: digest,
+    verifier: 'independent', base_sha: base, head_sha: head,
+  };
+  await f.run();
+  f.candidate.dod_report_links = [f.candidate.dod_report_link];
+  await assert.rejects(f.run());
+  delete f.candidate.dod_report_links;
+  f.candidate.dod_report_link.base_sha = revision;
+  await assert.rejects(f.run());
+});
+
+test('按 Brain 的冻结字段读历史原单，原执行者及剧本必须匹配', async () => {
+  const legacy = fixture();
+  legacy.task.result.coding_pathway_selection = {
+    play: 'feature', upstream_sha: revision, dod: legacy.selection.acceptance,
+    executor: {actor: 'owner'}, intent: 'test',
+  };
+  await legacy.run();
+  legacy.task.result.coding_pathway_selection.executor.actor = 'other';
+  await assert.rejects(legacy.run());
+
+  const f = fixture();
+  delete f.selection.actor;
+  Object.assign(f.selection, {
+    original_executor: 'owner', play: 'feature', upstream_sha: head, playbook_sha256: digest,
+  });
+  await f.run();
+  f.selection.actor = 'other';
+  await assert.rejects(f.run());
+});

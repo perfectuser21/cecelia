@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 const repo = 'perfectuser21/cecelia';
@@ -11,6 +12,33 @@ function requireMatch(condition, message) {
   if (!condition) throw Error(message);
 }
 
+// Mirror Brain's readCodingSelection for frozen tasks. CI checks out only this script.
+function readSelection(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const has = key => Object.hasOwn(raw, key);
+  const fields = [['playbook', 'play'], ['source_revision', 'upstream_sha'], ['acceptance', 'dod']];
+  const modern = fields.filter(([key]) => has(key)).length;
+  const legacy = fields.filter(([, key]) => has(key)).length;
+  const [playbook, source_revision, acceptance] = fields.map(pair => raw[pair[modern ? 0 : 1]]);
+  const feature = modern === 3 && legacy === 2 && raw.play === 'feature' &&
+    playbook === raw.play && sha(raw.upstream_sha) && !has('dod');
+  const original = has('original_executor');
+  if (original) {
+    if (!feature || ['actor', 'executor', 'DoD'].some(has) || !/^[0-9a-f]{64}$/.test(raw.playbook_sha256)) return null;
+  } else if (modern && legacy) {
+    const aliases = modern === 3 && legacy === 3 && fields.every(([a, b]) => isDeepStrictEqual(raw[a], raw[b]));
+    const bugFix = modern === 3 && legacy === 1 && raw.play === 'Bug fix' && playbook === 'bug-fix';
+    if (!aliases && !(has('DoD') && has('executor') && (bugFix || (feature && has('actor'))))) return null;
+  }
+  const actor = original ? raw.original_executor : has('actor') ? raw.actor : raw.executor?.actor;
+  if (!text(actor) || (has('executor') && raw.executor?.actor !== actor) ||
+      !text(raw.intent) || !text(playbook) || !sha(source_revision) ||
+      !Array.isArray(acceptance) || !acceptance.length || !acceptance.every(text) ||
+      new Set(acceptance).size !== acceptance.length ||
+      (has('DoD') && !isDeepStrictEqual(raw.DoD, acceptance))) return null;
+  return { actor, playbook, source_revision, acceptance };
+}
+
 function matchesReport(report, candidate, selection, pr) {
   if (!text(report?.verifier) || report.verifier.trim() === selection.actor.trim() ||
       !['PASS', 'PASS+NOTES'].includes(report.result) ||
@@ -20,8 +48,9 @@ function matchesReport(report, candidate, selection, pr) {
     const digest = candidate.dod_evidence?.[key];
     if (!/^[0-9a-f]{64}$/.test(digest)) return false;
     if (digest === report.sha256) return true;
-    return candidate.dod_report_links?.some(link =>
-      link.criterion === key && link.original_sha256 === digest && link.report_sha256 === report.sha256 &&
+    const links = Object.hasOwn(candidate, 'dod_report_link') ? [candidate.dod_report_link] : candidate.dod_report_links;
+    return Array.isArray(links) && links.some(link =>
+      link?.criterion === key && link.original_sha256 === digest && link.report_sha256 === report.sha256 &&
       link.head_sha === pr.head && link.base_sha === pr.base && link.verifier === report.verifier);
   });
 }
@@ -37,17 +66,16 @@ function matchesReceipt(receipt, pr) {
     (proof?.head_sha === undefined || proof.head_sha === pr.head);
 }
 
-function matchesTask(task, receipt, pr) {
+function matchesTask(task, receipt, pr, selection) {
   const { payload, result, claimed_by: actor } = task;
-  const selection = result?.coding_pathway_selection;
   const candidate = result?.ship_candidate;
   return task.id === receipt.task_id && task.status === 'in_progress' &&
     ['dev', 'codex_dev'].includes(task.task_type) && payload?.delivery_scope !== 'pr_only' &&
     [repo, 'cecelia'].includes(payload?.repo) && payload.branch === pr.branch &&
     text(actor) && selection?.actor === actor && selection.playbook === receipt.playbook &&
-    selection.source_revision === receipt.source_revision && text(selection.intent) &&
-    Array.isArray(selection.acceptance) && selection.acceptance.length && selection.acceptance.every(text) &&
+    selection.source_revision === receipt.source_revision &&
     candidate?.schema_version === 1 && candidate.stage === 'candidate' && candidate.task_id === task.id &&
+    !(Object.hasOwn(candidate, 'dod_report_links') && Object.hasOwn(candidate, 'dod_report_link')) &&
     candidate.actor === actor && (candidate.current_run_id ?? null) === (payload.current_run_id ?? null) &&
     candidate.pr_state === 'OPEN' && candidate.merged === false && candidate.repo === repo &&
     candidate.pr_number === pr.number && candidate.pr_url === `https://github.com/${repo}/pull/${pr.number}` &&
@@ -64,8 +92,8 @@ function matchesPending(proof, receipt, selection) {
       pending.every(key => receipt.pending_criteria.includes(key))));
 }
 
-async function verifiedEvidence(task, receipt, pr, query, readBrain) {
-  const { ship_candidate: candidate, coding_pathway_selection: selection } = task.result;
+async function verifiedEvidence(task, receipt, pr, selection, query, readBrain) {
+  const candidate = task.result.ship_candidate;
   const initial = receipt.independent;
   if (initial !== undefined && (!initial || !matchesPending(initial, receipt, selection))) return false;
   const reports = Array.isArray(candidate.evidence) ? candidate.evidence : [];
@@ -155,8 +183,9 @@ export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, 
       if (!receipt) continue;
       requireMatch(matchesReceipt(receipt, pr), '候选回执身份不一致');
       const task = await readBrain('tasks/' + receipt.task_id);
-      if (!task || !matchesTask(task, receipt, pr) ||
-          !await verifiedEvidence(task, receipt, pr, query, readBrain)) continue;
+      const selection = readSelection(task?.result?.coding_pathway_selection);
+      if (!selection || !matchesTask(task, receipt, pr, selection) ||
+          !await verifiedEvidence(task, receipt, pr, selection, query, readBrain)) continue;
       const current = await readPull();
       requireMatch(current.head === pr.head && current.base === pr.base && current.branch === pr.branch,
         '核验期间 PR 已变化');
