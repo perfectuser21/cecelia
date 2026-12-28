@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {constants} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {durableWrite} from '../../src/orchestrator/activity-supervisor.js';
 
@@ -20,6 +21,20 @@ function readBytes(file,limit,privateOnly=true) {
 
 function requireAction(condition,reason='invalid') {
   if(!condition)throw Error(reason);
+}
+
+function executeScript(interpreter,argv,timeout) {
+  let result;
+  try {
+    result=spawnSync(interpreter,argv,{stdio:'ignore',timeout,killSignal:'SIGKILL'});
+  } catch {
+    return {kind:'spawn_error'};
+  }
+  if(result.error?.code==='ETIMEDOUT')return {kind:'timeout'};
+  if(result.error)return {kind:'spawn_error'};
+  if(result.signal)return {kind:'signal',signal:Object.hasOwn(constants.signals,result.signal)?result.signal:'unknown'};
+  if(result.status===0)return null;
+  return Number.isInteger(result.status)?{kind:'exit',exit_code:result.status}:{kind:'spawn_error'};
 }
 
 function run([key,script,...args]) {
@@ -54,8 +69,12 @@ function run([key,script,...args]) {
   const timeout=deadline_ms-Date.now();
   requireAction(Number.isSafeInteger(timeout)&&timeout>0,'deadline');
   requireAction(scriptHash()===script_sha256,'conflict');
-  const result=spawnSync(interpreter,[file,...args],{stdio:'ignore',timeout,killSignal:'SIGKILL'});
-  requireAction(!result.error&&result.status===0&&scriptHash()===script_sha256,'pending');
+  const diagnostic=executeScript(interpreter,[file,...args],timeout);
+  if(diagnostic){
+    durableWrite(path.join(directory,'diagnostic.json'),diagnostic);
+    throw Object.assign(Error('pending'),{diagnostic});
+  }
+  requireAction(scriptHash()===script_sha256,'pending');
   durableWrite(receipt,success);
   return {replayed:false,receipt:success};
 }
@@ -64,6 +83,7 @@ try {
   process.stdout.write(JSON.stringify(run(process.argv.slice(2)))+'\n');
 } catch(error) {
   const reason=['invalid','scope','conflict','deadline'].includes(error.message)?error.message:'pending';
-  process.stderr.write('native_action_'+reason+'\n');
+  const detail=error.diagnostic?' '+JSON.stringify(error.diagnostic):'';
+  process.stderr.write('native_action_'+reason+detail+'\n');
   process.exitCode=1;
 }
