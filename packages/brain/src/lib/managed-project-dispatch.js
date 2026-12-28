@@ -210,7 +210,7 @@ export async function hasScopedManagedCodingAuthority(db, task) {
     || !isCanonicalTaskBranch(task.payload?.branch)
     || (!workspace && !directorCecelia && !managed.isRegisteredCodingTask(task))) return false;
   // 选择时重新读取当前两份授权，外层 tick 持有的旧快照不能恢复已经撤销的权限。
-  const fresh = await directory.refresh({pool:db});
+  const fresh = await directory.refresh({pool:db,signal:db.abortSignal});
   if (!directory.withSnapshot(fresh,() => workspace ? hasWorkspaceGrants(repo)
     : directorCecelia ? hasDirectorCeceliaGrants(repo) : hasRegisteredGrants(repo))) return false;
   try {

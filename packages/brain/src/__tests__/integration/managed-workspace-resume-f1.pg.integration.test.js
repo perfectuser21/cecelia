@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { beforeAll,afterAll,it,expect } from 'vitest';
+import { beforeAll,afterAll,it,expect,vi } from 'vitest';
 import { activateManagedWorkspaceResume } from '../../lib/managed-workspace-resume.js';
 import { createResumePgFixture } from './managed-workspace-resume-fixture.js';
-const ctx=createResumePgFixture({prefix:'workspace_f1_',allowLoopback:true});let pool;beforeAll(async()=>{await ctx.setup();pool=ctx.getPool();});afterAll(()=>ctx.teardown());
+const state=vi.hoisted(()=>({pool:null,remote:null,delay:0,useReal:false,githubOptions:null}));
+vi.mock('../../db.js',()=>({default:{query:(...x)=>state.pool.query(...x),connect:(...x)=>state.pool.connect(...x)}}));
+vi.mock('../../github-credentials.js',()=>({resolveGitHubToken:async()=> 'isolated-fixture-token'}));
+vi.mock('../../lib/managed-pr-resume-github.js',async original=>{const real=await original();return {...real,readManagedPrResumeGithub:async(input,options)=>{if(state.useReal)return real.readManagedPrResumeGithub(input,{...state.githubOptions,...options});const ms=state.delay;state.delay=0;if(ms)await new Promise(resolve=>setTimeout(resolve,ms));return {...structuredClone(state.remote),...(options?.includePrBase?{pr_base_sha:state.remote.pr_base_sha??state.remote.main}:{})};}};});
+const ctx=createResumePgFixture({prefix:'workspace_f1_',allowLoopback:true});let pool;beforeAll(async()=>{await ctx.setup();pool=state.pool=ctx.getPool();});afterAll(()=>ctx.teardown());
 const {fixture}=ctx;
 
 it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则回滚',async()=>{
@@ -42,7 +46,8 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
  await pool.query("INSERT INTO map_projection_runs VALUES($1,'cecelia','active',$2,$3,$4,$5,'{}')",[projection,projectionDigest,manifest,manifestDigest,MAP_PROJECTOR_VERSION]);
  await pool.query("INSERT INTO map_projection_nodes VALUES($1,$2,'capability','F1','F1','[]',$3)",[projection,node.node_id,node.attributes]);
  await pool.query("INSERT INTO areas VALUES($1,false)",[area]);await pool.query("INSERT INTO projects VALUES($1,$2,'active')",[project,area]);
- const oldRoutes=process.env.DIRECTOR_PROJECT_ROUTES,oldWrite=process.env.DIRECTOR_INTAKE_WRITE;
+ const oldRoutes=process.env.DIRECTOR_PROJECT_ROUTES,oldWrite=process.env.DIRECTOR_INTAKE_WRITE,oldCandidateToken=process.env.KERNEL_FLEET_BRIDGE_TOKEN;
+ let candidateServer;let candidateLive=true;
  const grant={area_id:area,project_id:project,expires_at:'2099-01-01T00:00:00Z',workflows:[],coding:{map_node:'F1'}};
  process.env.DIRECTOR_PROJECT_ROUTES=JSON.stringify([grant]);process.env.DIRECTOR_INTAKE_WRITE='1';
  try {
@@ -98,10 +103,30 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   empty.identity.branch=emptyBranch;const emptyReport=JSON.parse(empty.input.report);Object.assign(emptyReport,{branch:emptyBranch,scope:emptyScope,files:[],pr:{number:7655,head:'5'.repeat(40)}});
   Object.assign(emptyReport.workspace_inspection,{clean:true,head:emptyReport.pr.head});empty.input.report=JSON.stringify(emptyReport);
   const emptyRemote={repo:emptyPayload.base_repo,branch:emptyBranch,base:emptyPayload.base_sha,number:7655,url:`https://github.com/${emptyPayload.base_repo}/pull/7655`,
-   head:emptyReport.pr.head,main:'6'.repeat(40),merge_base:emptyPayload.base_sha,files:[{path:'scripts/ci/run-basic-check.mjs',status:'modified'}]};
+   head:emptyReport.pr.head,main:'6'.repeat(40),merge_base:'6'.repeat(40),files:[{path:'scripts/ci/run-basic-check.mjs',status:'modified'}]};
   const emptyOptions={...empty.options,readPrRemote:async()=>emptyRemote,budget:async()=>({managedCoding:{available:true,max:100,running:0},user:{mode:'individual'}})};
   delete emptyOptions.checkAuthority;delete emptyOptions.projectGate;delete emptyOptions.reserveSeat;
+  const {prepareRealIndependentFixture,checkRealIndependentReadiness}=await import('./managed-pr-independent-real-cases.js');
+  const prepared=await prepareRealIndependentFixture({pool,taskId:empty.input.task_id,actor:empty.input.claimer});
   const emptyV2=await activateManagedWorkspaceResume({pool,input:empty.input},emptyOptions);expect(emptyV2.status).toBe('accepted');
+  const {createRequire:requireCandidate}=await import('node:module');
+  const {createFleetWorkerServer:createCandidateServer}=requireCandidate(import.meta.url)('../../../scripts/fleet-worker/fleet-worker.cjs');
+  const candidateToken='fixture-candidate-signed-inspect-token-32-bytes';process.env.KERNEL_FLEET_BRIDGE_TOKEN=candidateToken;
+  candidateServer=createCandidateServer({machineId:'us-mac-m4',attemptToken:candidateToken,codingRunner:{
+   inspect:async()=>candidateLive?{status:'running'}:{status:'exited',exit_code:1,signal:null}}});
+  await new Promise(resolve=>candidateServer.listen(0,'127.0.0.1',resolve));
+  await pool.query('UPDATE execution_node_versions SET endpoints=$2 WHERE id=$1',[version,{worker:`http://127.0.0.1:${candidateServer.address().port}`}]);
+  await pool.query("INSERT INTO execution_grants VALUES(gen_random_uuid(),$1,'active','harness','codex','team1','managed-coding',ARRAY['perfectuser21/cecelia'],NULL,NULL)",[version]);
+  const {directory}=await import('../../execution-directory/directory.js');await directory.refresh({pool});
+  const {inspectManagedCodingRun}=await import('../../execution-directory/coding-worker.js');
+  expect((await inspectManagedCodingRun({pool,task_id:empty.input.task_id,run_id:emptyV2.run_id,machine_id:'us-mac-m4',account_id:'team1',repo:emptyPayload.base_repo,branch:emptyBranch})).status).toBe('running');
+  state.remote=emptyRemote;
+  const {checkRealF1Candidate}=await import('./managed-pr-candidate-f1-cases.js');
+  await checkRealF1Candidate({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,version,setLive:value=>{candidateLive=value;}});
+  await checkRealIndependentReadiness({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,prepared,
+   setReal:(on,options)=>{state.useReal=on;state.githubOptions=options;}});
+  const {checkSlowF1Candidate}=await import('./managed-pr-candidate-f1-cases.js');
+  await checkSlowF1Candidate({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,setDelay:value=>{state.delay=value;},setLive:value=>{candidateLive=value;}});
   const emptyExit={...empty.identity,run_id:emptyV2.run_id,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:2,signal:null,
    claimed_by:empty.input.claimer,claimed_at:empty.input.claim_epoch,retry_safe:false,observed_at:new Date().toISOString()};
   await pool.query("UPDATE task_runs SET status='failed',ended_at=now(),error_message='managed_coding_worker_exited',result=$3 WHERE task_id=$1 AND run_id=$2",[empty.input.task_id,emptyV2.run_id,{exit_code:2,managed_coding_exit:emptyExit,artifacts:[]}]);
@@ -115,7 +140,11 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   await pool.query("UPDATE execution_grants SET state='revoked' WHERE node_version_id=$1",[version]);
   await expect(activateManagedWorkspaceResume({pool,input:emptyInput},emptyOptions)).rejects.toBeTruthy();
   await pool.query("UPDATE execution_grants SET state='active' WHERE node_version_id=$1",[version]);
-  expect((await activateManagedWorkspaceResume({pool,input:emptyInput},emptyOptions)).status).toBe('accepted');
+  const emptyV3=await activateManagedWorkspaceResume({pool,input:emptyInput},emptyOptions);expect(emptyV3.status).toBe('accepted');
+  await checkRealF1Candidate({pool,f:empty,run:emptyV3.run_id,remote:emptyRemote,version,setLive:value=>{candidateLive=value;}});
+  const {checkNoLeaseDelivery}=await import('./managed-pr-no-lease-cases.js');
+  await checkNoLeaseDelivery({pool,f:empty,run:emptyV3.run_id,remote:emptyRemote,setLive:value=>{candidateLive=value;}});
+  await pool.query("DELETE FROM execution_grants WHERE node_version_id=$1 AND account_id='team1'",[version]);
   await pool.query("UPDATE tasks SET status='failed' WHERE id=$1",[empty.input.task_id]);await pool.query("UPDATE tasks SET status='blocked' WHERE id=$1",[f.input.task_id]);
   const {updateManagedPrBranch}=await import('../../lib/managed-pr-update.js');
   const originalReport=f.input.report,prReport=JSON.parse(originalReport),head='1'.repeat(40),main='2'.repeat(40);
@@ -229,6 +258,8 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
    expect(srTask).toEqual({status:'in_progress',claimed_by:serial.input.claimer});
   } finally {if(priorToken===undefined)delete process.env.KERNEL_FLEET_BRIDGE_TOKEN;else process.env.KERNEL_FLEET_BRIDGE_TOKEN=priorToken;
    await new Promise(resolve=>proxy.close(resolve));await new Promise(resolve=>server.close(resolve));}
- } finally {if(oldRoutes===undefined)delete process.env.DIRECTOR_PROJECT_ROUTES;else process.env.DIRECTOR_PROJECT_ROUTES=oldRoutes;
+ } finally {if(candidateServer)await new Promise(resolve=>candidateServer.close(resolve));
+  if(oldCandidateToken===undefined)delete process.env.KERNEL_FLEET_BRIDGE_TOKEN;else process.env.KERNEL_FLEET_BRIDGE_TOKEN=oldCandidateToken;
+  if(oldRoutes===undefined)delete process.env.DIRECTOR_PROJECT_ROUTES;else process.env.DIRECTOR_PROJECT_ROUTES=oldRoutes;
   if(oldWrite===undefined)delete process.env.DIRECTOR_INTAKE_WRITE;else process.env.DIRECTOR_INTAKE_WRITE=oldWrite;}
-});
+},120000);

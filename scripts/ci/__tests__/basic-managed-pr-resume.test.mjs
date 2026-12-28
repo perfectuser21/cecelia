@@ -19,7 +19,7 @@ const head = '1'.repeat(40);
 const lock = JSON.parse(readFileSync(new URL('../../../.skills-source.json', import.meta.url)));
 const previous = { ...lock, revision: '3904b6d123e075bd0b38067b1a41a2eb98d8d0dd' };
 
-async function run(t, { candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false,
+async function run(t, { parentEnv = process.env, candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false,
   first = {}, second = {}, readErrors = [], stopAt = 4, legacy = false, omitExpected = false, authorityScope = null, quota = false, interrupted = false, output = '' } = {}) {
   const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-managed-pr-')));
   t.after(() => rmSync(sandbox, { recursive: true, force: true }));
@@ -139,8 +139,9 @@ console.log(process.env.GITHUB_PR);
   try {
     const child = spawn('bash', [controller, '--task-id', taskId, '--branch', branch], {
       cwd: root,
-      env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`,
+      env: { ...parentEnv, HOME: root, PATH: `${bin}:${parentEnv.PATH}`,
         CODEX_PROJECT_ROOT: root, CODEX_BIN: codex, CODEX_MANAGED_ARGS_FILE: legacy ? '' : managedArgs,
+        SKILLS_SOURCE_DIR: join(release, '.skills-source'),
         WORKTREE_BASE: worktreeBase, PSTACK_UPSTREAM_LOCAL: upstream,
         ...native?.env,
         ...(workspace && {
@@ -196,6 +197,14 @@ test('受管 Workspace 只看护一次，受保护合并仍交宿主', async t =
   assert.match(prompt, /refs\/heads\/main/);
   assert.match(prompt, /"action":"request_merge".*zenithjoy-workspace.*宿主/);
   assertNativeDelivery(prompt);
+});
+
+test('父会话指定外部技能源时仍从夹具恢复原候选', async t => {
+  const parentEnv = { ...process.env, SKILLS_SOURCE_DIR: join(tmpdir(), 'parent-checkout') };
+  const result = await run(t, { parentEnv, stopAt: 2 });
+  assert.equal(result.status, 0, result.stderr);
+  assertNativeDelivery(result.prompts[0]);
+  assert.ok(result.prompts[0].includes(url));
 });
 
 test('新进程恢复已有候选时第一轮直奔原 PR 的 CI 修复', async t => {

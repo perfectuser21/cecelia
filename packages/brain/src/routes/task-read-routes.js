@@ -9,7 +9,31 @@ import { verifiedDirectorManagedExit } from '../lib/director-managed-exit-read.j
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
 
-export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOptions = {}, managedPrCandidateOptions = {} } = {}) {
+export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOptions = {}, managedPrCandidateOptions = {}, managedPrShippingOptions = {}, managedPrReviewOptions = {} } = {}) {
+  router.get('/:id/managed-pr-review-permit',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    if(!UUID_RE.test(req.params.id)||Object.keys(req.query).join(',')!=='run_id'||!UUID_RE.test(req.query.run_id??''))return res.status(400).json({error:'managed_pr_review_invalid'});
+    try {const {readManagedPrReviewPermit}=await import('../lib/managed-pr-review.js');
+      const result=await readManagedPrReviewPermit(pool,req.params.id,req.query.run_id,managedPrReviewOptions);
+      return result?res.json(result):res.status(204).end();
+    } catch{return res.status(409).json({error:'managed_pr_review_unconfirmed'});}
+  });
+  router.get('/:id/managed-pr-shipping-readiness', async (req,res) => {
+    res.set('Cache-Control','no-store');
+    if (!UUID_RE.test(req.params.id)||Object.keys(req.query).join(',')!=='run_id'||!UUID_RE.test(req.query.run_id??'')) return res.status(400).json({error:'managed_pr_shipping_invalid'});
+    try {const {readManagedPrShippingReadiness}=await import('../lib/managed-pr-shipping-readiness.js');
+      return res.json(await readManagedPrShippingReadiness(pool,req.params.id,req.query.run_id,managedPrShippingOptions));
+    } catch {return res.status(409).json({error:'managed_pr_shipping_unconfirmed'});}
+  });
+  router.get('/:id/managed-pr-candidate-capability', async (req, res) => {
+    res.set('Cache-Control','no-store');
+    if (!UUID_RE.test(req.params.id) || Object.keys(req.query).join(',') !== 'run_id'
+      || typeof req.query.run_id !== 'string' || !UUID_RE.test(req.query.run_id)) return res.status(400).json({error:'managed_pr_candidate_invalid'});
+    try {
+      const {readManagedPrCandidateCapability}=await import('../lib/managed-pr-candidate-write.js');
+      return res.json(await readManagedPrCandidateCapability(pool,req.params.id,req.query.run_id,managedWorkspaceResumeOptions));
+    } catch { return res.status(409).json({error:'managed_pr_candidate_unconfirmed'}); }
+  });
   router.get('/:id/managed-pr-candidate', async (req, res) => {
     res.set('Cache-Control','no-store');
     if (!UUID_RE.test(req.params.id) || Object.keys(req.query).join(',') !== 'run_id'

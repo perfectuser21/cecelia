@@ -286,8 +286,9 @@ export async function getActiveProjection(scopeKey) {
 export async function getProjectionForRevision(scopeKey, revision, {
   manifestDigest = null,
   projectionDigest = null,
+  db = pool,
 } = {}) {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `SELECT r.id, r.scope_key, r.manifest_version_id, r.manifest_digest, r.fact_revisions,
             r.projector_version, r.status, r.projection_digest,
             r.created_at, r.activated_at

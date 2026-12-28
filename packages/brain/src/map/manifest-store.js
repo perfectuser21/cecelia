@@ -164,8 +164,8 @@ export async function getActiveManifest(scopeKey) {
 }
 
 /** 获取 projection 已锁定的历史 manifest 版本。 */
-export async function getManifestById(manifestId) {
-  const { rows } = await pool.query(
+export async function getManifestById(manifestId,{db=pool}={}) {
+  const { rows } = await db.query(
     `SELECT id, scope_key, version, manifest, digest, status,
             source_decision_id, activated_at, created_at
        FROM map_manifest_versions

@@ -198,6 +198,8 @@ async function reconcileVerifiedMergeInner({
 
   let observed;
   try { observed = await readPr(expected.url); } catch { reject('VERIFIED_MERGE_GITHUB_UNAVAILABLE'); }
+  if (managedDelivery && observed?.url===expected.url && observed.state==='OPEN'
+    && observed.headRefOid===expected.head) reject('VERIFIED_MERGE_GITHUB_PENDING');
   if (expected.repo === managedRepositories.TOONFLOW.repo
     && (!managedRepositories.matchesToonflowCodingPayload(initial.payload)
       || observed?.baseRefName !== managedRepositories.TOONFLOW.branch
@@ -301,7 +303,10 @@ async function reconcileVerifiedMergeInner({
       mergeResult,
       where: {
         sql: 'payload IS NOT DISTINCT FROM $1::jsonb AND result IS NOT DISTINCT FROM $2::jsonb'
-          + (snapshot?.attempt?.retry ? ' AND EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=tasks.id AND l.lease_until>clock_timestamp())' : ''),
+          + (snapshot?.attempt?.retry ? ` AND (EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=tasks.id
+            AND l.claimer=tasks.claimed_by AND l.claimed_at=tasks.claimed_at AND l.source='claim'
+            AND l.released_at IS NULL AND l.lease_until>clock_timestamp())
+            OR NOT EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=tasks.id))` : ''),
         params: [JSON.stringify(initial.payload), JSON.stringify({ ...initial.result, ...(direct && { ship_terminal: original.result.ship_terminal }) })],
       },
       returning: ['result', 'pr_url', 'pr_status', 'pr_merged_at', 'completed_at'],
