@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { beforeAll,afterAll,it,expect,vi } from 'vitest';
 import { activateManagedWorkspaceResume } from '../../lib/managed-workspace-resume.js';
 import { createResumePgFixture } from './managed-workspace-resume-fixture.js';
-const state=vi.hoisted(()=>({pool:null,remote:null,delay:0,useReal:false,githubOptions:null}));
+const state=vi.hoisted(()=>({pool:null,remote:null,delay:0,useReal:false,githubOptions:null,compareFixture:false}));
 vi.mock('../../db.js',()=>({default:{query:(...x)=>state.pool.query(...x),connect:(...x)=>state.pool.connect(...x)}}));
 vi.mock('../../github-credentials.js',()=>({resolveGitHubToken:async()=> 'isolated-fixture-token'}));
+vi.mock('../../lib/managed-pr-update-github.js',async original=>{const real=await original();return {...real,isManagedPrUpdateAncestor:async(...args)=>state.compareFixture?true:real.isManagedPrUpdateAncestor(...args)};});
 vi.mock('../../lib/managed-pr-resume-github.js',async original=>{const real=await original();return {...real,readManagedPrResumeGithub:async(input,options)=>{if(state.useReal)return real.readManagedPrResumeGithub(input,{...state.githubOptions,...options});const ms=state.delay;state.delay=0;if(ms)await new Promise(resolve=>setTimeout(resolve,ms));return {...structuredClone(state.remote),...(options?.includePrBase?{pr_base_sha:state.remote.pr_base_sha??state.remote.main}:{})};}};});
 const ctx=createResumePgFixture({prefix:'workspace_f1_',allowLoopback:true});let pool;beforeAll(async()=>{await ctx.setup();pool=state.pool=ctx.getPool();});afterAll(()=>ctx.teardown());
 const {fixture}=ctx;
@@ -129,6 +130,8 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   const {checkRealCandidateRebind}=await import('./managed-pr-rebind-real-cases.js');
   await checkRealCandidateRebind({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,options:emptyOptions,report:emptyReport,scope:emptyScope,inspectControl,setExited:(id,value)=>value?exitedRuns.add(id):exitedRuns.delete(id)});
   await checkRealCandidateRebind({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,options:emptyOptions,report:emptyReport,scope:emptyScope,unreviewed:true,setExited:(id,value)=>value?exitedRuns.add(id):exitedRuns.delete(id)});
+  const {checkCandidateRefresh}=await import('./managed-pr-refresh-real-cases.js');
+  state.compareFixture=true;try{await checkCandidateRefresh({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,options:emptyOptions,report:emptyReport,scope:emptyScope,setExited:(id,value)=>value?exitedRuns.add(id):exitedRuns.delete(id)});}finally{state.compareFixture=false;}
   await checkRealIndependentReadiness({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,prepared,
    setReal:(on,options)=>{state.useReal=on;state.githubOptions=options;}});
   const {checkSlowF1Candidate}=await import('./managed-pr-candidate-f1-cases.js');

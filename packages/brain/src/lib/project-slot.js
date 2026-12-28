@@ -51,7 +51,10 @@ async function verifyExits(db, ids, lock) {
   const before = await runtimeOwners();
   if (!before.ok) return false;
   const { rows } = await db.query(`
-    SELECT tasks.id, r.run_id, tasks.xmin::text AS task_version, r.xmin::text AS run_version, history.versions
+    SELECT tasks.id, r.run_id, tasks.xmin::text AS task_version, r.xmin::text AS run_version, history.versions,
+      CASE WHEN tasks.status='blocked' THEN candidate END AS blocked_candidate,
+      (SELECT e.payload->>'candidate_sha256' FROM task_events e WHERE e.task_id=tasks.id
+        AND e.event_type='managed_open_pr_exit_blocked' AND e.payload->>'run_id'=r.run_id LIMIT 1) AS blocked_candidate_sha256
     FROM tasks JOIN task_runs r ON r.task_id=tasks.id AND r.run_id=tasks.payload->>'current_run_id'
     CROSS JOIN LATERAL (SELECT r.context->'coding_launch' AS launch, r.result->'managed_coding_exit' AS receipt,
       tasks.result->'ship_candidate' AS candidate) evidence
@@ -73,7 +76,9 @@ async function verifyExits(db, ids, lock) {
       AND NOT ${nativeAgentOwnerSql('tasks.id')}
     FOR ${lock ? 'UPDATE' : 'SHARE'} OF tasks,r SKIP LOCKED`, [ids]);
   if (rows.length !== ids.length) return false;
+  const { managedCandidateDigest } = await import('./managed-pr-candidate-write.js');
+  if (rows.some(row => row.blocked_candidate && managedCandidateDigest(row.blocked_candidate)!==row.blocked_candidate_sha256)) return false;
   const after = await runtimeOwners();
   if (!after.ok || !rows.every(row => noRuntimeWriter(before, after, row.id, row.run_id, row.versions))) return false;
-  return new Map(rows.filter(row => row.versions).map(row => [row.id, row]));
+  return new Map(rows.filter(row => row.versions || row.blocked_candidate).map(row => [row.id, row]));
 }
