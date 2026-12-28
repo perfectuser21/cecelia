@@ -113,3 +113,46 @@ it.each(['original_workspace', 'unknown'])('未更新服务也必须履行读取
   deps.observe = async () => ({ version: head_sha, events: [{ ...event, director_sha: head_sha }] });
   expect((await verifyDirectorDelivery(row, pr, deps)).director_delivery.receipt_id).toBe(event.receipt_id);
 });
+
+it('合并尚未拉取时按两版根锁的实际 Director 依赖验收，缺证时保留原单', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(tmpdir() + '/director-readback-');
+  try {
+    vi.stubEnv('REPO_ROOT', dir);
+    vi.stubEnv('PATH', dir + ':' + process.env.PATH);
+    const before = 'c'.repeat(40);
+    const lock = version => ({ packages: {
+      'packages/mcp-readonly': { dependencies: { shared: '*' } },
+      'node_modules/shared': { version },
+      'packages/brain': { version: '2' },
+    } });
+    const setup = (files, parents, next) => {
+      const replies = {
+        ['commits/' + merge + '?per_page=100']: { sha: merge, files, parents },
+        ['contents/package-lock.json?ref=' + before]: lock('1'),
+        ['contents/package-lock.json?ref=' + merge]: next,
+      };
+      writeFileSync(dir + '/gh', '#!/usr/bin/env node\nconst replies=' + JSON.stringify(replies) +
+        ';const path=process.argv.find(x=>x.startsWith("repos/perfectuser21/cecelia/"));' +
+        'console.log(JSON.stringify(replies[path.slice("repos/perfectuser21/cecelia/".length)]))', { mode: 0o700 });
+    };
+    const files = ['package-lock.json'];
+    const observe = vi.fn().mockResolvedValue({ version: head_sha, events: [] });
+    const verifyRemote = () => verifyDirectorDelivery(task, pr, { observe });
+    const unrelated = lock('1');
+    unrelated.packages['packages/brain'].version = '3';
+    setup(files, [before], unrelated);
+    await expect(verifyRemote()).resolves.toBeNull();
+    expect(observe).not.toHaveBeenCalled();
+    setup(files, [before], lock('2'));
+    await expect(verifyRemote()).rejects.toMatchObject({ code: 'DIRECTOR_VERSION_MISMATCH' });
+    for (const args of [[files, [], unrelated], [files, [before], {}], [files, [before], { packages: {} }],
+      [[...files, 'package.json'], [before], unrelated], [[...files, 'packages/mcp-readonly/director.js'], [before], unrelated]]) {
+      setup(...args);
+      await expect(verifyRemote()).rejects.toMatchObject({ code: 'DIRECTOR_SCOPE_UNKNOWN' });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
