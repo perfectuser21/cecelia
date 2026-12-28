@@ -69,10 +69,12 @@ describe('S4 保鲜对账 proven-to-fire', () => {
       expect(a6.detail).toMatch(/账实分叉/);
       expect(a6.detail).not.toContain('__drift_probe__');
       expect(a6.detail).toContain('__dead_bound_probe__(gone)');
+      const repeated = (await buildNightlyAssertions(client)).find(r => r.key === 'skill_ledger_consistency');
+      expect(repeated.ok).toBe(false);
       const { rows } = await client.query(
         `SELECT count(*)::int AS n FROM skill_drift_alerts
           WHERE skill_name='__skill_ledger_count__' AND drift_date=CURRENT_DATE`);
-      expect(rows[0].n).toBeGreaterThan(0);
+      expect(rows[0].n).toBe(1);
     } finally {
       await client.query('ROLLBACK');
       client.release();
