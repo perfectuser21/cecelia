@@ -3,7 +3,7 @@ import { requiresDirectorRead, shippingTerminalMatches } from './shipping-eviden
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { directorChanged } from './director-inputs.js';
+import { directorChanged, directorDependencies } from './director-inputs.js';
 import { buildHandoff } from '../handoff.js';
 
 const run = promisify(execFile);
@@ -42,6 +42,12 @@ export async function directorMerge(task, readPr) {
     ...(automationAllowed(task, candidate) && { automation_allowed: true }) };
 }
 
+async function lockedDependencies(ref) {
+  const { stdout } = await run('gh', ['api', 'repos/perfectuser21/cecelia/contents/package-lock.json?ref=' + ref,
+    '-H', 'Accept: application/vnd.github.raw+json'], { timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
+  return directorDependencies(JSON.parse(stdout).packages);
+}
+
 async function changed(merge) {
   const cwd = process.env.REPO_ROOT;
   if (!cwd || !sha.test(merge)) refuse('DIRECTOR_SCOPE_UNKNOWN');
@@ -51,13 +57,19 @@ async function changed(merge) {
     parent = stdout.trim();
   } catch {
     const { stdout } = await run('gh', ['api', 'repos/perfectuser21/cecelia/commits/' + merge + '?per_page=100',
-      '--jq', '{sha, files: [.files[] | .filename, .previous_filename // empty]}'], { timeout: 10000 });
-    const { sha: actual, files } = JSON.parse(stdout);
-    if (actual !== merge || !files.length || files.length >= 100 || files.some(path =>
-      path.startsWith('packages/mcp-readonly/') || ['scripts/deploy/director-host.sh','package.json','package-lock.json'].includes(path))) {
+      '--jq', '{sha, parents: [.parents[].sha], files: [.files[] | .filename, .previous_filename // empty]}'], { timeout: 10000 });
+    const { sha: actual, parents, files } = JSON.parse(stdout);
+    if (actual !== merge || !Array.isArray(files) || !files.length || files.length >= 100 || files.some(path =>
+      path.startsWith('packages/mcp-readonly/') || ['scripts/deploy/director-host.sh','package.json'].includes(path))) {
       refuse('DIRECTOR_SCOPE_UNKNOWN');
     }
-    return false;
+    if (!files.includes('package-lock.json')) return false;
+    // 根清单未变，使用与本地相同的依赖解析，限定为单父提交。
+    if (!Array.isArray(parents) || parents.length !== 1 || !sha.test(parents[0]) || parents[0] === merge) {
+      refuse('DIRECTOR_SCOPE_UNKNOWN');
+    }
+    const [before, after] = await Promise.all([lockedDependencies(parents[0]), lockedDependencies(merge)]);
+    return !isDeepStrictEqual(before, after);
   }
   return directorChanged(parent, merge, cwd);
 }
