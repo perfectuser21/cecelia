@@ -65,7 +65,7 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
-describe('迁移 470 与 574：加列 + 回填', { concurrent: false }, () => {
+describe('技能绑定迁移', { concurrent: false }, () => {
   it('skill_registry 有 task_types(text[]) 与 dispatch_command 两列', async () => {
     const { rows } = await pool.query(
       `SELECT column_name, data_type FROM information_schema.columns
@@ -76,6 +76,51 @@ describe('迁移 470 与 574：加列 + 回填', { concurrent: false }, () => {
       { column_name: 'dispatch_command', data_type: 'text' },
       { column_name: 'task_types', data_type: 'ARRAY' },
     ]);
+  });
+
+  it('迁移 576 仅解除原始 spec_review，回退恢复同一行，重跑不碰历史及其他绑定', async () => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const rows = async () => (await client.query('SELECT * FROM skill_registry ORDER BY name')).rows;
+      const after = await rows();
+      const retired = after.find(row => row.name === 'spec-review');
+      expect(retired.task_types).toEqual([]);
+      expect(retired.dispatch_command).toBe('/spec-review');
+      expect((await readSkillBindingsStrict(client)).has('spec_review')).toBe(false);
+      const up = readFileSync(new URL('../../../migrations/576_unbind_spec_review.sql', import.meta.url), 'utf8');
+      const down = readFileSync(new URL('../../../migrations/rollback/576_unbind_spec_review.down.sql', import.meta.url), 'utf8');
+      await client.query(down);
+      await client.query(down);
+      expect(await rows()).toEqual(after.map(row => row === retired ? { ...row, task_types: ['spec_review'] } : row));
+      await client.query(up);
+      await client.query(up);
+      expect(await rows()).toEqual(after);
+      await client.query('SAVEPOINT changed');
+      await client.query("UPDATE skill_registry SET task_types = ARRAY['custom'] WHERE name = 'spec-review'");
+      await expect(client.query(down)).rejects.toThrow('拒绝回退');
+      await client.query('ROLLBACK TO SAVEPOINT changed');
+      await client.query(down);
+      for (const [types, command, overrides] of [
+        [[], '/spec-review', {}],
+        [['spec_review', 'custom'], '/spec-review', {}],
+        [['spec_review'], '/custom', {}],
+        [['spec_review'], '/spec-review', { spec_review: '/custom' }],
+      ]) {
+        await client.query(`UPDATE skill_registry SET task_types = $1, dispatch_command = $2,
+          task_dispatch_commands = $3 WHERE name = 'spec-review'`, [types, command, overrides]);
+        const custom = await rows();
+        await client.query(up);
+        // migrate.js 为未改动的库写入默认版本描述。
+        await client.query("INSERT INTO schema_version(version, description) VALUES ('576', 'unbind_spec_review')");
+        expect(await rows()).toEqual(custom);
+        await client.query(down);
+        expect(await rows()).toEqual(custom);
+      }
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   });
 
   it('回填后账本与硬编码零漂移：detect 三类全空，且每个非空硬编码项都能从账本解析', async () => {
