@@ -4,6 +4,7 @@ import { readManagedWorkspaceResumeReservation } from './managed-workspace-resum
 import { readManagedPrResumeGithub } from './managed-pr-resume-github.js';
 import { isManagedPrUpdateAncestor } from './managed-pr-update-github.js';
 import { inspectManagedCodingRun } from '../execution-directory/coding-worker.js';
+import { createManagedPrBudget } from './managed-pr-budget.js';
 
 const canonical=value=>Array.isArray(value)?value.map(canonical):value && typeof value==='object'
   ?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
@@ -12,9 +13,11 @@ export const managedCandidateDigest=digest;
 
 // Call only while holding the task's owner and row locks in the PATCH transaction.
 export async function checkManagedPrCandidateWrite(db, task, candidate, {deadline=Date.now()+90000}={}) {
-  const remaining=()=>{const ms=deadline-Date.now();if(ms<=0)throw Error('managed_pr_candidate_timeout');return ms;};
-  const bounded=async promise=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('managed_pr_candidate_timeout')),remaining());})]);}finally{clearTimeout(timer);}};
   if (task.executor_kind!=='external-worker' || task.payload?.base_repo!=='perfectuser21/cecelia') return;
+  const budget=createManagedPrBudget(db,{deadline,alreadyInTransaction:true});
+  const remaining=()=>{budget.signal.throwIfAborted();const ms=deadline-Date.now();if(ms<=0)throw Error('managed_pr_candidate_timeout');return ms;};
+  db=budget.db;
+  try {
   const { rows } = await db.query(`SELECT payload FROM task_events WHERE task_id=$1
     AND event_type='managed_workspace_resume_reserved'
     AND payload#>>'{manifest,new_run_id}'=$2`, [task.id, task.payload?.current_run_id]);
@@ -28,8 +31,6 @@ export async function checkManagedPrCandidateWrite(db, task, candidate, {deadlin
   const schema=rows[0].payload?.manifest?.schema_version;
   if (schema==='managed-workspace-resume/v1') return;
   if (!['managed-workspace-resume/v2','managed-workspace-resume/v3'].includes(schema)) throw Error('managed_pr_candidate_unconfirmed');
-  const transaction=db;
-  db={query:async(...args)=>{await transaction.query("SELECT set_config('statement_timeout',$1,true)",[String(remaining())]);return transaction.query(...args);}};
   await db.query('SELECT run_id FROM task_runs WHERE task_id=$1 FOR UPDATE',[task.id]);
   await db.query('SELECT task_id FROM task_leases WHERE task_id=$1 FOR UPDATE',[task.id]);
   const read = () => readManagedWorkspaceResumeReservation(db, task.id, task.payload.current_run_id);
@@ -41,32 +42,44 @@ export async function checkManagedPrCandidateWrite(db, task, candidate, {deadlin
     || (candidate.branch!=null && candidate.branch!==reservation.branch)
     || candidate.pr_number!==reservation.pr.number || candidate.pr_url!==reservation.pr.url
     || !/^[a-f0-9]{40}$/.test(candidate.head_sha??'')) throw Error('managed_pr_candidate_unconfirmed');
-  const remote=await bounded(readManagedPrResumeGithub({repo:reservation.repo,branch:reservation.branch,
-    base:reservation.base_sha,scope:reservation.scope}));
+  const remote=await readManagedPrResumeGithub({repo:reservation.repo,branch:reservation.branch,
+    base:reservation.base_sha,scope:reservation.scope},budget.githubOptions);
   if (remote.number!==candidate.pr_number || remote.url!==candidate.pr_url || remote.head!==candidate.head_sha
     || !isDeepStrictEqual(reservation,await read())) throw Error('managed_pr_candidate_unconfirmed');
   const previous=task.result?.ship_candidate;
   if(previous?.head_sha && previous.head_sha!==candidate.head_sha) {
     if(previous.repo!==candidate.repo || previous.pr_number!==candidate.pr_number || previous.pr_url!==candidate.pr_url
-      || !await bounded(isManagedPrUpdateAncestor({repo:candidate.repo,ancestor:previous.head_sha,head:candidate.head_sha}))
-      || !await bounded(isManagedPrUpdateAncestor({repo:candidate.repo,ancestor:previous.head_sha,head:candidate.head_sha}))) throw Error('managed_pr_candidate_unconfirmed');
-    const latest=await bounded(readManagedPrResumeGithub({repo:reservation.repo,branch:reservation.branch,
-      base:reservation.base_sha,scope:reservation.scope}));
+      || !await isManagedPrUpdateAncestor({repo:candidate.repo,ancestor:previous.head_sha,head:candidate.head_sha},budget.githubOptions)
+      || !await isManagedPrUpdateAncestor({repo:candidate.repo,ancestor:previous.head_sha,head:candidate.head_sha},budget.githubOptions)) throw Error('managed_pr_candidate_unconfirmed');
+    const latest=await readManagedPrResumeGithub({repo:reservation.repo,branch:reservation.branch,
+      base:reservation.base_sha,scope:reservation.scope},budget.githubOptions);
     if(!isDeepStrictEqual(remote,latest)||!isDeepStrictEqual(reservation,await read())) throw Error('managed_pr_candidate_unconfirmed');
   }
-  const {consumeManagedPrReview}=await import('./managed-pr-review.js');
-  await consumeManagedPrReview(db,task,candidate,reservation,remote);
+  const {consumeManagedPrReview,verifyPriorManagedReview}=await import('./managed-pr-review.js');
+  let rebind;
+  if(previous?.current_run_id && previous.current_run_id!==reservation.new_run_id) {
+    const {current_run_id:_oldRun,recorded_at:_oldTime,...oldRest}=previous;
+    const {current_run_id:_newRun,recorded_at:newTime,...newRest}=candidate;
+    if(!isDeepStrictEqual(oldRest,newRest)||typeof newTime!=='string'||!Number.isFinite(Date.parse(newTime)))throw Error('managed_pr_candidate_unconfirmed');
+    rebind=await verifyPriorManagedReview(db,task,previous,reservation,remote,{requireNoOutgoing:true,fetchFn:budget.fetchFn,signal:budget.signal});
+  } else await consumeManagedPrReview(db,task,candidate,reservation,remote);
   remaining();
   const run=await db.query("SELECT context->'coding_launch' AS launch FROM task_runs WHERE task_id=$1 AND run_id=$2",[task.id,reservation.new_run_id]);
   const launch=run.rows[0]?.launch;
   if(run.rowCount!==1||launch?.task_id!==task.id||launch.run_id!==reservation.new_run_id||launch.repo!==reservation.repo
     ||launch.branch!==reservation.branch||!launch.machine_id||!launch.account_id)throw Error('managed_pr_candidate_unconfirmed');
   const receipt=await inspectManagedCodingRun({pool:{query:(...args)=>db.query(...args),release(){}},
-    task_id:task.id,run_id:reservation.new_run_id,machine_id:launch.machine_id,account_id:launch.account_id,repo:launch.repo,branch:launch.branch});
+    task_id:task.id,run_id:reservation.new_run_id,machine_id:launch.machine_id,account_id:launch.account_id,repo:launch.repo,branch:launch.branch,fetchFn:budget.fetchFn});
   if(receipt?.schema_version!=='fleet-coding-inspect/v1'||receipt.status!=='running'||!isDeepStrictEqual(reservation,await read()))throw Error('managed_pr_candidate_unconfirmed');
   remaining();
-  await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_candidate_recorded',$2::jsonb)",
-    [task.id,{run_id:reservation.new_run_id,claim_epoch:reservation.claim_epoch,candidate_sha256:digest(candidate)}]);
+  if(rebind)await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_candidate_rebound',$2::jsonb)",
+    [task.id,{schema_version:'managed-pr-candidate-rebound/v1',task_id:task.id,run_id:reservation.new_run_id,claim_epoch:reservation.claim_epoch,
+      ...rebind,old_candidate:previous,new_candidate_sha256:digest(candidate)}]);
+  const recorded=await db.query("SELECT 1 FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_recorded' AND payload->>'run_id'=$2 AND payload->>'claim_epoch'=$3 AND payload->>'candidate_sha256'=$4",[task.id,reservation.new_run_id,reservation.claim_epoch,digest(candidate)]);
+  if(recorded.rowCount>1)throw Error('managed_pr_candidate_unconfirmed');
+  if(!recorded.rowCount)await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_candidate_recorded',$2::jsonb)",
+    [task.id,{run_id:reservation.new_run_id,claim_epoch:reservation.claim_epoch,candidate_sha256:digest(candidate),...(rebind?{rebound_from:rebind.old_run_id}:{})}]);
+  } finally {budget.close();await budget.settle();}
 }
 
 // A readback receipt proves the exact candidate passed the guarded transaction, not independent review.
@@ -77,7 +90,19 @@ export async function readManagedPrCandidateCapability(db,taskId,runId,options={
   const response={schema_version:'managed-candidate-patch/v1',task_id:m.task_id,run_id:m.new_run_id,claimed_by:m.claimed_by,claim_epoch:m.claim_epoch};
   const {rows}=await db.query('SELECT result->\'ship_candidate\' AS candidate FROM tasks WHERE id=$1',[taskId]);
   const c=rows[0]?.candidate;
-  if(!c||c.current_run_id!==runId)return {...response,candidate:null};
+  if(!c)return {...response,candidate:null};
+  if(c.current_run_id!==runId) {
+    const taskRows=await db.query('SELECT * FROM tasks WHERE id=$1',[taskId]);if(taskRows.rowCount!==1)throw Error('unconfirmed');
+    const remote=await readManagedPrResumeGithub({repo:m.repo,branch:m.branch,base:m.base_sha,scope:m.scope},options.githubOptions);
+    const {verifyPriorManagedReview}=await import('./managed-pr-review.js');
+    const proof=await verifyPriorManagedReview(db,taskRows.rows[0],c,m,remote,{...options,requireNoOutgoing:true});
+    const run=await db.query("SELECT context->'coding_launch' AS launch FROM task_runs WHERE task_id=$1 AND run_id=$2",[taskId,runId]);
+    const launch=run.rows[0]?.launch;
+    const status=await (options.inspect??inspectManagedCodingRun)({pool:db,task_id:taskId,run_id:runId,repo:m.repo,branch:m.branch,machine_id:launch?.machine_id,account_id:launch?.account_id});
+    const latest=await db.query("SELECT result->'ship_candidate' AS candidate FROM tasks WHERE id=$1",[taskId]);
+    if(status?.schema_version!=='fleet-coding-inspect/v1'||status.status!=='running'||!isDeepStrictEqual(m,await read())||!isDeepStrictEqual(c,latest.rows[0]?.candidate))throw Error('unconfirmed');
+    return {...response,candidate:null,candidate_rebind:{schema_version:'managed-candidate-rebind/v1',old_run_id:proof.old_run_id,old_candidate_sha256:proof.old_candidate_sha256,head_sha:proof.head_sha,main_sha:proof.main_sha}};
+  }
   const event=await db.query(`SELECT 1 FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_recorded'
     AND payload->>'run_id'=$2 AND payload->>'claim_epoch'=$3 AND payload->>'candidate_sha256'=$4 LIMIT 1`,[taskId,runId,m.claim_epoch,digest(c)]);
   if(!event.rowCount)return {...response,candidate:null};

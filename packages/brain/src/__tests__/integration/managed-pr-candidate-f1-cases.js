@@ -38,7 +38,7 @@ export async function checkRealF1Candidate({pool,f,run,remote,version,setLive}) 
 export async function checkSlowF1Candidate({pool,f,run,remote,setDelay,setLive}) {
  const {registerTaskStatusRoutes}=await import('../../routes/tasks-status.js');const app=express();app.use(express.json());registerTaskStatusRoutes(app);
  const candidate={schema_version:1,stage:'candidate',task_id:f.input.task_id,actor:f.input.claimer,current_run_id:run,
-  repo:remote.repo,branch:remote.branch,pr_number:remote.number,pr_url:remote.url,head_sha:remote.head,pr_state:'OPEN',merged:false};
+  repo:remote.repo,branch:remote.branch,pr_number:remote.number,pr_url:remote.url,head_sha:remote.head,pr_state:'OPEN',merged:false,facts:['slow-candidate-fixture']};
  const count=async()=>(await pool.query("SELECT count(*)::int AS n FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_recorded'",[f.input.task_id])).rows[0].n;
  const initial=await count();
  const send=()=>request(app).patch(`/tasks/${f.input.task_id}`).timeout({response:5000}).send({result:{ship_candidate:candidate}}).then(()=>false,()=>true);

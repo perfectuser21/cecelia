@@ -9,7 +9,7 @@ import {fixture} from './coding-poteto.fixture.js';
 const git=(repo,...args)=>execFileSync('/usr/bin/git',['-C',repo,...args],{encoding:'utf8'}).trim();
 
 // Runs the fixed launcher against a local Git transport and isolated Brain/GitHub protocol fixture.
-export async function withLegacyRunnerIntent(consume,{review=false,jobOverrides={},claimOwner='brain-tick-7',claimEpoch='2026-12-27T00:00:00.000Z',scopeOverride,brainHandler,realSkillRoot,gitFixture,prepare,onStarted,onStop,timeoutMs=20000}={}) {
+export async function withLegacyRunnerIntent(consume,{review=false,reviewReplay=false,rebind=null,expectNoIntent=false,jobOverrides={},claimOwner='brain-tick-7',claimEpoch='2026-12-27T00:00:00.000Z',scopeOverride,brainHandler,realSkillRoot,gitFixture,prepare,onStarted,onStop,timeoutMs=20000}={}) {
  let captured;
  await fixture(async ({requestFile,release,options,modelOutput,worktrees,job,getBinding,setWorkspaceResume,setWorkspaceShipping,getHostResult,setHostStop})=>{
   const filename=join(dirname(fileURLToPath(import.meta.url)),'coding-poteto.cjs'),legacy=new Module(filename);legacy.filename=filename;legacy.paths=Module._nodeModulePaths(dirname(filename));
@@ -26,12 +26,13 @@ export async function withLegacyRunnerIntent(consume,{review=false,jobOverrides=
   try {
    if(onStarted)await onStarted({...context,pending});
    while(Date.now()<deadline){if(launchError)throw launchError;name=fs.readdirSync(runRoot).find(x=>x.startsWith('.managed-pr-intent-'));if(name)break;await new Promise(r=>setTimeout(r,50));}
+   if(!name&&expectNoIntent){captured=await consume({job,oldRun,runRoot,getHostResult});return;}
    if(!name){const log=join(runRoot,'runner.log');throw Error('legacy_runner_intent_not_produced: '+(fs.existsSync(log)?fs.readFileSync(log,'utf8').slice(-4000):'no runner log'));}
    const file=join(runRoot,name),bytes=fs.readFileSync(file),intent=JSON.parse(bytes),intentSha256=createHash('sha256').update(bytes).digest('hex');
    const brainUrl=JSON.parse(fs.readFileSync(options.profileFile,'utf8')).brain_url,response=await fetch(`${brainUrl}/api/brain/tasks/${job.task_id}`);if(!response.ok)throw Error('legacy_runner_task_unavailable');const taskSnapshot=await response.json();
    captured=await consume({bytes,intent,intentSha256,job,head,main,base,claimEpoch,oldRun,old,scope,reservation,taskSnapshot,runRoot,requestFile,getHostResult});
   } finally {if(onStop)await onStop();else setHostStop();const code=await pending;assert.equal(code,1);}
-  const result=getHostResult(),log=fs.readFileSync(join(runRoot,'runner.log'),'utf8');assert(fs.existsSync(modelOutput));assert.equal(result.merged,false);assert.equal(result.calls,0);if(!brainHandler){if(review)assert(Object.keys(result.candidate.dod_evidence).length>0);else assert.deepEqual(result.candidate.dod_evidence,{});assert(log.includes('coding_delivery_unconfirmed'));}assert.equal(git(old,'rev-parse','HEAD'),head);
- },{scoped:true,hostShipping:true,hostReview:review,jobOverrides,claimOwner,scopeOverride,brainHandler,realSkillRoot,gitFixture});
+  const result=getHostResult(),log=fs.readFileSync(join(runRoot,'runner.log'),'utf8');assert(fs.existsSync(modelOutput));assert.equal(result.merged,false);assert.equal(result.calls,0);if(!brainHandler){if(review||rebind)assert(Object.keys(result.candidate.dod_evidence).length>0);else assert.deepEqual(result.candidate.dod_evidence,{});assert(log.includes('coding_delivery_unconfirmed'));}assert.equal(git(old,'rev-parse','HEAD'),head);
+ },{scoped:true,hostShipping:true,hostReview:review,hostReviewReplay:reviewReplay,hostRebind:rebind,jobOverrides,claimOwner,scopeOverride,brainHandler,realSkillRoot,gitFixture});
  return captured;
 }

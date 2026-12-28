@@ -374,6 +374,7 @@ register_resume_candidate() {
       and .claimed_by == $t.claimed_by and .claim_epoch == $t.claim_epoch and .repo == $t.repo and .branch == $t.branch
       and .pr.number == $t.pr_number and .pr.url == $t.pr_url and .pr.head == $t.head_sha' <<< "$current" >/dev/null || return 1
     fi
+    if jq -e '.candidate == null and .candidate_rebind != null' <<< "$guard" >/dev/null; then main=$(jq -er '.pr.main | select(test("^[a-f0-9]{40}$"))' <<< "$current") || return 1; node "$SCRIPT_DIR/../coding-workflow/lib/codex-auth.mjs" --rebind-managed-candidate "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "$MANAGED_RESUME_PR" "$main" || return 1; TASK_SNAPSHOT=$(read_task) || return 1; require_runner_binding; guard=$(curl -fsS --max-time 120 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}/managed-pr-candidate-capability?run_id=${BOUND_RUN}") || return 1; fi
     if jq -e '.result.ship_candidate != null' <<< "$TASK_SNAPSHOT" >/dev/null; then
       local candidate_head; candidate_head=$(jq -er '.result.ship_candidate.head_sha | select(test("^[a-f0-9]{40}$"))' <<< "$TASK_SNAPSHOT") || return 1
       main=$(jq -er '.candidate.main_sha | select(test("^[a-f0-9]{40}$"))' <<< "$guard") || return 1

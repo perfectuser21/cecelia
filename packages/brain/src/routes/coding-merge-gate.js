@@ -272,7 +272,7 @@ export function createCodingMergeGateRouter({ pool,
   f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
   verifyPull = verifyGitHubCandidate, verifyScopedAuthority = hasScopedManagedCodingAuthority,
   readScopeReceipt = readLatestDispatchRoutingReceipt, noChangeOptions = {}, managedResumeOptions = {}, managedWorkspaceResumeOptions = {}, managedPrUpdateOptions = {}, managedPrMergeOptions = {}, managedPrReviewOptions = {},
-  reconcileMerge = reconcileVerifiedMerge }) {
+  openPrRecoveryOptions = {}, reconcileMerge = reconcileVerifiedMerge }) {
   const router = Router();
   const candidate = createCodingCandidateHandler({ pool, transaction, readCandidateImpact,
     verifyPull, verifyScopedAuthority, readScopeReceipt });
@@ -380,6 +380,24 @@ export function createCodingMergeGateRouter({ pool,
     try {const {authorizeManagedPrReview}=await import('../lib/managed-pr-review.js');
       return res.json(await authorizeManagedPrReview({pool,input:req.body},managedPrReviewOptions));
     } catch {return res.status(409).json({code:'MANAGED_PR_REVIEW_UNCONFIRMED'});}
+  });
+  router.post('/managed-exit/:taskId/open-pr-recover', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control','no-store');
+    const schema=z.strictObject({claimer:z.string().trim().min(1),claim_epoch:z.string().min(1),run_id:z.uuid(),head_sha:z.string().regex(SHA)});
+    if(!UUID.test(req.params.taskId)||!schema.safeParse(req.body).success)return res.status(400).json({code:'MANAGED_EXIT_INPUT_INVALID'});
+    try {
+      const {recoverOpenPrCandidateExit}=await import('../lib/managed-coding-open-pr-recovery.js');
+      const result=await recoverOpenPrCandidateExit({pool,taskId:req.params.taskId,expected:req.body},openPrRecoveryOptions);
+      return res.status(result.status==='blocked'?200:409).json(result);
+    } catch {return res.status(503).json({code:'MANAGED_EXIT_UNAVAILABLE'});}
+  });
+  router.get('/managed-exit/:taskId/open-pr-history', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control','no-store');
+    if(!UUID.test(req.params.taskId))return res.status(400).json({code:'MANAGED_EXIT_INPUT_INVALID'});
+    try {
+      const {readOpenPrExitHistory}=await import('../lib/managed-coding-open-pr-recovery.js');
+      return res.json(await readOpenPrExitHistory(pool,req.params.taskId));
+    } catch {return res.status(503).json({code:'MANAGED_EXIT_UNAVAILABLE'});}
   });
   router.get('/managed-exit/:taskId', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');

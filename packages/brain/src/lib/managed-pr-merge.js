@@ -82,10 +82,10 @@ export async function readManagedPrMergeStatus(pool,{taskId,actionId,runId}) {
 }
 
 export async function mergeManagedPr({pool,input},options={}) {
- const deadline=Date.now()+(options.timeoutMs??30000);
+ const now=options.now??Date.now,deadline=now()+(options.timeoutMs??90000);
  const {intent,report}=approved(input),requestHash=hash(input),client=await pool.connect(),held=[];let reserved;
  const ready=options.readiness??readManagedPrShippingReadiness,submit=options.submit??submitManagedPrMerge,verify=options.verify??verifyManagedPrMerge;
- const budget=createManagedPrBudget(client,{deadline,network:options.githubOptions}),{db,fetchFn,githubOptions}=budget;
+ const budget=createManagedPrBudget(client,{deadline,network:options.githubOptions,now}),{db,fetchFn,githubOptions}=budget;
  const {tokenFn}=githubOptions;
  const custom=options.readinessOptions??{};
  const readinessOptions={...custom,reservationOptions:{...custom.reservationOptions,githubOptions},ciOptions:githubOptions,
@@ -123,6 +123,7 @@ export async function mergeManagedPr({pool,input},options={}) {
   const latest=await ready(db,input.task_id,input.run_id,readinessOptions);
   if(!matches(intent,latest)||!isDeepStrictEqual(first.required_checks,latest.required_checks))fail();
   await verifyOperatorReview(db,input,intent,report.independent_review);
+  await acquire(); // Recheck both leases and stop immediately before the one-shot request.
   let merged;try {merged=await submit({repo:intent.repo,pr:intent.pr_number,head:intent.head_sha},githubOptions);}
   catch {await db.query('ROLLBACK');return {status:'pending',action_id:reservation.action_id};}
   try {await verify({repo:intent.repo,pr:intent.pr_number,head:intent.head_sha,branch:intent.branch,main:intent.main_sha,merge_sha:merged.merge_sha},githubOptions);}
