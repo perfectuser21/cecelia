@@ -357,14 +357,14 @@ describe('A5b 派发闸口径快照年龄', () => {
   });
 });
 
-// ── [S4-N14/N15] A6 skill 账本一致性（新口径：ops_skills ⊆ present + 派发绑定行健康，PR1a 任务 47def5bb）──
-function a6Pool({ unregistered = [], deadBound = [] } = {}) {
+// ── [S4-N14/N15] A6 skill 账本一致性（扫描时效和派发绑定健康，PR1a 任务 47def5bb）──
+function a6Pool({ deadBound = [] } = {}) {
   const writes = [];
   const q = vi.fn(async (sql, params) => {
     if (typeof sql !== 'string') return { rows: [] };
     if (sql.includes('INSERT INTO skill_drift_alerts')) { writes.push({ sql, params }); return { rows: [] }; }
     if (sql.includes("key = 'skill_inventory_state'")) return { rows: [{ value_json: { last_ok_at: new Date().toISOString() } }] };
-    if (sql.includes('FROM ops_skills')) return { rows: unregistered.map((name) => ({ name })) };
+    if (sql.includes('FROM ops_skills')) throw new Error('A6 不应访问退役来源');
     if (sql.includes('task_types') && sql.includes('presence')) return { rows: deadBound };
     if (sql.includes('fact_snapshot_headers')) return { rows: [{ repo: 'cecelia', kind: 'api', age_hours: '1' }] };
     if (sql.includes('COUNT(*)')) return { rows: [{ count: '0' }] };
@@ -374,7 +374,7 @@ function a6Pool({ unregistered = [], deadBound = [] } = {}) {
 }
 
 describe('[S4-N14] A6 账本一致 → pass', () => {
-  it('ops_skills 全在账且派发绑定行健康 → A6 pass', async () => {
+  it('扫描及时且派发绑定行健康 → A6 pass', async () => {
     const { pool } = a6Pool();
     const a6 = (await buildNightlyAssertions(pool)).find((a) => a.key === 'skill_ledger_consistency');
     expect(a6).toBeTruthy();
@@ -383,11 +383,10 @@ describe('[S4-N14] A6 账本一致 → pass', () => {
 });
 
 describe('[S4-N15] A6 账实分叉 → fail 且写 skill_drift_alerts', () => {
-  it('ops_skills 引用未入账 skill + 派发绑定行 gone → A6 fail、点名、落汇总行', async () => {
-    const { pool, writes } = a6Pool({ unregistered: ['zz-missing'], deadBound: [{ name: 'dev', presence: 'gone' }] });
+  it('派发绑定行 gone → A6 fail、点名、落汇总行', async () => {
+    const { pool, writes } = a6Pool({ deadBound: [{ name: 'dev', presence: 'gone' }] });
     const a6 = (await buildNightlyAssertions(pool)).find((a) => a.key === 'skill_ledger_consistency');
     expect(a6.ok).toBe(false);
-    expect(a6.detail).toContain('zz-missing');
     expect(a6.detail).toContain('dev(gone)');
     expect(writes.length).toBeGreaterThan(0);
   });

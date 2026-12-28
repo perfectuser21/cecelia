@@ -23,7 +23,6 @@ BRAIN_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TAG="ledger-$$"
 
 cleanup() {
-  q "DELETE FROM ops_skills       WHERE name LIKE '${TAG}%'"        >/dev/null 2>&1 || true
   q "DELETE FROM skill_registry   WHERE name LIKE '${TAG}%'"        >/dev/null 2>&1 || true
   q "DELETE FROM skill_drift_alerts WHERE skill_name = '__skill_ledger_count__'" >/dev/null 2>&1 || true
   q "DELETE FROM fact_snapshot_headers WHERE repo LIKE '${TAG}%'"   >/dev/null 2>&1 || true
@@ -57,19 +56,16 @@ pass "A5 事实快照新鲜度：停更 200h 真报红且点名 repo（proven-to
 
 q "DELETE FROM fact_snapshot_headers WHERE repo LIKE '${TAG}%'" >/dev/null
 
-# ── 2. A6：ops_skills 引用未入账 skill → 必须报红 + 落 skill_drift_alerts ──
+# ── 2. A6：派发绑定指向已下线技能 → 必须报红 + 落 skill_drift_alerts ──
 q "INSERT INTO working_memory (key, value_json, updated_at)
    VALUES ('skill_inventory_state', jsonb_build_object('last_ok_at', NOW()::text), NOW())
    ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json" >/dev/null
-q "INSERT INTO skill_registry (name,description,location,status,presence)
-   VALUES ('${TAG}-a','smoke','openclaw','active','present'),
-          ('${TAG}-b','smoke','openclaw','active','gone')" >/dev/null
-q "INSERT INTO ops_skills (source,name,used_by)
-   VALUES ('openclaw','${TAG}-a','[]'::jsonb), ('openclaw','${TAG}-b','[]'::jsonb)" >/dev/null
+q "INSERT INTO skill_registry (name,description,status,presence,task_types)
+   VALUES ('${TAG}-b','smoke','active','gone',ARRAY['ledger_probe'])" >/dev/null
 A6="$(run_assertion skill_ledger_consistency)"
-echo "$A6" | grep -q '"ok":false' || fail "A6 未对 ops_skills 引用已下线 skill 报红: $A6"
+echo "$A6" | grep -q '"ok":false' || fail "A6 未对 派发绑定已下线技能 报红: $A6"
 echo "$A6" | grep -q "${TAG}-b"   || fail "A6 报红但未点名: $A6"
-pass "A6 skill 账本一致性：引用已下线 skill 真报红并点名（proven-to-fire）"
+pass "A6 skill 账本一致性：派发绑定已下线技能真报红并点名（proven-to-fire）"
 
 DRIFT="$(q "SELECT count(*) FROM skill_drift_alerts WHERE skill_name='__skill_ledger_count__' AND drift_date=CURRENT_DATE")"
 [[ "$DRIFT" == "1" ]] || fail "A6 报红但未落账 skill_drift_alerts，got=$DRIFT"
