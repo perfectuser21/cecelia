@@ -101,6 +101,22 @@ function matchesPending(proof, receipt, selection) {
       pending.every(key => receipt.pending_criteria.includes(key))));
 }
 
+// 从任务重新核对独立报告，不把 Brain 的待验列表当作验收通过。
+function matchesReadback(task, selection, proof, pr) {
+  const { payload, result: { ship_candidate: candidate } } = task;
+  const pending = proof.pending_criteria;
+  const reports = candidate.evidence.filter(item => Object.hasOwn(item, 'verifier'));
+  if (task.task_type !== 'dev' || task.executor_kind !== 'headed-session' || payload.headed_manual !== 'true' ||
+      payload.orchestrator !== 'headed-session' || payload.current_run_id != null || reports.length !== 1 ||
+      pending.length >= selection.acceptance.length ||
+      !pending.every(key => /^(?:经主线保护)?(?:发布|部署|上线)后只读(?:确认|核对|验证)\S/u.test(key))) return false;
+  const [report] = reports;
+  return report.verifier === proof.verifier && matchesReport(report, candidate, selection, pr) &&
+    isDeepStrictEqual(report.after_merge, pending) &&
+    selection.acceptance.every(key => pending.includes(key) ? !Object.hasOwn(candidate.dod_evidence, key)
+      : candidate.dod_evidence[key] === report.sha256);
+}
+
 async function verifiedEvidence(task, receipt, pr, selection, query, readBrain) {
   const candidate = task.result.ship_candidate;
   const initial = receipt.independent;
@@ -109,8 +125,8 @@ async function verifiedEvidence(task, receipt, pr, selection, query, readBrain) 
   const hasReport = verifier => reports.some(report => (!verifier || report?.verifier === verifier) &&
     matchesReport(report, candidate, selection, pr));
   if (initial?.head_sha !== undefined || initial?.verifier !== undefined) {
-    return initial.head_sha === pr.head && initial.base === pr.base && initial.pending_criteria.length === 0 &&
-      text(initial.verifier) && hasReport(initial.verifier);
+    return initial.head_sha === pr.head && initial.base === pr.base && text(initial.verifier) &&
+      (initial.pending_criteria.length ? matchesReadback(task, selection, initial, pr) : hasReport(initial.verifier));
   }
   if (!initial && hasReport()) return true;
 
