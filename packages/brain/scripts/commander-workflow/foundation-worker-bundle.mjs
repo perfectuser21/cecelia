@@ -115,15 +115,20 @@ function injectLocalConfiguration(template,config,cwd,mode){
  commands(profile.skill_runtime);
  return profile;
 }
-function stageVerification(registry,checkImports,{runDirectory,components,ref,installed}){
+function stageVerification(registry,checkImports,{runDirectory,components,ref,installed,host}){
  const directory=ensureDirectory(runDirectory,'verification');
  const files=Object.entries(registry.files);
  let size=0;
  for(const [file,sha] of files){
   safeRelative(file);
-  const matches=components.filter(c=>c.repo===ref.repo&&c.revision===ref.revision&&c.path===file);
-  if(!/^[a-zA-Z0-9_./-]+\.mjs$/.test(file)||matches.length!==1||matches[0].kind!=='code'
-   ||!HASH.test(sha)||matches[0].digest!=='sha256:'+sha)fail('verification_component');
+  // 共享核验由宿主锁定的独立清单提供，业务发布若也含同名组件必须一致。
+  const matches=c=>c.repo===ref.repo&&c.revision===ref.revision&&c.path===file;
+  const valid=c=>c.kind==='code'&&c.digest==='sha256:'+sha;
+  const declared=components.filter(matches);
+  const shared=host.mode==='managed'?host.sharedComponents:components;
+  const pinned=Array.isArray(shared)?shared.filter(matches):[];
+  if(!HASH.test(sha)||pinned.length!==1||!valid(pinned[0])||declared.length>1||!declared.every(valid))
+   fail('verification_component');
   const bytes=sourceBytes(installed,file);
   size+=bytes.length;
   if(size>8*1024*1024||hash(bytes)!==sha)fail('verification_drift');
@@ -208,7 +213,7 @@ export function prepareFoundationJob(job,config){
  }
  const verification=config.verification_host===undefined?undefined:prepareVerificationHost({
   host:config.verification_host,verified,workflow:workflowKey,keys,job,
-  stage:(registry,checkImports)=>stageVerification(registry,checkImports,{runDirectory,components,ref,installed})
+  stage:(registry,checkImports)=>stageVerification(registry,checkImports,{runDirectory,components,ref,installed,host:config.verification_host})
  });
  if(verification)manifest.profile.verification_plan={instances:verification.instances,binding_sha256:verification.binding_sha256,
   ...(verification.mode==='managed'?{mode:'managed'}:{})};

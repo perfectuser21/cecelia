@@ -150,8 +150,8 @@ export async function loadVerificationSource(config,job){
  const store=originals(source,{tenant_id,id,run_id,workflow_key,revision});
  const bytes=readBytes(path.join(config.bundle_root,'bundle.json'));
  check(createHash('sha256').update(bytes).digest('hex')===source.bundle_sha256,'bundle');
- const {source_origins}=JSON.parse(bytes);
+ const {source_origins,components}=JSON.parse(bytes);
  check(object(source_origins),'origins');
  const registered=await registration(config.brain_url,source.binding);
- return {...registered,source_origins,...store};
+ return {...registered,source_origins,...store,...(store.mode==='managed'?{sharedComponents:components}:{})};
 }

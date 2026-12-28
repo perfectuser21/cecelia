@@ -430,10 +430,34 @@ test('中央源提交、路径和摘要应逐文件与冻结登记对应',()=>{
  }
 });
 
+test.each(['missing','duplicate','conflict','wrong-kind'])('独立核验包拒绝清单异常 %s',async fault=>{
+ const f=verificationFixture(),{job,config}=f;
+ const {registry,binding,source_origins}=config.verification_host;
+ const components=structuredClone(job.release.payload.components);
+ const entry=components.find(c=>c.path==='check.mjs');
+ job.release.payload.components=components.filter(c=>!Object.hasOwn(registry.files,c.path));
+ if(fault==='missing')components.splice(components.indexOf(entry),1);
+ if(fault==='duplicate')components.push(entry);
+ if(fault==='conflict')job.release.payload.components.push({...entry,digest:'sha256:'+'0'.repeat(64)});
+ if(fault==='wrong-kind')entry.kind='skill';
+ const bundle=JSON.stringify({source_origins,components});
+ fs.writeFileSync(path.join(config.bundle_root,'bundle.json'),bundle);
+ config.verification_source={mode:'managed',binding,bundle_sha256:hash(bundle),workflow_keys:['sample']};
+ job.tenant_id='team';
+ vi.stubEnv('CECELIA_INTERNAL_TOKEN','fixture');
+ vi.stubGlobal('fetch',async()=>Response.json({registry,binding}));
+ try{
+  config.verification_host=await loadVerificationSource(config,job);
+  expect(f.prepare).toThrow(/verification_component/);
+ }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();}
+});
+
 test('受管核验只接受控制通道原件，跨阶段和恢复时按真实指针防重',async()=>{
  const f=verificationFixture(undefined,true),{job,config}=f;
  const {registry,binding,source_origins}=config.verification_host;
- const bundle=JSON.stringify({source_origins});
+ const components=job.release.payload.components;
+ const bundle=JSON.stringify({source_origins,components});
+ job.release.payload.components=components.filter(c=>!Object.hasOwn(registry.files,c.path));
  fs.writeFileSync(path.join(config.bundle_root,'bundle.json'),bundle);
  config.verification_source={mode:'managed',binding,bundle_sha256:hash(bundle),workflow_keys:['sample']};
  job.tenant_id='team';
