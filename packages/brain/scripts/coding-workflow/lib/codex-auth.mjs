@@ -261,8 +261,8 @@ export async function attachManagedReview({output,root,api,taskId,runId,owner,tr
     ||path.basename(taskDirectory)!==taskId||!path.basename(turn).startsWith('.shipping-turn.')||!runStat.isDirectory()||!taskStat.isDirectory()
     ||runStat.uid!==process.getuid()||taskStat.uid!==process.getuid()||(runStat.mode&0o077)||(taskStat.mode&0o077))fail();
   const deadline=Date.now()+waitBudgetMs,controller=new AbortController(),remaining=()=>{const n=deadline-Date.now();if(n<=0)fail();return n;};
-  const read=async suffix=>{const r=await fetch(`${api}/api/brain/tasks/${taskId}${suffix}`,{redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(Math.min(suffix?120000:10000,remaining()))])});if(r.status===204)return null;if(r.status!==200)fail();return r.json();};
-  const capUrl=`/managed-pr-candidate-capability?run_id=${runId}`,permitUrl=`/managed-pr-review-permit?run_id=${runId}`;
+  const read=async suffix=>{const r=await fetch(`${api}/api/brain/tasks/${taskId}${suffix}`,{redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(Math.min(suffix?120000:10000,remaining()))])});if(r.status===204)return null;if(r.status!==200)fail();const body=await r.json();if(!body||typeof body!=='object'||Array.isArray(body))fail();return body;};
+  const capUrl=`/managed-pr-candidate-capability?run_id=${runId}`,permitUrl=`/managed-pr-review-permit?run_id=${runId}`,completionUrl=`/managed-pr-review-completion?run_id=${runId}`;
   const cap=await read(capUrl),old=cap?.candidate;
   if(cap?.schema_version!=='managed-candidate-patch/v1'||cap.task_id!==taskId||cap.run_id!==runId||cap.claimed_by!==owner||cap.claim_epoch!==trusted.claim_epoch
     ||!old||old.repo!==request.repo||old.branch!==trusted.branch||old.pr_number!==request.pr||old.pr_url!==trusted.pr_url||old.head_sha!==request.head||old.main_sha!==request.base||!sha.test(old.candidate_sha256??''))fail();
@@ -274,9 +274,26 @@ export async function attachManagedReview({output,root,api,taskId,runId,owner,tr
   const hash=x=>createHash('sha256').update(JSON.stringify(canonicalObservation(x))).digest('hex');
   try {
     const initial=await taskRead(),candidate=initial.result?.ship_candidate;
-    if(!candidate||hash(candidate)!==old.candidate_sha256)fail();
+    if(!candidate||candidate.task_id!==taskId||candidate.current_run_id!==runId||candidate.actor!==owner||candidate.repo!==request.repo||candidate.pr_number!==request.pr||candidate.pr_url!==trusted.pr_url||candidate.head_sha!==request.head||candidate.pr_state!=='OPEN'||candidate.merged!==false||hash(candidate)!==old.candidate_sha256)fail();
     console.error(`managed_review_request_pending task=${taskId} run=${runId} pr=${request.pr} head=${request.head} main=${request.base} candidate_sha256=${old.candidate_sha256}`);
     monitor=setInterval(()=>{if(busy)return;busy=true;taskRead().then(t=>{if(!recording&&hash(t.result?.ship_candidate)!==old.candidate_sha256)controller.abort();}).catch(()=>controller.abort()).finally(()=>{busy=false;});},pollMs);monitor.unref();
+    const completed=await read(completionUrl);
+    if(completed!==null){const keys='branch,candidate_sha256,claim_epoch,claimed_by,head_sha,main_sha,permit_id,pr_number,pr_url,repo,report_sha256,run_id,schema_version,task_id';
+      if(Object.keys(completed).sort().join(',')!==keys||completed.schema_version!=='managed-pr-review-completed/v1'||completed.task_id!==taskId||completed.run_id!==runId
+        ||completed.claimed_by!==owner||completed.claim_epoch!==trusted.claim_epoch||completed.repo!==request.repo||completed.branch!==trusted.branch||completed.pr_number!==request.pr
+        ||completed.pr_url!==trusted.pr_url||completed.head_sha!==request.head||completed.main_sha!==request.base||completed.candidate_sha256!==old.candidate_sha256
+        ||!uuid.test(completed.permit_id??'')||!sha.test(completed.report_sha256??'')||!Array.isArray(initial.result?.coding_pathway_selection?.acceptance)
+        ||!initial.result.coding_pathway_selection.acceptance.length||!initial.result.coding_pathway_selection.acceptance.every(x=>candidate.dod_evidence?.[x]===completed.report_sha256)
+        ||!Array.isArray(candidate.evidence)||candidate.evidence.filter(x=>x?.sha256===completed.report_sha256&&x.head_sha===request.head&&x.base_sha===request.base&&x.verifier&&x.verifier!==owner&&['PASS','PASS+NOTES'].includes(x.result)).length!==1)fail();
+      const after=await read(capUrl),again=await read(completionUrl),currentTask=await taskRead();
+      if(controller.signal.aborted||JSON.stringify(canonicalObservation(after))!==JSON.stringify(canonicalObservation(cap))||JSON.stringify(canonicalObservation(again))!==JSON.stringify(canonicalObservation(completed))||hash(currentTask.result?.ship_candidate)!==old.candidate_sha256)fail();
+      const marker=path.join(runDirectory,`.managed-pr-review-reused-${old.candidate_sha256}`);let markerFd;
+      try{markerFd=fs.openSync(marker,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_NOFOLLOW,0o600);fs.writeFileSync(markerFd,completed.report_sha256+'\n');fs.fsyncSync(markerFd);}finally{if(markerFd!==undefined)fs.closeSync(markerFd);}
+      let dirFd;try{dirFd=fs.openSync(runDirectory,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);const st=fs.fstatSync(dirFd);if(!st.isDirectory()||st.ino!==runStat.ino||st.dev!==runStat.dev||st.uid!==process.getuid()||(st.mode&0o077))fail();fs.fsyncSync(dirFd);}finally{if(dirFd!==undefined)fs.closeSync(dirFd);}
+      if(controller.signal.aborted||hash((await taskRead()).result?.ship_candidate)!==old.candidate_sha256||JSON.stringify(canonicalObservation(await read(capUrl)))!==JSON.stringify(canonicalObservation(cap)))fail();
+      console.error(`managed_review_already_recorded run=${runId} candidate_sha256=${old.candidate_sha256} report_sha256=${completed.report_sha256}`);
+      return {status:'review_attached',candidate_sha256:old.candidate_sha256};
+    }
     let permit;
     while(Date.now()<deadline&&!controller.signal.aborted){permit=await read(permitUrl);if(permit)break;
       await new Promise(resolve=>{const done=()=>{clearTimeout(timer);controller.signal.removeEventListener('abort',done);resolve();},timer=setTimeout(done,Math.min(Math.max(30000,pollMs),Math.max(0,deadline-Date.now())));controller.signal.addEventListener('abort',done,{once:true});});}
@@ -325,4 +342,36 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
     if(result?.status==='review_attached')fs.writeFileSync(path.join(path.dirname(output),'.review-attached'),result.candidate_sha256+'\n',{flag:'wx',mode:0o600});
     else process.exitCode=1;console.log(JSON.stringify(result));
   }catch{console.error('managed_request_unconfirmed');process.exitCode=1;}finally{if(fd!==undefined)fs.closeSync(fd);}
+}
+
+export async function rebindManagedCandidate({api,taskId,runId,owner,trusted,main,waitBudgetMs=150000,pollMs=1000,taskPollMs=5000}) {
+  const fail=()=>{throw Error('managed_candidate_rebind_unconfirmed');},sha=/^[a-f0-9]{64}$/,oid=/^[a-f0-9]{40}$/,uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  if(!/^https?:\/\/(?:localhost|127\.0\.0\.1):[0-9]+$/.test(api)||!uuid.test(taskId)||!uuid.test(runId)||!oid.test(main)||trusted.task_id!==taskId||trusted.run_id!==runId||trusted.claimed_by!==owner)fail();
+  const deadline=Date.now()+waitBudgetMs,controller=new AbortController(),remaining=()=>{const ms=deadline-Date.now();if(ms<=0)fail();return ms;};
+  const url=`${api}/api/brain/tasks/${taskId}`,capUrl=`${url}/managed-pr-candidate-capability?run_id=${runId}`;
+  const read=async target=>{const r=await fetch(target,{redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(Math.min(target===url?10000:120000,remaining()))])});if(r.status!==200)fail();const v=await r.json();if(!v||typeof v!=='object'||Array.isArray(v))fail();return v;};
+  const hash=x=>createHash('sha256').update(JSON.stringify(canonicalObservation(x))).digest('hex');let claimedAt,monitor,busy=false;
+  const taskRead=async()=>{const t=await read(url);if(t.id!==taskId||t.status!=='in_progress'||t.claimed_by!==owner||!t.claimed_at||(claimedAt!==undefined&&t.claimed_at!==claimedAt)||t.payload?.current_run_id!==runId||t.payload?.branch!==trusted.branch||t.payload?.base_repo!==trusted.repo||t.payload?.base_sha!==trusted.base_sha||t.payload?.stop_requested||t.payload?.cancel_requested||t.payload?.owner_hold||t.managed_delivery?.execution_authority?.state==='blocked'||['expired','released','conflict'].includes(t.managed_delivery?.lease_status)||(t.lease_until!=null&&!(Date.parse(t.lease_until)>Date.now())))fail();claimedAt=t.claimed_at;return t;};
+  const checkCap=c=>{if(c.schema_version!=='managed-candidate-patch/v1'||c.task_id!==taskId||c.run_id!==runId||c.claimed_by!==owner||c.claim_epoch!==trusted.claim_epoch)fail();};
+  try {
+    const before=await taskRead(),old=before.result?.ship_candidate,guard=await read(capUrl),proof=guard.candidate_rebind;checkCap(guard);
+    if(guard.candidate!==null||!proof||Object.keys(proof).sort().join(',')!=='head_sha,main_sha,old_candidate_sha256,old_run_id,schema_version'||proof.schema_version!=='managed-candidate-rebind/v1'||!uuid.test(proof.old_run_id??'')||proof.old_run_id===runId||!sha.test(proof.old_candidate_sha256??'')||proof.head_sha!==trusted.head_sha||proof.main_sha!==main
+      ||!old||old.schema_version!==1||old.stage!=='candidate'||old.task_id!==taskId||old.current_run_id!==proof.old_run_id||old.actor!==owner||old.repo!==trusted.repo||old.branch!==trusted.branch||old.pr_number!==trusted.pr_number||old.pr_url!==trusted.pr_url||old.head_sha!==trusted.head_sha||old.pr_state!=='OPEN'||old.merged!==false||hash(old)!==proof.old_candidate_sha256)fail();
+    const expected={...old,current_run_id:runId},expectedHash=hash(expected);
+    if(JSON.stringify(canonicalObservation(await read(capUrl)))!==JSON.stringify(canonicalObservation(guard))||hash((await taskRead()).result?.ship_candidate)!==proof.old_candidate_sha256)fail();
+    monitor=setInterval(()=>{if(busy)return;busy=true;taskRead().catch(()=>controller.abort()).finally(()=>{busy=false;});},taskPollMs);monitor.unref();
+    try {const response=await fetch(url,{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({result:{ship_candidate:expected}}),redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(Math.min(120000,remaining()))])});if(response.status>=400&&response.status<500)fail();}
+    catch(error){if(controller.signal.aborted||error.message==='managed_candidate_rebind_unconfirmed')throw error;}
+    while(Date.now()<deadline&&!controller.signal.aborted){const current=await taskRead(),candidate=current.result?.ship_candidate;
+      if(candidate&&hash(candidate)===expectedHash){const cap=await read(capUrl);checkCap(cap);const c=cap.candidate;
+        if(!c||c.repo!==trusted.repo||c.branch!==trusted.branch||c.pr_number!==trusted.pr_number||c.pr_url!==trusted.pr_url||c.head_sha!==trusted.head_sha||c.main_sha!==main||c.candidate_sha256!==expectedHash||hash((await taskRead()).result?.ship_candidate)!==expectedHash)fail();
+        console.error(`managed_candidate_rebound run=${runId} candidate_sha256=${expectedHash}`);return {status:'rebound',candidate_sha256:expectedHash};}
+      if(!candidate||hash(candidate)!==proof.old_candidate_sha256)fail();await new Promise(resolve=>setTimeout(resolve,Math.min(pollMs,remaining())));
+    }
+    fail();
+  } finally {if(monitor)clearInterval(monitor);controller.abort();}
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)&&process.argv[2]==='--rebind-managed-candidate') {
+  const [api,taskId,runId,owner,raw,main]=process.argv.slice(3);
+  try{await rebindManagedCandidate({api,taskId,runId,owner,trusted:JSON.parse(raw),main});}catch{console.error('managed_candidate_rebind_unconfirmed');process.exitCode=1;}
 }

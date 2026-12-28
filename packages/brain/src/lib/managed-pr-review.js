@@ -7,6 +7,7 @@ import {lockManagedPrOriginal} from './managed-pr-merge.js';
 import {validOperatorReview} from './managed-pr-review-evidence.js';
 import {inspectManagedCodingRun} from '../execution-directory/coding-worker.js';
 import {createManagedPrBudget} from './managed-pr-budget.js';
+import {launchIdentity} from './managed-coding-exit-identity.js';
 const fail=()=>{throw Object.assign(Error('MANAGED_PR_REVIEW_UNCONFIRMED'),{code:'MANAGED_PR_REVIEW_UNCONFIRMED'});};
 const uuid=v=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v??'');
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
@@ -112,6 +113,158 @@ export async function readManagedPrReviewPermit(pool,taskId,runId,options={}) {
  const keys=['permit_id','task_id','run_id','claimed_by','claim_epoch','repo','branch','pr_number','pr_url','head_sha','main_sha','old_candidate_sha256',
   'report_sha256','verifier','verdict','thread_id','parent_thread_id','depth','agent_path','model','effort','turn_context_sha256','criteria','expires_at'];
  return {schema_version:'managed-pr-review-permit/v1',...Object.fromEntries(keys.map(key=>[key,event[key]]))};
+}
+
+// Verify the original protected review, its source reservation and a fresh signed exit.
+export async function verifyPriorManagedReview(db,task,oldCandidate,manifest,remote,options={}) {
+ options.signal?.throwIfAborted();
+ const oldRun=oldCandidate?.current_run_id,chain=options._chain??{seen:new Set(),bytes:0};
+ const charge=value=>{chain.bytes+=Buffer.byteLength(JSON.stringify(value??null));if(chain.bytes>1048576)fail();};
+ charge(oldCandidate);if(chain.seen.has(oldRun))fail();chain.seen.add(oldRun);
+ const outgoing=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_rebound' AND payload->>'old_run_id'=$2",[task.id,oldRun]);
+ if(outgoing.rowCount>1||(outgoing.rowCount===1&&outgoing.rows[0].payload?.run_id!==manifest.new_run_id)
+  ||(options.requireNoOutgoing===true&&chain.seen.size===1&&outgoing.rowCount))fail();
+ if(!uuid(oldRun)||oldRun!==manifest.old_run_id||oldCandidate.task_id!==task.id||oldCandidate.actor!==manifest.claimed_by
+  ||oldCandidate.repo!==manifest.repo||oldCandidate.branch!==manifest.branch||oldCandidate.pr_number!==remote.number
+  ||oldCandidate.pr_url!==remote.url||oldCandidate.head_sha!==remote.head)fail();
+ const oldDigest=managedCandidateDigest(oldCandidate);
+ const recorded=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_recorded' AND payload->>'run_id'=$2 AND payload->>'candidate_sha256'=$3",[task.id,oldRun,oldDigest]);
+ if(recorded.rowCount!==1)fail();
+ const reservations=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved' AND payload#>>'{manifest,new_run_id}'=$2",[task.id,oldRun]);
+ if(reservations.rowCount!==1)fail();const priorEvent=reservations.rows[0].payload,prior=priorEvent?.manifest;charge(priorEvent);
+ let request;try{request=JSON.parse(priorEvent.request_json);}catch{fail();}
+ if(typeof priorEvent.request_json!=='string'||createHash('sha256').update(priorEvent.request_json).digest('hex')!==priorEvent.request_sha256
+  ||priorEvent.selection_sha256!==createHash('sha256').update(JSON.stringify(task.result?.coding_pathway_selection)).digest('hex')
+  ||priorEvent.route_id!==task.payload?.routing_receipt_id||!isDeepStrictEqual(priorEvent.remote,prior?.pr)
+  ||request.task_id!==task.id||request.run_id!==prior?.old_run_id||request.claimer!==prior?.claimed_by
+  ||request.claim_epoch!==prior?.claim_epoch||request.report!==priorEvent.report||request.authority_id!==priorEvent.authority_id
+  ||request.authority_claimer!==priorEvent.authority_actor||request.authority_epoch!==priorEvent.authority_epoch)fail();
+ if(!prior||!['managed-workspace-resume/v2','managed-workspace-resume/v3'].includes(prior.schema_version)
+  ||prior.task_id!==task.id||prior.new_run_id!==oldRun||prior.claimed_by!==manifest.claimed_by
+  ||prior.repo!==manifest.repo||prior.branch!==manifest.branch||prior.base_sha!==manifest.base_sha
+  ||!isDeepStrictEqual(prior.scope,manifest.scope)||prior.pr?.number!==remote.number||prior.pr?.url!==remote.url)fail();
+ const same=await db.query('SELECT $1::timestamptz=$2::timestamptz AS same',[prior.claim_epoch,manifest.claim_epoch]);
+ if(same.rows[0]?.same!==true||recorded.rows[0].payload.claim_epoch!==prior.claim_epoch)fail();
+ await livePermit(db,task.id,oldRun);
+ const used=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_review_consumed' AND payload->>'run_id'=$2",[task.id,oldRun]);
+ const rebounds=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_rebound' AND payload->>'run_id'=$2",[task.id,oldRun]);
+ const recordedPayload=recorded.rows[0].payload,recordedKeys=Object.keys(recordedPayload).sort().join(',');
+ if(!['candidate_sha256,claim_epoch,run_id','candidate_sha256,claim_epoch,rebound_from,run_id'].includes(recordedKeys)
+  ||(Object.hasOwn(recordedPayload,'rebound_from')?(rebounds.rowCount!==1||recordedPayload.rebound_from!==rebounds.rows[0]?.payload?.old_run_id):(rebounds.rowCount!==0&&!used.rowCount))
+  ||used.rowCount>1||rebounds.rowCount>1)fail();charge(used.rows);charge(rebounds.rows);
+ let permitId=null,reportSha=null,event=null,priorDigest=null;
+ if(used.rowCount) {
+  if(used.rows[0].payload?.new_candidate_sha256!==oldDigest)fail();
+  permitId=used.rows[0].payload.permit_id;
+  if(rebounds.rowCount) {
+   const link=rebounds.rows[0].payload;
+   if(!link||Object.keys(link).sort().join(',')!=='claim_epoch,head_sha,main_sha,new_candidate_sha256,old_candidate,old_candidate_sha256,old_run_id,permit_id,report_sha256,run_id,schema_version,task_id'
+    ||link.schema_version!=='managed-pr-candidate-rebound/v1'||link.task_id!==task.id||link.run_id!==oldRun
+    ||link.claim_epoch!==prior.claim_epoch||link.head_sha!==remote.head||link.main_sha!==remote.main)fail();
+   const parent=await verifyPriorManagedReview(db,task,link.old_candidate,prior,remote,{...options,_chain:chain});
+   if(!['old_run_id','old_candidate_sha256','permit_id','report_sha256','head_sha','main_sha'].every(key=>parent[key]===link[key]))fail();
+   priorDigest=link.new_candidate_sha256;
+  }
+ } else if(rebounds.rowCount) {
+  const link=rebounds.rows[0].payload;
+  if(!link||Object.keys(link).sort().join(',')!=='claim_epoch,head_sha,main_sha,new_candidate_sha256,old_candidate,old_candidate_sha256,old_run_id,permit_id,report_sha256,run_id,schema_version,task_id'
+   ||link.schema_version!=='managed-pr-candidate-rebound/v1'||link.task_id!==task.id||link.run_id!==oldRun
+   ||link.claim_epoch!==prior.claim_epoch||link.new_candidate_sha256!==oldDigest||link.head_sha!==remote.head||link.main_sha!==remote.main)fail();
+  const {current_run_id:_previousRun,recorded_at:_previousTime,...previousRest}=link.old_candidate??{};
+  const {current_run_id:_run,recorded_at:_time,...currentRest}=oldCandidate;
+  if(!isDeepStrictEqual(previousRest,currentRest))fail();
+  const parent=await verifyPriorManagedReview(db,task,link.old_candidate,prior,remote,{...options,_chain:chain});
+  if(!['old_run_id','old_candidate_sha256','permit_id','report_sha256','head_sha','main_sha'].every(key=>parent[key]===link[key]))fail();
+  permitId=link.permit_id;reportSha=link.report_sha256;
+ }
+ if(permitId!==null) {
+  const authorized=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_review_authorized' AND payload->>'permit_id'=$2",[task.id,permitId]);
+  if(authorized.rowCount!==1)fail();event=authorized.rows[0].payload;charge(event);const {report}=eventFields(event);
+  const selection=readCodingSelection(task.result?.coding_pathway_selection);
+  if(event.task_id!==task.id||event.claimed_by!==manifest.claimed_by||event.claim_epoch!==prior.claim_epoch
+   ||(used.rowCount&&event.run_id!==oldRun)||(priorDigest!==null&&event.old_candidate_sha256!==priorDigest)||(reportSha&&reportSha!==event.report_sha256)
+   ||event.repo!==remote.repo||event.branch!==remote.branch||event.pr_number!==remote.number||event.pr_url!==remote.url
+   ||event.head_sha!==remote.head||event.main_sha!==remote.main||!selection||!isDeepStrictEqual(selection.acceptance,report.criteria)
+   ||!Array.isArray(oldCandidate.evidence)||!oldCandidate.evidence.some(item=>item?.sha256===event.report_sha256&&item.verifier===event.verifier
+     &&item.head_sha===event.head_sha&&item.base_sha===event.main_sha&&item.result===event.verdict&&item.command==='native subagent review')
+   ||!report.criteria.every(key=>oldCandidate.dod_evidence?.[key]===event.report_sha256))fail();
+ } else if(reportSha!==null||prior.pr.main!==remote.main||!Array.isArray(oldCandidate.evidence)
+  ||oldCandidate.evidence.some(item=>item?.verifier))fail();
+ const rows=await db.query("SELECT context->'coding_launch' AS launch,result->'managed_coding_exit' AS receipt,status,ended_at,started_at<=ended_at AND ended_at<=(SELECT started_at FROM task_runs WHERE task_id=$1 AND run_id=$3) AS chronological FROM task_runs WHERE task_id=$1 AND run_id=$2",[task.id,oldRun,manifest.new_run_id]);
+ const row=rows.rows[0],launch=row?.launch,exit=row?.receipt;charge(row);
+ if(!launchIdentity(task,oldRun,launch,{allowWorkspaceInspect:true}))fail();
+ if(rows.rowCount!==1||row.status!=='failed'||!row.ended_at||row.chronological!==true||exit?.schema_version!=='fleet-coding-inspect/v1'||exit.status!=='exited'||exit.retry_safe!==false
+  ||!['task_id','run_id','repo','branch','machine_id','account_id'].every(key=>exit[key]===launch?.[key])
+  ||exit.task_id!==task.id||exit.run_id!==oldRun||exit.repo!==manifest.repo||exit.branch!==manifest.branch
+  ||exit.claimed_by!==manifest.claimed_by||!Number.isInteger(exit.exit_code)||exit.exit_code===0)fail();
+ const epoch=await db.query('SELECT $1::timestamptz=$2::timestamptz AS same',[exit.claimed_at,manifest.claim_epoch]);if(epoch.rows[0]?.same!==true)fail();
+ const exits=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_coding_exit_reconciled' AND payload->>'run_id'=$2",[task.id,oldRun]);
+ if(exits.rowCount!==1||!isDeepStrictEqual(exits.rows[0].payload,exit))fail();
+ const inspect=options.inspect??inspectManagedCodingRun;
+ const fresh=await inspect({pool:db,task_id:task.id,run_id:oldRun,repo:exit.repo,branch:exit.branch,machine_id:exit.machine_id,account_id:exit.account_id,...(options.fetchFn?{fetchFn:options.fetchFn}:{})});
+ options.signal?.throwIfAborted();
+ if(fresh?.schema_version!=='fleet-coding-inspect/v1'||fresh.status!=='exited'||fresh.exit_code!==exit.exit_code||fresh.signal!==exit.signal
+  ||!['task_id','run_id','repo','branch','machine_id','account_id'].every(key=>fresh[key]===exit[key]))fail();
+ return {old_run_id:oldRun,old_candidate_sha256:oldDigest,permit_id:event?.permit_id??null,report_sha256:event?.report_sha256??null,head_sha:remote.head,main_sha:remote.main};
+}
+
+// A completed review is read from protected events; it never reuses a permit or writes a candidate.
+export async function readManagedPrReviewCompletion(pool,taskId,runId,options={}) {
+ if(!uuid(taskId)||!uuid(runId))fail();
+ const capability=options.readCapability??readManagedPrCandidateCapability;
+ const read=()=>capability(pool,taskId,runId,options.reservationOptions);
+ const first=await read(),c=first?.candidate;if(!c)fail();
+ const run=await pool.query("SELECT context->'coding_launch' AS launch FROM task_runs WHERE task_id=$1 AND run_id=$2",[taskId,runId]);
+ const launch=run.rows[0]?.launch;
+ const receipt=await (options.inspect??inspectManagedCodingRun)({pool,task_id:taskId,run_id:runId,repo:c.repo,branch:c.branch,machine_id:launch?.machine_id,account_id:launch?.account_id});
+ if(run.rowCount!==1||receipt?.schema_version!=='fleet-coding-inspect/v1'||receipt.status!=='running')fail();
+ await livePermit(pool,taskId,runId);
+ const used=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_review_consumed' AND payload->>'run_id'=$2",[taskId,runId]);
+ const rebound=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_rebound' AND payload->>'run_id'=$2",[taskId,runId]);
+ if(!used.rowCount&&!rebound.rowCount){
+  const records=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_recorded' AND payload->>'run_id'=$2 AND payload->>'candidate_sha256'=$3",[taskId,runId,c.candidate_sha256]);
+  if(records.rowCount!==1||Object.hasOwn(records.rows[0].payload,'rebound_from'))fail();return null;
+ }
+ if(used.rowCount>1||rebound.rowCount>1)fail();
+ let consumed,sourceRun=runId,rebindDigest=null;
+ if(rebound.rowCount) {
+  const r=rebound.rows[0].payload;
+  if(!r||Object.keys(r).sort().join(',')!=='claim_epoch,head_sha,main_sha,new_candidate_sha256,old_candidate,old_candidate_sha256,old_run_id,permit_id,report_sha256,run_id,schema_version,task_id'
+   ||r.schema_version!=='managed-pr-candidate-rebound/v1'||r.task_id!==taskId||r.run_id!==runId||r.claim_epoch!==first.claim_epoch
+   ||(!used.rowCount&&r.new_candidate_sha256!==c.candidate_sha256)||r.head_sha!==c.head_sha||r.main_sha!==c.main_sha)fail();
+  const tasks=await pool.query('SELECT * FROM tasks WHERE id=$1',[taskId]);if(tasks.rowCount!==1)fail();
+  const {readManagedWorkspaceResumeReservation}=await import('./managed-workspace-resume-read.js');
+  const m=await readManagedWorkspaceResumeReservation(pool,taskId,runId,options.reservationOptions);
+  const remote={repo:c.repo,branch:c.branch,number:c.pr_number,url:c.pr_url,head:c.head_sha,main:c.main_sha};
+  const proof=await verifyPriorManagedReview(pool,tasks.rows[0],r.old_candidate,m,remote,options);
+  if(!['old_run_id','old_candidate_sha256','permit_id','report_sha256','head_sha','main_sha'].every(key=>r[key]===proof[key]))fail();
+  const {current_run_id:_oldRun,recorded_at:_oldTime,...oldRest}=r.old_candidate;
+  const current=tasks.rows[0].result?.ship_candidate,{current_run_id:_newRun,recorded_at:_newTime,...newRest}=current??{};
+  if(!used.rowCount&&!isDeepStrictEqual(oldRest,newRest))fail();
+  rebindDigest=r.new_candidate_sha256;
+  if(used.rowCount)consumed=used.rows[0].payload;
+  else {
+   if(r.permit_id===null&&r.report_sha256===null){if(!isDeepStrictEqual(first,await read()))fail();return null;}
+   consumed={permit_id:r.permit_id,new_candidate_sha256:r.new_candidate_sha256};sourceRun=r.old_run_id;
+  }
+ } else consumed=used.rows[0].payload;
+ const authorized=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_review_authorized' AND payload->>'permit_id'=$2",[taskId,consumed?.permit_id]);
+ if(authorized.rowCount!==1)fail();const event=authorized.rows[0].payload;const {report}=eventFields(event);
+ if(consumed.new_candidate_sha256!==c.candidate_sha256||((!rebound.rowCount||used.rowCount)&&event.run_id!==sourceRun)
+  ||(used.rowCount&&rebindDigest!==null&&event.old_candidate_sha256!==rebindDigest)||event.task_id!==taskId
+  ||event.claimed_by!==first.claimed_by||event.claim_epoch!==first.claim_epoch
+  ||!['repo','branch','pr_number','pr_url','head_sha','main_sha'].every(key=>event[key]===c[key]))fail();
+ await readPermitAuthority(pool,event);
+ const rows=await pool.query("SELECT result->'ship_candidate' AS candidate,result->'coding_pathway_selection' AS selection FROM tasks WHERE id=$1",[taskId]);
+ const candidate=rows.rows[0]?.candidate,selection=readCodingSelection(rows.rows[0]?.selection);
+ if(rows.rowCount!==1||managedCandidateDigest(candidate)!==consumed.new_candidate_sha256||!selection
+  ||!isDeepStrictEqual(selection.acceptance,report.criteria)||!Array.isArray(candidate.evidence)
+  ||!candidate.evidence.some(item=>item?.sha256===event.report_sha256&&item.verifier===event.verifier
+   &&item.head_sha===event.head_sha&&item.base_sha===event.main_sha&&item.result===event.verdict&&item.command==='native subagent review')
+  ||!report.criteria.every(key=>candidate.dod_evidence?.[key]===event.report_sha256)
+  ||!isDeepStrictEqual(first,await read()))fail();
+ const keys=['task_id','run_id','claimed_by','claim_epoch','repo','branch','pr_number','pr_url','head_sha','main_sha','permit_id','report_sha256'];
+ return {schema_version:'managed-pr-review-completed/v1',...Object.fromEntries(keys.map(key=>[key,event[key]])),run_id:runId,candidate_sha256:c.candidate_sha256};
 }
 
 export async function consumeManagedPrReview(db,task,candidate,manifest,remote) {

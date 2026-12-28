@@ -10,6 +10,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
 
 export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOptions = {}, managedPrCandidateOptions = {}, managedPrShippingOptions = {}, managedPrReviewOptions = {} } = {}) {
+  router.get('/:id/managed-pr-review-completion',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    if(!UUID_RE.test(req.params.id)||Object.keys(req.query).join(',')!=='run_id'||!UUID_RE.test(req.query.run_id??''))return res.status(400).json({error:'managed_pr_review_invalid'});
+    try {const {readManagedPrReviewCompletion}=await import('../lib/managed-pr-review.js');
+      const result=await readManagedPrReviewCompletion(pool,req.params.id,req.query.run_id,managedPrReviewOptions);
+      return result?res.json(result):res.status(204).end();
+    } catch{return res.status(409).json({error:'managed_pr_review_unconfirmed'});}
+  });
   router.get('/:id/managed-pr-review-permit',async(req,res)=>{
     res.set('Cache-Control','no-store');
     if(!UUID_RE.test(req.params.id)||Object.keys(req.query).join(',')!=='run_id'||!UUID_RE.test(req.query.run_id??''))return res.status(400).json({error:'managed_pr_review_invalid'});

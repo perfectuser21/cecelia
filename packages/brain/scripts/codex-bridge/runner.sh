@@ -300,7 +300,7 @@ $entry
 - 目标分支: ${branch}（远端 origin）
 - 工作目录: $project_root
 $(task_materials)
-${MANAGED_RESUME_REVIEW:-} ${MANAGED_PR_OBSERVATION_PROMPT:-}
+${MANAGED_RESUME_REVIEW:-} ${MANAGED_PR_OBSERVATION_PROMPT:-} ${MANAGED_REVIEW_CONTEXT:-}
 遵守原任务授权和目标仓库保护，任务状态和验收证据以原单读回为准。
 $(coding_pathway_context "$skill" "$task_id")
 PROMPT
@@ -398,7 +398,7 @@ while true; do
             '上轮未读回交付结果' "$PR_CONTEXT" "$RETRY_COUNT")"
     fi
 
-    if [[ "$DRY_RUN" == "true" ]]; then
+    MANAGED_REVIEW_CONTEXT=""; if [[ "$DRY_RUN" == "true" ]]; then
         echo "  [DRY-RUN] prompt（前 5 行）:"
         echo "$CODEX_PROMPT" | head -5
         echo "  ..."
@@ -438,7 +438,7 @@ while true; do
             if [[ "${MANAGED_CECELIA_RESUME:-}" == true ]]; then if [[ "$RETRY_COUNT" -ge "$CODEX_MAX_RETRIES" && "$(jq -r ' .action // empty' "$SHIPPING_TURN/final.json" 2>/dev/null)" == request_attach_review ]]; then echo managed_review_no_next_turn >&2; else verify_resume_clean_checkout "$(jq -r '.result.ship_candidate.head_sha' <<< "$TASK_SNAPSHOT")" "$(jq -r '.head_sha' <<< "$MANAGED_RESUME_PR")" && node "$SCRIPT_DIR/../coding-workflow/lib/codex-auth.mjs" --managed-pr-request "$SHIPPING_TURN/final.json" "$WORKTREE_BASE" "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "$MANAGED_RESUME_PR" || true; fi; else record_managed_shipping "$SHIPPING_TURN" "$SHIPPING_TURN/final.json"; fi
         fi
         rm -f "$SHIPPING_TURN/final.json"
-        if [[ -f "$SHIPPING_TURN/.review-attached" && ! -L "$SHIPPING_TURN/.review-attached" ]]; then rm -f "$SHIPPING_TURN/.review-attached"; rmdir "$SHIPPING_TURN"; continue; fi; rmdir "$SHIPPING_TURN"
+        if [[ -f "$SHIPPING_TURN/.review-attached" && ! -L "$SHIPPING_TURN/.review-attached" ]]; then MANAGED_REVIEW_CONTEXT='宿主已核验当前运行候选的独立报告已登记。请读回原单及待验项并按原版 Shipping 继续判断，不要重复提交同一报告。'; rm -f "$SHIPPING_TURN/.review-attached"; rmdir "$SHIPPING_TURN"; continue; fi; rmdir "$SHIPPING_TURN"
     fi
     finish_verified_task
 

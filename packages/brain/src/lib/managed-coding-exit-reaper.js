@@ -1,7 +1,7 @@
 import { reconcileManagedCodingExit } from './managed-coding-exit-reconcile.js';
 import { createPastRunReaper } from './managed-coding-past-runs.js';
 
-export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodingExit, recover, inspect, emit } = {}) {
+export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodingExit, recover, openRecovery, inspect, emit } = {}) {
   const reapPast = createPastRunReaper({ inspect, emit });
   let cursor = null;
   return async pool => {
@@ -46,7 +46,12 @@ export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodi
       try {
         if (row.delivery_pending) {
           const resume = recover ?? (await import('./verified-merge-reconciliation.js')).reconcileVerifiedMerge;
-          await resume({ pool, taskId: row.id, managedDelivery: true });
+          try { await resume({ pool, taskId: row.id, managedDelivery: true }); }
+          catch(error) {
+            if(error?.code!=='VERIFIED_MERGE_GITHUB_PENDING')throw error;
+            const recoverOpen=openRecovery??(await import('./managed-coding-open-pr-recovery.js')).recoverOpenPrCandidateExit;
+            await recoverOpen({pool,taskId:row.id});
+          }
         } else await reconcile({ pool, taskId: row.id });
       }
       catch (error) { console.warn('[managed-coding-exit] reconcile failed:', error.message); }
