@@ -17,5 +17,22 @@ it('只发一次 HEAD CAS squash，验真实 PR、父提交和 tree',async()=>{
  const deps={tokenFn:async()=> 'fixture',fetchFn};expect(await submitManagedPrMerge({repo,pr,head},deps)).toEqual({merge_sha:merge});
  expect(JSON.parse(calls[0].init.body)).toEqual({sha:head,merge_method:'squash'});
  expect(await verifyManagedPrMerge({repo,pr,head,branch,main,merge_sha:merge},deps)).toEqual({merge_sha:merge});
- expect(calls.filter(call=>call.init.method==='PUT')).toHaveLength(1);
+ expect(calls.map(call=>[call.init.method,call.url])).toEqual([
+  ['PUT',`https://api.github.com/repos/${repo}/pulls/${pr}/merge`],
+  ['GET',`https://api.github.com/repos/${repo}/pulls/${pr}`],
+  ['GET',`https://api.github.com/repos/${repo}/git/commits/${merge}`],
+  ['GET',`https://api.github.com/repos/${repo}/git/commits/${head}`],
+ ]);
+ expect(calls.every(call=>call.init.redirect==='error')).toBe(true);
+});
+it('非法仓库、PR、摘要和请求方法在凭据与网络之前拒绝',async()=>{
+ const tokenFn=vi.fn(async()=> 'fixture'),fetchFn=vi.fn();const deps={tokenFn,fetchFn};
+ for(const value of ['perfectuser21/cecelia@attacker.invalid','perfectuser21/cecelia/../../other','https://attacker.invalid'])
+  await expect(submitManagedPrMerge({repo:value,pr,head},deps)).rejects.toThrow();
+ for(const value of [0,-1,1.1,'42','42/merge','42\n'])
+  await expect(submitManagedPrMerge({repo,pr:value,head},deps)).rejects.toThrow();
+ for(const value of ['../'+head,head+'\n',head.toUpperCase()])
+  await expect(submitManagedPrMerge({repo,pr,head:value},deps)).rejects.toThrow();
+ await expect(verifyManagedPrMerge({repo,pr,head,branch,main,merge_sha:merge},{...deps,method:'POST'})).rejects.toThrow();
+ expect(tokenFn).not.toHaveBeenCalled();expect(fetchFn).not.toHaveBeenCalled();
 });

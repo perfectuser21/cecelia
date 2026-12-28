@@ -25,7 +25,7 @@ it('真实旧启动器意图原文进入内服正式入口，篡改与重复键�
    await supertest(app).post('/managed-pr-merge').set('x-internal-token','isolated-fixture-token').send(input).expect(409);expect(connections).toBe(1);
    const altered={...input,report:JSON.stringify({...JSON.parse(input.report),intent_json:raw.replace(intent.head_sha,'f'.repeat(40))})};
    await supertest(app).post('/managed-pr-merge').set('x-internal-token','isolated-fixture-token').send(altered).expect(409);expect(connections).toBe(1);
-   const duplicate=raw.replace('{','{"schema_version":"other",');
+   expect(raw.startsWith('{')).toBe(true);const duplicate='{"schema_version":"other",'+raw.slice(1);
    await supertest(app).post('/managed-pr-merge').set('x-internal-token','isolated-fixture-token').send({...input,report:report(duplicate)}).expect(409);expect(connections).toBe(1);
   }finally{if(prior===undefined)delete process.env.CECELIA_INTERNAL_TOKEN;else process.env.CECELIA_INTERNAL_TOKEN=prior;}
  });

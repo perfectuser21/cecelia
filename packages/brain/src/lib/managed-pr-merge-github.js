@@ -1,10 +1,13 @@
 import { resolveGitHubToken } from '../github-credentials.js';
-const sha=value=>/^[a-f0-9]{40}$/.test(value??'');
+const sha=value=>typeof value==='string'&&value.length===40&&/^[a-f0-9]{40}$/.test(value);
 const fail=()=>{throw Error('MANAGED_PR_MERGE_UNCONFIRMED');};
 async function github(path,{method='GET',body,...deps}={}) {
  if((process.env.NODE_ENV==='test'||process.env.VITEST||process.env.NODE_TEST_CONTEXT)&&(!deps.tokenFn||!deps.fetchFn))fail();
+ if(typeof path!=='string'||/[^\x20-\x7e]/.test(path)
+  ||(method==='PUT'?!/^pulls\/[1-9][0-9]*\/merge$/.test(path)
+   :method!=='GET'||!/^(?:pulls\/[1-9][0-9]*|git\/commits\/[a-f0-9]{40})$/.test(path)))fail();
+ const target=new URL('https://api.github.com');target.pathname=`/repos/perfectuser21/cecelia/${path}`;
  const token=await (deps.tokenFn??resolveGitHubToken)();if(!token)fail();
- const target=new URL(`https://api.github.com/repos/perfectuser21/cecelia/${path}`);
  const response=await (deps.fetchFn??globalThis.fetch)(target,{method,redirect:'error',signal:AbortSignal.timeout(15000),
   headers:{authorization:`Bearer ${token}`,accept:'application/vnd.github+json',...(body?{'content-type':'application/json'}:{})},
   ...(body?{body:JSON.stringify(body)}:{})});
