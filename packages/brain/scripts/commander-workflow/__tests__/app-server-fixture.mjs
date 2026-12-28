@@ -81,6 +81,12 @@ export function appServerFixture(action='finishTurn();') {
           reply({goal});
           return runGoal();
         }
+        case undefined:
+          if(id==='verify-test'){
+            fs.writeFileSync('tool-response.json',line);
+            return finishTurn();
+          }
+          throw Error('Unexpected client response');
         default: throw Error('Unexpected method '+method);
       }
     });

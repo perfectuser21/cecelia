@@ -1,3 +1,4 @@
+import {prepareVerificationHost} from './foundation-verification-host.mjs';
 import {bindNotionExecution} from '../../src/workflow-foundation/notion-execution.js';
 import {modeLines} from '../../src/workflow-foundation/notion-mode-projection.js';
 import fs from 'node:fs';
@@ -56,7 +57,7 @@ function ensureDirectory(root,relative){
 function rejectTemplateAuthority(value){
  if(!object(value)&&!Array.isArray(value))return;
  for(const [key,item] of Object.entries(value)){
-  if(/^(agent_selection|managed_resource_assignment|cwd|runtimeRoot|codex_auth|codex_auth_profiles|resolved_auth_mode|codexHome|codexBin|codexBinSha256|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
+  if(/^(verification_plan|agent_selection|managed_resource_assignment|cwd|runtimeRoot|codex_auth|codex_auth_profiles|resolved_auth_mode|codexHome|codexBin|codexBinSha256|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
   if(key==='command'&&!['@node','@codex'].includes(item))fail('profile_command_rejected');
   rejectTemplateAuthority(item);
  }
@@ -113,6 +114,33 @@ function injectLocalConfiguration(template,config,cwd,mode){
  }
  commands(profile.skill_runtime);
  return profile;
+}
+function stageVerification(registry,checkImports,{runDirectory,components,ref,installed,host}){
+ const directory=ensureDirectory(runDirectory,'verification');
+ const files=Object.entries(registry.files);
+ let size=0;
+ for(const [file,sha] of files){
+  safeRelative(file);
+  // 共享核验由宿主锁定的独立清单提供，业务发布若也含同名组件必须一致。
+  const matches=c=>c.repo===ref.repo&&c.revision===ref.revision&&c.path===file;
+  const valid=c=>c.kind==='code'&&c.digest==='sha256:'+sha;
+  const declared=components.filter(matches);
+  const shared=host.mode==='managed'?host.sharedComponents:components;
+  const pinned=Array.isArray(shared)?shared.filter(matches):[];
+  if(!HASH.test(sha)||pinned.length!==1||!valid(pinned[0])||declared.length>1||!declared.every(valid))
+   fail('verification_component');
+  const bytes=sourceBytes(installed,file);
+  size+=bytes.length;
+  if(size>8*1024*1024||hash(bytes)!==sha)fail('verification_drift');
+  checkImports(file,bytes,registry.files);
+  if(path.dirname(file)!=='.')ensureDirectory(directory,path.dirname(file));
+  immutableFile(path.join(directory,file),bytes);
+ }
+ immutableFile(path.join(directory,'registration.json'),JSON.stringify(registry));
+ return {directory,recheck(){
+  if(ensureDirectory(runDirectory,'verification')!==directory)fail('verification_directory');
+  for(const [file,sha] of files)if(hash(sourceBytes(directory,file))!==sha)fail('verification_drift');
+ }};
 }
 /** 安装包只提供冻结源码；每run独立工作目录，恢复绝不补写或覆盖已执行目录的源码。 */
 export function prepareFoundationJob(job,config){
@@ -183,12 +211,24 @@ export function prepareFoundationJob(job,config){
  if(agentWorkflow && profile.workflow_agent.resource_provider===undefined && job.managed_binding!==undefined){
   manifest.profile.managed_resource_assignment=projectManagedBinding(job,config);
  }
+ const verification=config.verification_host===undefined?undefined:prepareVerificationHost({
+  host:config.verification_host,verified,workflow:workflowKey,keys,job,
+  stage:(registry,checkImports)=>stageVerification(registry,checkImports,{runDirectory,components,ref,installed,host:config.verification_host})
+ });
+ if(verification)manifest.profile.verification_plan={instances:verification.instances,binding_sha256:verification.binding_sha256,
+  ...(verification.mode==='managed'?{mode:'managed'}:{})};
+ if(!verification&&config.requireVerificationHost){
+  for(const [file,bytes] of verified){
+   if(path.basename(file)==='activity-methods.json'&&Object.hasOwn(JSON.parse(bytes.toString('utf8')),'verification'))
+    fail('verification_configuration');
+  }
+ }
  const candidate=path.join(runDirectory,randomUUID()+'.preflight.json');
  try{
   fs.writeFileSync(candidate,JSON.stringify(manifest),{flag:'wx',mode:0o600});
   const loaded=loadCommanderManifest(candidate);manifest.run=normalizeCommanderRun(loaded.run);
  }finally{fs.rmSync(candidate,{force:true});}
  immutableFile(manifestPath,JSON.stringify(manifest));
- return {manifest,manifestPath,resultPath:path.join(runDirectory,'result.json'),runDirectory,profileDocument,agentWorkflow,
+ return {...(verification?{verification}:{}),manifest,manifestPath,resultPath:path.join(runDirectory,'result.json'),runDirectory,profileDocument,agentWorkflow,
   readyBody:{...(job.resolved_auth_mode===undefined?{}:{resolved_auth_mode:profile.commander.provider==='openai_agents'?'api-only':manifest.profile.codex_auth.mode}),machine_id:config.machine_id,run_id:job.run_id,profile_document:profileDocument,runtime_revision:manifest.run.runtime_revision,definition_sha256:manifest.run.definition_sha256}};
 }
