@@ -10,6 +10,11 @@ import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
 const execute=promisify(execFile);
 const script=`
   require('node:fs').appendFileSync('effects',process.argv[2]);
+  if(process.argv[2]==='sensitive-argument'){
+    process.stdout.write('private-output');
+    process.stderr.write('private-error '+__filename);
+    process.exit(42);
+  }
   if(process.argv[2]==='x')process.kill(process.pid,'SIGKILL');
 `;
 
@@ -41,7 +46,9 @@ test('主 Agent 写两步后中断，子进程从头执行五步时复用前两�
   assert.equal(native.invocations.length,2);
   const {cwd}=native.invocations[0].options;
   for(const file of ['goal.json','../roles/wf_role_0.toml']){
-    assert.match(fs.readFileSync(path.join(cwd,file),'utf8'),/CECELIA_NATIVE_ACTION_CLI/);
+    const instructions=fs.readFileSync(path.join(cwd,file),'utf8');
+    assert.match(instructions,/CECELIA_NATIVE_ACTION_CLI/);
+    assert.match(instructions,/diagnostic\.json/);
   }
   assert.equal(fs.readFileSync(path.join(cwd,'effects'),'utf8'),'12345');
   const attempts=fs.readFileSync(path.join(cwd,'attempts'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
@@ -78,6 +85,9 @@ test('同键并发只写一次，独立任务和新键各自执行，直接读�
   await assert.rejects(b.run('step','1',a.env),/native_action_scope/);
   const other=await b.run('step','1');
   assert.equal(other.replayed,false);
+  assert.equal(other.receipt.protocol,'native-action/v1');
+  assert.equal(other.receipt.status,'succeeded');
+  assert.equal(other.receipt.exit_code,0);
   assert.equal(other.receipt.task_id,b.launch.taskId);
   assert.equal(other.receipt.run_id,b.launch.runId);
   assert.equal(await b.read(),'1');
@@ -98,3 +108,24 @@ test('同键参数或脚本变更、成功回执损坏和写后崩溃均不得�
   await assert.rejects(run('crash','x'),/native_action_pending/);
   assert.equal(await read(),'1x');
 });
+
+for(const [value,diagnostic] of [
+  ['sensitive-argument',{kind:'exit',exit_code:42}],
+  ['x',{kind:'signal',signal:'SIGKILL'}],
+]){
+  test(`动作失败只披露脱敏诊断且同键不重放（${diagnostic.kind}）`,async t=>{
+    const {cwd,run,read}=await session(t);
+    await assert.rejects(run('step',value),{
+      code:1,stdout:'',stderr:'native_action_pending '+JSON.stringify(diagnostic)+'\n',
+    });
+    const directory=path.join(cwd,fs.readdirSync(cwd).find(name=>name.startsWith('.native-action-')));
+    const file=path.join(directory,'diagnostic.json');
+    assert.equal(fs.statSync(file).mode&0o077,0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),diagnostic);
+    assert.ok(fs.existsSync(path.join(directory,'claim.json')));
+    assert.ok(!fs.existsSync(path.join(directory,'receipt.json')));
+    fs.writeFileSync(file,'{"status":"succeeded","exit_code":0}');
+    await assert.rejects(run('step',value),{code:1,stdout:'',stderr:'native_action_pending\n'});
+    assert.equal(await read(),value);
+  });
+}
