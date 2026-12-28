@@ -388,7 +388,7 @@ export async function runCodexWorkflowParent({
     : '';
   const capabilities=await prepareCapabilities({directory,workspace,runId,deadlineMs,recovering,skill:files[0].bytes});
   const reading=[
-    '主子 Agent 在工作目录执行已授权的副作用脚本用 node "$CECELIA_NATIVE_ACTION_CLI" <稳定动作键> <工作区或冻结目录内的 js/mjs/cjs、py、sh 脚本> [参数...]。键用步骤和目标的稳定标识，限英文、数字及 ._:-，交接、恢复和重试沿用原键，仅新授权动作另取键。禁止传凭据。结果写文件，成功仅返回脚本退出回执，业务效果仍须核实。未决或冲突只查证，不换键或直接重放。只读复查直接执行。',
+    '主子 Agent 在工作目录执行已授权的副作用脚本用 node "$CECELIA_NATIVE_ACTION_CLI" <稳定动作键> <工作区或冻结目录内的 js/mjs/cjs、py、sh 脚本> [参数...]。键用步骤和目标的稳定标识，限英文、数字及 ._:-，交接、恢复和重试沿用原键，仅新授权动作另取键。禁止传凭据。结果写文件，成功仅返回脚本退出回执，业务效果仍须核实。脚本失败时，首次 native_action_pending 和 .native-action-<动作键的 SHA-256>/diagnostic.json 仅提供退出码、信号、超时或启动失败诊断，不证明业务结果。未决或冲突只查证，不换键或直接重放。只读复查直接执行。',
     '遵守授权边界，分段读全本步冻结 Skill，单独读取时可设 max_output_tokens=20000。核对首尾和中段，遇截断或省略须按行缩小范围从原件补读，长行按字符分段。其他工具保持短回显。',
     '从工作目录相邻的 ../frozen/workflow-run-input.json 按需提取本步所需的授权字段，不回显整份输入或凭据。核对 task_id、run_id，按索引查交接原件，缺证先回查，不能以候选 ID 代替资格或动作回执。',
   ].join('\n');
