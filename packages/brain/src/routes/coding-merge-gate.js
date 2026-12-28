@@ -3,6 +3,7 @@ import { f1WriteSetContains } from '../workflow-foundation/director-f1-domains.j
 import { readLatestDispatchRoutingReceipt } from '../lib/dispatch-receipt-authority.js';
 import { hasScopedManagedCodingAuthority } from '../lib/managed-project-dispatch.js';
 import { readShippingEvidence } from '../lib/coding-pathway-completion.js';
+import { verifiedReadbackPlan } from '../lib/shipping-readback.js';
 import { usesShippingEvidence } from '../lib/shipping-evidence.js';
 import {readCandidateF1Impact} from '../f1-authority-source/candidate-impact.js';
 import { readF1AuthorityForTask, readF1Registry, registerF1AuthoritySource } from '../f1-authority-source/source.js';
@@ -188,7 +189,7 @@ export function createCodingCandidateHandler({ pool, transaction = withTaskTrans
         if (action === 'authority') return reply(200, { ...receipt, base, authority });
         if (usesShippingEvidence(task.result) && (independent || authority)) {
           const report = readShippingEvidence(task);
-          if (!report || report.base !== base || report.pending_criteria.length) {
+          if (!report || report.base !== base || (report.pending_criteria.length && !verifiedReadbackPlan(task, report))) {
             return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
           }
           return reply(200, { ...receipt, independent: report });

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -45,6 +46,7 @@ function fixture() {
     if (origin === 'https://api.github.com') {
       assert.equal(options.headers.Authorization, 'Bearer github-fixture');
       if (options.method === 'GET') {
+        if (pathname === '/repos/' + repo + '/issues/comments/789') return Response.json(samples.comment);
         assert.equal(pathname, '/repos/' + repo + '/pulls/123');
         return Response.json((reads++ && samples.changed) || pull);
       }
@@ -320,4 +322,46 @@ test('按 Brain 的冻结字段读历史原单，原执行者及剧本必须匹�
   await f.run();
   f.selection.actor = 'other';
   await assert.rejects(f.run());
+});
+
+test('只接受原单与同版独立报告一致的发布后只读待验项', async () => {
+  function staged() {
+    const f = fixture();
+    f.task.executor_kind = 'headed-session';
+    Object.assign(f.task.payload, { headed_manual: 'true', orchestrator: 'headed-session' });
+    const key = '发布后只读核对现役版本';
+    f.selection.acceptance[1] = key;
+    f.report.after_merge = [key];
+    f.report.comment_id = 789;
+    const body = 'PASS\n' + JSON.stringify({task_id:id, verifier:f.report.verifier, head_sha:head, base_sha:base, after_merge:[key]}) + '\n原单验收实测报告';
+    f.comment = {id:789, issue_url:'https://api.github.com/repos/' + repo + '/issues/123', author_association:'OWNER', body};
+    f.report.sha256 = f.candidate.dod_evidence.implemented = createHash('sha256').update(body).digest('hex');
+    f.receipt.independent = {base, head_sha:head, verifier:f.report.verifier, pending_criteria:[key]};
+    return f;
+  }
+  const valid = staged();
+  await valid.run();
+  assert.deepEqual(valid.statuses, ['pending','success']);
+  for (const mutate of [
+    f => { delete f.report.after_merge; },
+    f => { delete f.report.comment_id; },
+    f => { f.comment.author_association = 'NONE'; },
+    f => { f.comment.issue_url += '4'; },
+    f => { f.comment.body += 'edited'; },
+    f => {
+      f.comment.body = 'PASS\n没有后置项记录';
+      f.report.sha256 = f.candidate.dod_evidence.implemented = createHash('sha256').update(f.comment.body).digest('hex');
+    },
+    f => { f.report.after_merge.push('other'); },
+    f => { f.report.base_sha = revision; },
+    f => { f.task.executor_kind = 'external-worker'; },
+    f => { f.selection.acceptance.push('还没测试'); },
+    f => { f.candidate.dod_evidence[f.selection.acceptance[1]] = digest; },
+    f => { f.selection.acceptance[1] = f.report.after_merge[0] = f.receipt.independent.pending_criteria[0] = '业务验收'; },
+  ]) {
+    const f = staged();
+    mutate(f);
+    await assert.rejects(f.run());
+    assert.deepEqual(f.statuses, ['pending','failure']);
+  }
 });
