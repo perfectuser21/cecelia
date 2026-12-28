@@ -321,3 +321,33 @@ test('按 Brain 的冻结字段读历史原单，原执行者及剧本必须匹�
   f.selection.actor = 'other';
   await assert.rejects(f.run());
 });
+
+test('只接受原单与同版独立报告一致的发布后只读待验项', async () => {
+  function staged() {
+    const f = fixture();
+    f.task.executor_kind = 'headed-session';
+    Object.assign(f.task.payload, { headed_manual: 'true', orchestrator: 'headed-session' });
+    const key = '发布后只读核对现役版本';
+    f.selection.acceptance[1] = key;
+    f.report.after_merge = [key];
+    f.receipt.independent = {base, head_sha:head, verifier:f.report.verifier, pending_criteria:[key]};
+    return f;
+  }
+  const valid = staged();
+  await valid.run();
+  assert.deepEqual(valid.statuses, ['pending','success']);
+  for (const mutate of [
+    f => { delete f.report.after_merge; },
+    f => { f.report.after_merge.push('other'); },
+    f => { f.report.base_sha = revision; },
+    f => { f.task.executor_kind = 'external-worker'; },
+    f => { f.selection.acceptance.push('还没测试'); },
+    f => { f.candidate.dod_evidence[f.selection.acceptance[1]] = digest; },
+    f => { f.selection.acceptance[1] = f.report.after_merge[0] = f.receipt.independent.pending_criteria[0] = '业务验收'; },
+  ]) {
+    const f = staged();
+    mutate(f);
+    await assert.rejects(f.run());
+    assert.deepEqual(f.statuses, ['pending','failure']);
+  }
+});
