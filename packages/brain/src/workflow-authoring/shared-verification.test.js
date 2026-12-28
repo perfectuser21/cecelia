@@ -10,7 +10,7 @@ const auth={'X-Internal-Token':'fixture'};
 beforeEach(()=>{vi.stubEnv('NODE_ENV','production');vi.stubEnv('CECELIA_INTERNAL_TOKEN','fixture');});
 afterEach(()=>vi.unstubAllEnvs());
 
-function fixture(){
+function fixture(revision='a'.repeat(40)){
  const state={main:{name:'main',protected:true,commit:{sha:head}},comparison:{status:'ahead',base_commit:{sha:revision},merge_base_commit:{sha:revision}}};
  const tree=[],blobs={};
  for(const [file,text] of Object.entries({
@@ -65,6 +65,35 @@ it('共享核验登记与读回必须鉴权，只接收固定提交',async()=>{
  await request(app).post(path+'/register').send({revision}).expect(401);
  for(const body of [{revision:'main'},{revision,skill_id:randomUUID()},{revision,files:{}},{revision,entry:'other'}])await post(body).expect(400);
  expect(fetchFn).not.toHaveBeenCalled();expect(query).not.toHaveBeenCalled();
+});
+it('提交参数含路径、查询、片段、编码字符或非字符串时不发起请求',async()=>{
+ const {post,fetchFn,query}=fixture();
+ for(const value of ['../','%2F','/','?','#','\\','\n','@',':','%00','Ａ']){
+   await post({revision:value+revision.slice(value.length)}).expect(400);
+ }
+ for(const value of [revision.slice(1),revision+'a',revision.toUpperCase(),[revision],null,123]){
+   await post({revision:value}).expect(400);
+ }
+ expect(fetchFn).not.toHaveBeenCalled();expect(query).not.toHaveBeenCalled();
+});
+it('固定提交保留前导零和全部精度，比较与 Git 读取只访问中央仓',async()=>{
+ const fixed='0000123456789abcdef0123456789abcdef01234';
+ const {post,fetchFn}=fixture(fixed);
+ const {body}=await post({revision:fixed}).expect(200);
+ expect(body.binding.revision).toBe(fixed);
+ const base='https://api.github.com/repos/perfectuser21/zenithjoy-skills/';
+ expect(fetchFn.mock.calls.map(([url])=>url).slice(0,3)).toEqual([
+   base+'branches/main',base+'compare/'+fixed+'...'+head+'?per_page=1',base+'git/commits/'+fixed
+ ]);
+});
+it('主线直接命中无须比较，响应身份异常不读取文件',async()=>{
+ const same=fixture(head);
+ await same.post().expect(200);
+ expect(same.fetchFn.mock.calls[1][0]).toMatch(/git\/commits\/b{40}$/);
+ for(const bad of [f=>f.state.main.commit.sha='../',f=>f.state.comparison.base_commit.sha='other',f=>f.state.comparison.merge_base_commit.sha=head]){
+   const f=fixture();bad(f);await f.post().expect(422);
+   expect(f.fetchFn.mock.calls.some(([url])=>url.includes('/git/commits/'))).toBe(false);
+ }
 });
 it('拒绝未合入主线、未保护和错误 Git 对象，不碰数据库',async()=>{
  for(const change of [f=>f.state.main.protected=false,f=>f.state.comparison.status='diverged',f=>f.tree[1].mode='120000']){

@@ -13,7 +13,12 @@ const semver=value=>typeof value==='string'&&/^\d+\.\d+\.\d+$/.test(value);
 const url=revision=>'https://github.com/'+repo+'/blob/'+revision+'/'+sourcePath;
 const fail=(code,status=409)=>{throw Object.assign(Error(code),{code,status});};
 
-async function trustedSource(revision,{fetchFn=globalThis.fetch,resolveToken=async()=>(await import('../github-credentials.js')).resolveGitHubToken()}={}){
+// 提交号按 160 位整数重新编码，路径段只来自定长小写十六进制输出。
+function commitHex(value){
+  return BigInt('0x'+value).toString(16).padStart(40,'0');
+}
+
+async function trustedSource(requested,{fetchFn=globalThis.fetch,resolveToken=async()=>(await import('../github-credentials.js')).resolveGitHubToken()}={}){
   const token=await resolveToken(),signal=AbortSignal.timeout(60000);
   async function get(path){
     const response=await fetchFn('https://api.github.com/repos/'+repo+'/'+path,{
@@ -24,10 +29,13 @@ async function trustedSource(revision,{fetchFn=globalThis.fetch,resolveToken=asy
   }
   const main=await get('branches/main'),head=main?.commit?.sha;
   if(main?.name!=='main'||main.protected!==true||!sha(head))fail('verification_main_invalid',422);
-  if(head!==revision){
-    const comparison=await get('compare/'+revision+'...'+head+'?per_page=1');
-    if(comparison?.status!=='ahead'||comparison.base_commit?.sha!==revision||comparison.merge_base_commit?.sha!==revision)
+  // 读取文件只使用 GitHub 返回的主线提交或经比对确认的祖先。
+  let revision=head;
+  if(head!==requested){
+    const comparison=await get('compare/'+commitHex(requested)+'...'+commitHex(head)+'?per_page=1');
+    if(comparison?.status!=='ahead'||comparison.base_commit?.sha!==requested||comparison.merge_base_commit?.sha!==requested)
       fail('verification_revision_unmerged',422);
+    revision=comparison.base_commit.sha;
   }
   const options={fetchFn,resolveToken:async()=>token,signal,gitSession:createFixedGitReadSession()};
   const read=path=>readCentralSkillFile(path,revision,options);
@@ -85,8 +93,9 @@ export async function readSharedVerification(db){
 }
 
 export async function registerSharedVerification(pool,input,options){
-  if(!sha(input?.revision)||Object.keys(input).length!==1)fail('verification_input_invalid',400);
-  const source=await trustedSource(input.revision,options);
+  const requested=input?.revision;
+  if(!sha(requested)||Object.keys(input).length!==1)fail('verification_input_invalid',400);
+  const source=await trustedSource(requested,options);
   const db=await pool.connect();
   try{
     await db.query('BEGIN');
