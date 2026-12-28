@@ -278,3 +278,51 @@ test('CI 只输出 503 的安全阶段，拒绝透传正文及伪造阶段', asy
   assert.deepEqual(evidence.director.attempts.map(a => a.http), [503,503,503]);
   assert.deepEqual(evidence.director.attempts.map(a => a.stage), ['settlement_busy','unknown','unknown']);
 });
+
+test('备份锁冲突只返回本版本等待标记，其他 flock 错误仍然失败', async () => {
+  const script = join(import.meta.dirname, 'director-reconcile.sh');
+  const call = code => run('bash', ['-c', `
+    source "$1"
+    flock() { [[ "$*" == "-E 42 -x -w 90 9" ]] || exit 88; return "$code"; }
+    acquire_release_lock "$2"
+    echo acquired
+  `, 'test', script, sha], { env: { ...process.env, code: String(code) } });
+  assert.equal((await call(0)).stdout, 'acquired\n');
+  assert.equal((await call(42)).stdout, 'locked ' + sha + '\n');
+  await assert.rejects(call(1), error => error.code === 1);
+});
+
+test('真实发布入口三次明确未取得宿主锁后可重新核验，普通错误不延长', async t => {
+  const { releaseDirector, directorFailureStage } = await import('../../packages/brain/src/lib/director-release.js');
+  const dir = await mkdtemp(join(tmpdir(), 'director-host-lock-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const report = join(dir, 'report.json');
+  const state = {status:'idle'}, env = {GIT_SHA:sha, ENV_REGION:'us'};
+  for (const busy of [true, false]) {
+    await writeFile(report, JSON.stringify({schema:'brain-deploy-preflight/v1',target_sha:sha,action:'deploy',deploy_required:true}));
+    let calls = 0, reads = 0;
+    const ledger = { settlement:async () => { reads++; return {outcome:'success',git_sha:sha}; } };
+    const server = createServer(async (req, res) => {
+      try {
+        const result = await releaseDirector(sha, state, {env, loadRuntime:async()=>({createRuntime:()=>({ledger})}),
+          publish:async target => {
+            if (++calls > 3) return target;
+            if (busy) return 'locked ' + target;
+            throw Error('private');
+          }});
+        res.end(JSON.stringify(result));
+      } catch (error) {
+        res.writeHead(503);
+        res.end(JSON.stringify({stage:directorFailureStage(error)}));
+      }
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => server.close());
+    const execute = () => run(process.execPath, [join(import.meta.dirname, 'director-ci.mjs'), report], {
+      env:{ GITHUB_SHA:sha, DEPLOY_TOKEN:'fixture', BRAIN_URL:'http://127.0.0.1:' + server.address().port } });
+    if (busy) await execute();
+    else await assert.rejects(execute(), /Director 发布被拒绝 503/);
+    assert.equal(calls, busy ? 4 : 3);
+    assert.equal(reads, calls);
+  }
+});
