@@ -26,7 +26,7 @@ export async function checkNoLeaseDelivery({pool,f,run,remote,setLive}) {
   receipt_id:randomUUID(),delivered_at:new Date().toISOString()}]})});
  const {reconcileVerifiedMerge}=await import('../../lib/verified-merge-reconciliation.js');
  const emitted=[];const options={readPr:async()=>({...pr,state:'OPEN'}),verifyDelivery,verifyDirector,terminalHook:async()=>{},emitRun:async(...args)=>emitted.push(args)};
- const {reconcileManagedCodingExit}=await import('../../lib/managed-coding-exit-reconcile.js');setLive(false);
+ const {reconcileManagedCodingExit}=await import('../../lib/managed-coding-exit-reconcile.js');
  const original=(await pool.query('SELECT *,claimed_at::text AS claim_epoch FROM tasks WHERE id=$1',[taskId])).rows[0];
  const artifacts=['fixture://kept',null,{path:'fixture-output'}];
  await pool.query("UPDATE task_runs SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('artifacts',$3::jsonb) WHERE task_id=$1 AND run_id=$2",[taskId,run,JSON.stringify(artifacts)]);
@@ -37,6 +37,23 @@ export async function checkNoLeaseDelivery({pool,f,run,remote,setLive}) {
   await pool.query("INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'managed_delivery_recovery_attempt',$2,now()-interval '5 minutes')",[taskId,attempt]);
   await pool.query("INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'managed_delivery_deferred',$2,now()-interval '4 minutes')",[taskId,{attempt_id:attempt.attempt_id,code:'VERIFIED_MERGE_GITHUB_PENDING'}]);
  }
+ // 真实合并事务持有原单行锁时，已有历史延期的运行中状态读取不得等待它。
+ const {hasAuthorizedRunBudget}=await import('../../lib/managed-delivery-run-budget.js');
+ expect(await hasAuthorizedRunBudget(pool,taskId,run)).toBe(true);
+ const {registerTaskReadRoutes}=await import('../../routes/task-read-routes.js');
+ const readApp=express();registerTaskReadRoutes(readApp,pool);setLive(true);
+ for(const [receipt,state,worker] of [[null,'working','running'],[{status:'exited',run_id:randomUUID()},'unconfirmed','unconfirmed']]) {
+  await pool.query("UPDATE task_runs SET result=$3 WHERE task_id=$1 AND run_id=$2",[taskId,run,{...originalRun.result,...(receipt?{managed_coding_exit:receipt}:{})}]);
+  const held=await pool.connect();let timer;
+  try {
+   await held.query('BEGIN');await held.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[taskId]);
+   const response=await Promise.race([request(readApp).get('/'+taskId).then(r=>r),
+    new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('task read waited for merge lock')),5000);})]);
+   expect(response.status).toBe(200);
+   expect(response.body.managed_delivery).toMatchObject({state,worker_status:worker});
+  } finally {clearTimeout(timer);await held.query('ROLLBACK');held.release();}
+ }
+ await pool.query('UPDATE task_runs SET result=$3 WHERE task_id=$1 AND run_id=$2',[taskId,run,originalRun.result]);setLive(false);
  const fresh=await reconcileManagedCodingExit({pool,taskId},{emit:async()=>{},reconcileMerge:args=>reconcileVerifiedMerge({...args,...options,readPr:async()=>pr})});
  expect(fresh,JSON.stringify(fresh)).toMatchObject({status:'released',delivery:{status:'completed'}});
  expect((await pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId])).rows[0]).toMatchObject({status:'completed',result:{handoff:{verdict:'PASS'},director_delivery:{task_id:taskId}}});
@@ -54,7 +71,7 @@ export async function checkNoLeaseDelivery({pool,f,run,remote,setLive}) {
  await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type IN ('managed_coding_exit_reconciled','managed_delivery_recovery_attempt','verified_merge_reconciled') AND (payload->>'run_id'=$2 OR payload->>'source_error'='managed_coding_exit')",[taskId,run]);
  const exit=await reconcileManagedCodingExit({pool,taskId},{emit:async()=>{},reconcileMerge:args=>reconcileVerifiedMerge({...args,...options})});
  expect(exit).toMatchObject({status:'released',delivery:{status:'deferred',reason:'VERIFIED_MERGE_GITHUB_PENDING'}});
- const {registerTaskReadRoutes}=await import('../../routes/task-read-routes.js');const router=express.Router();registerTaskReadRoutes(router,pool);app.use('/read',router);
+ const router=express.Router();registerTaskReadRoutes(router,pool);app.use('/read',router);
  const pending=await request(app).get(`/read/${taskId}`);expect(pending.body.managed_delivery).toMatchObject({state:'exited_pending_delivery',lease_status:'absent'});
  expect((await pool.query("SELECT count(*)::int n FROM task_events WHERE task_id=$1 AND event_type='managed_delivery_rejected'",[taskId])).rows[0].n).toBe(0);
  await pool.query("UPDATE task_events SET created_at=now()-interval '4 minutes' WHERE task_id=$1 AND event_type='managed_delivery_recovery_attempt'",[taskId]);
