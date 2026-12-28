@@ -58,7 +58,7 @@ async function observe(pool, row, inspect) {
   if (!inspect || !row.open_run) return null;
   try {
     const { inspectManagedCodingRun } = await import('../execution-directory/coding-worker.js');
-    const live = await inspectManagedCodingRun({ pool, ...identity });
+    const live = await inspectManagedCodingRun({ pool, ...identity, statusProbe: true });
     return live?.schema_version === 'fleet-coding-inspect/v1' && matches(live) ? live.status : null;
   } catch {
     return null;
