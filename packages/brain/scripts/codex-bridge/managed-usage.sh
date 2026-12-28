@@ -328,9 +328,9 @@ finally:
 NODE
 }
 verify_managed_pr_update() {
-    MANAGED_PR_SNAPSHOT="$TASK_SNAPSHOT" node --input-type=module - "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "$BRANCH" "$2" "$3" "$4" "$MANAGED_RESUME_PR" <<'NODE'
+    MANAGED_PR_SNAPSHOT="$TASK_SNAPSHOT" node --input-type=module - "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "$BRANCH" "$2" "$3" "$4" "$MANAGED_RESUME_PR" "${5:-}" <<'NODE'
 import {isDeepStrictEqual} from 'node:util';
-const [api,id,run,owner,branch,repo,pr,head,raw]=process.argv.slice(2);
+const [api,id,run,owner,branch,repo,pr,head,raw,expectedMain]=process.argv.slice(2);
 try {
  const snapshot=JSON.parse(process.env.MANAGED_PR_SNAPSHOT), trusted=JSON.parse(raw), candidate=snapshot.result?.ship_candidate;
  if(snapshot.id!==id || snapshot.status!=='in_progress' || snapshot.claimed_by!==owner || snapshot.payload?.current_run_id!==run
@@ -346,11 +346,103 @@ try {
  const proof=await read(`${api}/api/brain/tasks/${id}/managed-pr-candidate?run_id=${encodeURIComponent(run)}`,120000);
  if(proof.schema_version!=='managed-workspace-resume-candidate/v1'||proof.verdict!=='pass'||proof.task_id!==id||proof.run_id!==run
    ||proof.claimed_by!==owner||proof.claim_epoch!==trusted.claim_epoch||proof.repo!==repo||proof.branch!==branch
-   ||String(proof.pr_number)!==pr||proof.pr_url!==trusted.pr_url||proof.head_sha!==head||!/^[a-f0-9]{40}$/.test(proof.main_sha??''))throw Error();
+   ||String(proof.pr_number)!==pr||proof.pr_url!==trusted.pr_url||proof.head_sha!==head||!/^[a-f0-9]{40}$/.test(proof.main_sha??'')
+   ||(expectedMain && proof.main_sha!==expectedMain))throw Error();
  if(!isDeepStrictEqual(await read(taskUrl),snapshot))throw Error();
 } catch {process.exit(1);}
 NODE
 }
+register_resume_candidate() {
+    [[ "${MANAGED_CECELIA_RESUME:-}" == true ]] || return 0
+    local repo number head work report artifact pr current guard skill helper uncertain deadline remaining digest main
+    repo=$(jq -er '.repo' <<< "$MANAGED_RESUME_PR") || return 1
+    number=$(jq -er '.pr_number' <<< "$MANAGED_RESUME_PR") || return 1
+    head=$(jq -er '.head_sha' <<< "$MANAGED_RESUME_PR") || return 1
+    skill="${WORKTREE_BASE%/}/.managed-skills/.claude/skills/engine-ship/SKILL.md"
+    helper="${skill%/SKILL.md}/scripts/record-candidate.py"
+    [[ -f "$skill" && ! -L "$skill" && -f "$helper" && ! -L "$helper" ]] || return 1
+    TASK_SNAPSHOT=$(read_task) || return 1
+    require_runner_binding
+    guard=$(curl -fsS --max-time 120 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}/managed-pr-candidate-capability?run_id=${BOUND_RUN}") || return 1
+    jq -e --argjson t "$MANAGED_RESUME_PR" '
+      .schema_version == "managed-candidate-patch/v1" and .task_id == $t.task_id and .run_id == $t.run_id
+      and .claimed_by == $t.claimed_by and .claim_epoch == $t.claim_epoch' <<< "$guard" >/dev/null || return 1
+    if [[ "$(jq -r '.result.ship_candidate.head_sha // ""' <<< "$TASK_SNAPSHOT")" == "" || "$(jq -r '.result.ship_candidate.head_sha // ""' <<< "$TASK_SNAPSHOT")" == "$head" ]]; then
+      current=$(curl -fsS --max-time 120 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}/managed-workspace-resume?run_id=${BOUND_RUN}") || return 1
+      jq -e --argjson t "$MANAGED_RESUME_PR" '
+      .task_id == $t.task_id and .new_run_id == $t.run_id
+      and .claimed_by == $t.claimed_by and .claim_epoch == $t.claim_epoch and .repo == $t.repo and .branch == $t.branch
+      and .pr.number == $t.pr_number and .pr.url == $t.pr_url and .pr.head == $t.head_sha' <<< "$current" >/dev/null || return 1
+    fi
+    if jq -e '.result.ship_candidate != null' <<< "$TASK_SNAPSHOT" >/dev/null; then
+      local candidate_head; candidate_head=$(jq -er '.result.ship_candidate.head_sha | select(test("^[a-f0-9]{40}$"))' <<< "$TASK_SNAPSHOT") || return 1
+      main=$(jq -er '.candidate.main_sha | select(test("^[a-f0-9]{40}$"))' <<< "$guard") || return 1
+      if [[ "$candidate_head" != "$head" ]]; then
+        source "${BASH_SOURCE[0]}" --verify-pr-update "$repo" "$number" "$candidate_head" "$main" || return 1
+      else
+        [[ "$(jq -er '.pr.main' <<< "$current")" == "$main" ]] || return 1
+      fi
+      verify_resume_candidate_readback "$guard" "$main" "$candidate_head" && verify_resume_clean_checkout "$candidate_head" "$head"
+      return $?
+    fi
+    jq -e '.candidate == null' <<< "$guard" >/dev/null || return 1
+    jq -e --arg run "$BOUND_RUN" --arg owner "$BOUND_OWNER" --arg branch "$BRANCH" '
+      .status == "in_progress" and .claimed_by == $owner and .payload.current_run_id == $run
+      and .payload.branch == $branch and (.payload.stop_requested | not) and (.payload.cancel_requested | not)
+      and (.payload.owner_hold | not) and .result.ship_candidate == null' <<< "$TASK_SNAPSHOT" >/dev/null || return 1
+    pr=$(python3 - "$number" "$repo" <<'PYGH'
+import subprocess,sys
+try:
+ r=subprocess.run(['gh','pr','view',sys.argv[1],'--repo',sys.argv[2],'--json','number,url,state,headRefName,headRefOid,isCrossRepository,baseRefOid'],capture_output=True,timeout=30,check=True)
+ if len(r.stdout)>1048576: raise ValueError()
+ sys.stdout.buffer.write(r.stdout)
+except (subprocess.SubprocessError,ValueError,OSError): sys.exit(1)
+PYGH
+    ) || return 1
+    jq -e --argjson n "$number" --arg repo "$repo" --arg branch "$BRANCH" --arg head "$head" '
+      .number == $n and .url == ("https://github.com/"+$repo+"/pull/"+($n|tostring)) and .state == "OPEN"
+      and .headRefName == $branch and .headRefOid == $head and .isCrossRepository == false
+      and (.baseRefOid | type == "string" and test("^[a-f0-9]{40}$"))' <<< "$pr" >/dev/null || return 1
+    [[ "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" == "$head" ]] || return 1
+    work=$(cd "$SCRIPT_DIR/../../../.." && cd .. && pwd -P) || return 1
+    [[ "${work##*/}" == "$BOUND_RUN" ]] || return 1
+    work=$(umask 077; mktemp -d "$work/.candidate-observation.XXXXXXXX") || return 1
+    artifact="$work/pr.json"; report="$work/facts.json"
+    jq -cS '{number,url,state,headRefName,headRefOid,isCrossRepository,baseRefOid}' <<< "$pr" > "$artifact" || return 1
+    jq -n --arg path "$artifact" --arg repo "$repo" --arg head "$head" --arg n "$number" \
+      '{facts:[("已只读核对同仓 PR #"+$n+" 的当前 HEAD "+$head)],evidence:[{path:$path,command:("gh pr view "+$n+" --repo "+$repo+" --json number,url,state,headRefName,headRefOid,isCrossRepository,baseRefOid"),result:"OBSERVED"}],dod_evidence:{}}' > "$report" || return 1
+    digest=$(node -e 'const f=require("fs"),c=require("crypto");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$artifact") || return 1
+    main=$(jq -er '.pr.main' <<< "$current") || return 1
+    uncertain=0
+    (cd "$PROJECT_ROOT" && env -i PATH="$PATH" HOME="$HOME" GH_TOKEN="${GH_TOKEN:-}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 python3 "$helper" --loaded-skill "$skill" --task-id "$TASK_ID" --repo "$repo" --pr "$number" --head "$head" --actor "$BOUND_OWNER" --facts-file "$report" --dev-mode "$DEV_MODE_FILE" --brain-url "$BRAIN_API_URL") || uncertain=1
+    deadline=$((SECONDS+120))
+    while (( SECONDS < deadline )); do
+      remaining=$((deadline-SECONDS)); (( remaining > 10 )) && remaining=10
+      TASK_SNAPSHOT=$(curl -fsS --max-time "$remaining" "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}") || return 1
+      require_runner_binding
+      jq -e '(.payload.stop_requested | not) and (.payload.cancel_requested | not) and (.payload.owner_hold | not)' <<< "$TASK_SNAPSHOT" >/dev/null || return 1
+      if jq -e --arg id "$TASK_ID" --arg run "$BOUND_RUN" --arg owner "$BOUND_OWNER" --arg repo "$repo" --argjson n "$number" --arg head "$head" --arg artifact "$artifact" --arg digest "$digest" '
+        .result.ship_candidate as $c | .status == "in_progress" and .payload.current_run_id == $run and .claimed_by == $owner
+        and (.payload.stop_requested | not) and (.payload.cancel_requested | not) and (.payload.owner_hold | not)
+        and $c.task_id == $id and $c.current_run_id == $run and $c.actor == $owner and $c.repo == $repo
+        and $c.pr_number == $n and $c.head_sha == $head and $c.pr_state == "OPEN" and $c.merged == false
+        and ($c.dod_evidence | type == "object" and length == 0)
+        and ($c.evidence | type == "array" and length == 1 and .[0].path == $artifact and .[0].sha256 == $digest and .[0].result == "OBSERVED")' <<< "$TASK_SNAPSHOT" >/dev/null; then
+        remaining=$((deadline-SECONDS)); (( remaining > 0 )) || return 1
+        guard=$(curl -fsS --max-time "$remaining" "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}/managed-pr-candidate-capability?run_id=${BOUND_RUN}") || return 1
+        verify_resume_candidate_readback "$guard" "$main" "$head" || return 1
+        [[ "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" == "$head" ]] || return 1
+        return 0
+      fi
+      [[ "$uncertain" == 1 ]] || return 1
+      sleep 1
+    done
+    return 1
+}
+if [[ "${1:-}" == --register-resume-candidate ]]; then
+    register_resume_candidate
+    return $?
+fi
 if [[ "${1:-}" == --verify-pr-update ]]; then
     verify_managed_pr_update "$@"
     return $?
@@ -372,7 +464,8 @@ if [[ "$RETRY_COUNT" == 1 ]]; then
 fi
 
 run_codex_turn() {
-    local previous_usage ERR_FILE EVENTS usage
+    local previous_usage ERR_FILE EVENTS usage observer_pid=""
+    if [[ -n "${MANAGED_PR_OBSERVATION_PATH:-}" ]]; then node "$SCRIPT_DIR/../coding-workflow/lib/codex-auth.mjs" --observe-managed-pr "${MANAGED_PR_OBSERVATION_PATH%/*}" "$WORKTREE_BASE" "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "$MANAGED_RESUME_PR" & observer_pid=$!; fi
     previous_usage="$USAGE_BATCHES"
     USAGE_BATCHES="null"
     if ERR_FILE=$(mktemp "$(dirname "$CODEX_MANAGED_ARGS_FILE")/.stderr.XXXXXXXX"); then
@@ -400,6 +493,7 @@ run_codex_turn() {
             "${CODEX_TURN_ARGS[@]}" \
             "$CODEX_PROMPT" 2>&1) || CODEX_EXIT_CODE=$?
     fi
+    if [[ -n "$observer_pid" ]]; then kill "$observer_pid" 2>/dev/null || true; wait "$observer_pid" 2>/dev/null || true; fi
 }
 
 run_codex_turn

@@ -43,3 +43,9 @@ it('手机目录使用独立批准SSH hub，不借worker HTTP endpoint',async()=
  await d.refresh({pool:db(value)});const req={machineId:n.canonical_id,surface:'phone_ssh',provider:'adb',account:'test',profileId:'adb_get_state'};
  expect(d.matches(req)).not.toBeNull();n.endpoints={worker:'http://worker:5231'};await d.refresh({pool:db(value)});expect(d.matches(req)).toBeNull();
 });
+it('排队中的刷新被取消后不得再访问已释放连接',async()=>{
+ const d=createExecutionDirectory();let release,calls=0;const first=d.refresh({pool:{query:async()=>{await new Promise(r=>{release=r;});return {rows:rows()};}}});
+ await Promise.resolve();const controller=new AbortController();const second=d.refresh({pool:{query:async()=>{calls++;return {rows:rows()};}},signal:controller.signal});
+ controller.abort(Error('deadline'));await expect(second).rejects.toThrow('deadline');release();await first;
+ await new Promise(resolve=>setImmediate(resolve));expect(calls).toBe(0);
+});

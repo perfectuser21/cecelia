@@ -50,11 +50,19 @@ async function checkBudget(db, taskId, attempt) {
   return row;
 }
 
-async function checkLease(db, taskId) {
+async function checkLease(db, taskId, expected) {
   await db.query('SELECT task_id FROM task_leases WHERE task_id=$1 FOR UPDATE', [taskId]);
   const lease = await db.query(`SELECT t.id FROM tasks t JOIN task_leases l ON ${ACTIVE_CLAIM_SQL}
     WHERE t.id=$1`, [taskId]);
-  if (lease.rowCount !== 1) deny('LEASE_REQUIRED');
+  if (lease.rowCount === 1) return;
+  const none=await db.query('SELECT 1 FROM task_leases WHERE task_id=$1 LIMIT 1',[taskId]);
+  if(none.rowCount || !expected?.run_id || !expected?.claimer || !expected?.claim_epoch) deny('LEASE_REQUIRED');
+  const {readManagedWorkspaceResumeReservation}=await import('./managed-workspace-resume-read.js');
+  let manifest;try{manifest=await readManagedWorkspaceResumeReservation(db,taskId,expected.run_id);}catch{deny('LEASE_REQUIRED');}
+  if(!manifest||!['managed-workspace-resume/v2','managed-workspace-resume/v3'].includes(manifest.schema_version)
+    ||manifest.claimed_by!==expected.claimer)deny('LEASE_REQUIRED');
+  const same=await db.query('SELECT $1::timestamptz=$2::timestamptz AS same',[manifest.claim_epoch,expected.claim_epoch]);
+  if(same.rows[0]?.same!==true)deny('LEASE_REQUIRED');
 }
 
 export async function reserveManagedDelivery(pool, task, launch, receipt, freshExit) {
@@ -77,7 +85,7 @@ export async function reserveManagedDelivery(pool, task, launch, receipt, freshE
       if (!identity || candidate.repo !== identity.repo || (candidate.branch != null && candidate.branch !== identity.branch)
         || (task.pr_url && task.pr_url !== candidate.pr_url)
         || task.result.coding_pathway_selection?.actor !== task.claimed_by) deny('IDENTITY_MISMATCH');
-      await checkLease(db, task.id);
+      await checkLease(db, task.id, recoveryIdentity(task));
     }
     const attempt = { attempt_id: randomUUID(), ...recoveryIdentity(task), deferred_count: deferred, retry };
     await db.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
@@ -100,6 +108,6 @@ export async function confirmManagedExit(pool, snapshot, inspect) {
 }
 
 export async function checkManagedReservation(db, taskId, attempt) {
-  if (attempt.retry) await checkLease(db, taskId);
+  if (attempt.retry) await checkLease(db, taskId, attempt);
   await checkBudget(db, taskId, attempt);
 }

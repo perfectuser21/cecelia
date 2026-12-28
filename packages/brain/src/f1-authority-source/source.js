@@ -123,7 +123,7 @@ export async function readF1AuthorityForTask(db,task) {
     try{
       if(!sealed(row,'workflow',scope)||!sealed(activity,'activity',scope)||row.source_commit!==activity.source_commit
         ||row.contract_sha256!==activity.contract_sha256||activity.payload.registry_sha256!==registry.registry_sha256
-        ||!await servingF1PolicyMatches(activity.payload.implementation_bindings,activity.source_commit))continue;
+        ||!await servingF1PolicyMatches(activity.payload.implementation_bindings,activity.source_commit,{signal:db.abortSignal}))continue;
       return authorityFromVersions(row,activity);
     }catch{ /* Invalid immutable history never grants authority. */ }
   }

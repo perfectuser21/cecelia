@@ -83,13 +83,14 @@ describe('真实远端读取入口的 PR base SHA',()=>{
    else if(path===compare)result={data:comparison??{base_commit:{sha:stale},merge_base_commit:{sha:stale},status:'ahead'},next:false};
    else result=await fallback(path);
    return {ok:true,headers:{get:()=>null},json:async()=>result.data};};
-  return {seen,read:()=>readManagedPrResumeGithub(input,{tokenFn:async()=> 'fixture',fetchFn})};
+  return {seen,read:(options={})=>readManagedPrResumeGithub(input,{tokenFn:async()=> 'fixture',fetchFn,...options})};
  }
  it('base 相等或为当前 main 祖先时通过并继续比较当前 main',async()=>{
   const same=transport(),older=transport({baseSha:stale});
   expect(await same.read()).toMatchObject({head,main,merge_base:original});
   const result=await older.read();expect(result).toMatchObject({head,main,merge_base:original});
   expect(result).not.toHaveProperty('pr_base_sha');
+  expect((await transport({baseSha:stale}).read({includePrBase:true})).pr_base_sha).toBe(stale);
   expect(older.seen.filter(x=>x===compare)).toHaveLength(2);
   expect(older.seen.filter(x=>x===`repos/${input.repo}/compare/${main}...${head}`)).toHaveLength(2);
  });

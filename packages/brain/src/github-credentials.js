@@ -8,13 +8,13 @@ const execFile = promisify(execFileCb);
 
 const DEFAULT_CREDS_FILE = path.join(os.homedir(), '.credentials', 'github.env');
 
-async function tryGhAuthToken() {
-  const { stdout } = await execFile('gh', ['auth', 'token'], { timeout: 5000 });
+async function tryGhAuthToken(signal) {
+  const { stdout } = await execFile('gh', ['auth', 'token'], { timeout: 5000, signal });
   return String(stdout || '').trim();
 }
 
-async function tryReadCredsFile(filePath = DEFAULT_CREDS_FILE) {
-  return readFile(filePath, 'utf8');
+async function tryReadCredsFile(filePath = DEFAULT_CREDS_FILE, signal) {
+  return readFile(filePath, {encoding:'utf8',signal});
 }
 
 /**
@@ -28,26 +28,29 @@ async function tryReadCredsFile(filePath = DEFAULT_CREDS_FILE) {
  * @returns {Promise<string>}
  */
 export async function resolveGitHubToken(deps = {}) {
-  const execFn = deps.execFn || tryGhAuthToken;
-  const readFileFn = deps.readFileFn || (() => tryReadCredsFile(deps.credsPath));
+  const execFn = deps.execFn || (()=>tryGhAuthToken(deps.signal));
+  const readFileFn = deps.readFileFn || (() => tryReadCredsFile(deps.credsPath,deps.signal));
+  deps.signal?.throwIfAborted();
 
   const envTok = process.env.GITHUB_TOKEN;
   if (envTok && envTok.trim()) return envTok.trim();
 
   try {
     const ghTok = await execFn();
+    deps.signal?.throwIfAborted();
     if (ghTok && String(ghTok).trim()) return String(ghTok).trim();
-  } catch { /* fallthrough */ }
+  } catch { deps.signal?.throwIfAborted(); }
 
   try {
     const fileContent = await readFileFn();
+    deps.signal?.throwIfAborted();
     if (typeof fileContent === 'string') {
       for (const line of fileContent.split(/\r?\n/)) {
         const m = line.match(/^\s*GITHUB_TOKEN\s*=\s*(\S+)\s*$/);
         if (m && m[1]) return m[1];
       }
     }
-  } catch { /* fallthrough */ }
+  } catch { deps.signal?.throwIfAborted(); }
 
   throw new Error('github_token_unavailable');
 }

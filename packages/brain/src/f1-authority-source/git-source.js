@@ -16,10 +16,10 @@ export function servingF1FileUrl(repositoryPath,moduleUrl=import.meta.url){
     ||repositoryPath.split('/').some(part=>!part||part==='.'||part==='..'))throw sourceFailure('F1_SOURCE_RUNTIME_PATH_INVALID');
   return new URL('../../'+repositoryPath.slice('packages/brain/'.length),moduleUrl);
 }
-export async function servingF1PolicyMatches(bindings,revision) {
+export async function servingF1PolicyMatches(bindings,revision,{signal}={}) {
   for(const path of F1_POLICY_PATHS){
     const matches=bindings?.filter(item=>item.path===path&&item.repo===F1_IDENTITY.repo&&item.revision===revision);
-    if(matches?.length!==1||sha256(await readFile(servingF1FileUrl(path)))!==matches[0].content_sha256)return false;
+    if(matches?.length!==1||sha256(await readFile(servingF1FileUrl(path),{signal}))!==matches[0].content_sha256)return false;
   }
   return true;
 }

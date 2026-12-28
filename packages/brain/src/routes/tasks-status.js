@@ -22,6 +22,7 @@ import { afterTerminalTransition, isRelayTerminalStatus } from '../lib/task-term
 import { getTaskType } from '../lib/task-type-registry.js';
 import { authoringMutationError } from '../workflow-authoring/task-guard.js';
 import { requestDispatchWake } from '../lib/dispatch-wake.js';
+import { checkManagedPrCandidateWrite } from '../lib/managed-pr-candidate-write.js';
 
 export function registerTaskStatusRoutes(router) {
 
@@ -105,6 +106,10 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       await assertManagedToonflowRoute(pool, task);
     }
     const writesCandidate = result && Object.hasOwn(result, 'ship_candidate');
+    if (writesCandidate) {
+      try { await checkManagedPrCandidateWrite(pool, task, result.ship_candidate,{deadline:req.managedCandidateDeadline}); }
+      catch { return res.status(409).json({ success: false, code: 'MANAGED_PR_CANDIDATE_UNCONFIRMED' }); }
+    }
     if ((writesCandidate || status === 'completed_no_pr') && (
       isCanvasRepository(task.payload?.repo) || hasToonflowBootstrapScope(task.payload?.map_scope)
     )) {

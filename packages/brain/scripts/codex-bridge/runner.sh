@@ -162,7 +162,7 @@ if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false && -n "${CODEX_MAN
     require_runner_binding
     export MANAGED_RESUME_TASK_SNAPSHOT="$TASK_SNAPSHOT"
     MANAGED_RESUME_REVIEW=$(source "$SCRIPT_DIR/managed-usage.sh" --workspace-restore) || exit 1
-    if [[ "$MANAGED_RESUME_REVIEW" == PRv2:* ]]; then MANAGED_RESUME_PR=${MANAGED_RESUME_REVIEW#PRv2:}; MANAGED_RESUME_REVIEW=$(jq -er '.review' <<< "$MANAGED_RESUME_PR"); fi
+    if [[ "$MANAGED_RESUME_REVIEW" == PRv2:* ]]; then MANAGED_RESUME_PR=${MANAGED_RESUME_REVIEW#PRv2:}; MANAGED_RESUME_REVIEW=$(jq -er '.review' <<< "$MANAGED_RESUME_PR"); [[ "$(jq -r '.repo' <<< "$MANAGED_RESUME_PR")" != perfectuser21/cecelia ]] || MANAGED_CECELIA_RESUME=true; fi
     unset MANAGED_RESUME_TASK_SNAPSHOT
 fi
 
@@ -300,7 +300,7 @@ $entry
 - 目标分支: ${branch}（远端 origin）
 - 工作目录: $project_root
 $(task_materials)
-${MANAGED_RESUME_REVIEW:-}
+${MANAGED_RESUME_REVIEW:-} ${MANAGED_PR_OBSERVATION_PROMPT:-}
 遵守原任务授权和目标仓库保护，任务状态和验收证据以原单读回为准。
 $(coding_pathway_context "$skill" "$task_id")
 PROMPT
@@ -386,7 +386,7 @@ while true; do
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
         CODEX_TURN_ARGS+=(-c "model_reasoning_effort=\"${CODEX_REASONING_EFFORT}\"")
     fi
-    [[ "$DRY_RUN" == true || "$SKILL" != dev || -z "$TASK_ID" ]] || prepare_f1_scope_policy || exit 1
+    [[ "$DRY_RUN" == true || "$SKILL" != dev || -z "$TASK_ID" ]] || { prepare_f1_scope_policy && source "$SCRIPT_DIR/managed-usage.sh" --register-resume-candidate && prepare_managed_pr_observation; } || exit 1
     if [[ -n "$PR_CONTEXT" ]]; then
         KNOWN_PR=true
         CODEX_PROMPT="$(build_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
@@ -409,8 +409,8 @@ while true; do
     echo "  执行 Codex（模型: ${CODEX_MODEL}，推理强度: ${CODEX_REASONING_EFFORT}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
     CODEX_EXIT_CODE=0
     SHIPPING_TURN=""
-    if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
-        SHIPPING_TURN=$(mktemp -d "$SHIPPING_RUN_ROOT/.shipping-turn.XXXXXXXX")
+    if [[ -n "$SHIPPING_RUN_ROOT" || "${MANAGED_CECELIA_RESUME:-}" == true ]]; then
+        SHIPPING_TURN=$(mktemp -d "${SHIPPING_RUN_ROOT:-$(cd "$SCRIPT_DIR/../../../../.." && pwd -P)}/.shipping-turn.XXXXXXXX")
         CODEX_TURN_ARGS+=(--output-last-message "$SHIPPING_TURN/final.json")
     fi
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
@@ -435,10 +435,10 @@ while true; do
     fi
     if [[ -n "$SHIPPING_TURN" ]]; then
         if [[ "$CODEX_EXIT_CODE" -eq 0 ]]; then
-            record_managed_shipping "$SHIPPING_TURN" "$SHIPPING_TURN/final.json"
+            if [[ "${MANAGED_CECELIA_RESUME:-}" == true ]]; then if [[ "$RETRY_COUNT" -ge "$CODEX_MAX_RETRIES" && "$(jq -r ' .action // empty' "$SHIPPING_TURN/final.json" 2>/dev/null)" == request_attach_review ]]; then echo managed_review_no_next_turn >&2; else verify_resume_clean_checkout "$(jq -r '.result.ship_candidate.head_sha' <<< "$TASK_SNAPSHOT")" "$(jq -r '.head_sha' <<< "$MANAGED_RESUME_PR")" && node "$SCRIPT_DIR/../coding-workflow/lib/codex-auth.mjs" --managed-pr-request "$SHIPPING_TURN/final.json" "$WORKTREE_BASE" "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "$MANAGED_RESUME_PR" || true; fi; else record_managed_shipping "$SHIPPING_TURN" "$SHIPPING_TURN/final.json"; fi
         fi
         rm -f "$SHIPPING_TURN/final.json"
-        rmdir "$SHIPPING_TURN"
+        if [[ -f "$SHIPPING_TURN/.review-attached" && ! -L "$SHIPPING_TURN/.review-attached" ]]; then rm -f "$SHIPPING_TURN/.review-attached"; rmdir "$SHIPPING_TURN"; continue; fi; rmdir "$SHIPPING_TURN"
     fi
     finish_verified_task
 

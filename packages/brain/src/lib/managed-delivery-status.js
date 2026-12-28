@@ -89,7 +89,7 @@ function describe(row, processState) {
   if (row.pending_attempt) {
     return result('needs_attention', 'RECOVERY_UNCONFIRMED', '查证在途验收结果，禁止重复接续');
   }
-  if (!lease_valid) {
+  if (!lease_valid && !row.no_lease_resume_authorized) {
     return result('needs_attention', row.reason ?? 'LEASE_REQUIRED', '缺少有效原租约，禁止接续');
   }
   return result('exited_pending_delivery', row.reason ?? 'DELIVERY_PENDING', '核对原候选交付证据');
@@ -103,6 +103,12 @@ export async function attachManagedDelivery(pool, tasks, { inspect = false } = {
   const { rows } = await pool.query(evidence, [[...targets.keys()]]);
   for (const row of rows) {
     const task = targets.get(row.id);
+    if(row.lease_status==='absent'&&row.receipt&&row.candidate_matches) {
+      try {const {readManagedWorkspaceResumeReservation}=await import('./managed-workspace-resume-read.js');
+        const manifest=await readManagedWorkspaceResumeReservation(pool,row.id,row.payload?.current_run_id);
+        row.no_lease_resume_authorized=['managed-workspace-resume/v2','managed-workspace-resume/v3'].includes(manifest?.schema_version);
+      } catch {row.no_lease_resume_authorized=false;}
+    }
     task.managed_delivery = describe(row, await observe(pool, row, inspect));
   }
 }

@@ -28,8 +28,8 @@ export function computeSnapshotFreshness(scannedAt) {
 /**
  * 获取 graph_edges 最新 scanned_at（按 repo）
  */
-async function getGraphFreshness(repo) {
-  const { rows } = await pool.query(
+async function getGraphFreshness(repo,db=pool) {
+  const { rows } = await db.query(
     `SELECT MAX(scanned_at) AS latest FROM graph_edges WHERE repo = $1`,
     [repo]
   );
@@ -39,8 +39,8 @@ async function getGraphFreshness(repo) {
 /**
  * 获取 test_registry 最新 scanned_at（按 repo）
  */
-async function getTestFreshness(repo) {
-  const { rows } = await pool.query(
+async function getTestFreshness(repo,db=pool) {
+  const { rows } = await db.query(
     `SELECT MAX(scanned_at) AS latest FROM test_registry WHERE repo = $1`,
     [repo]
   );
@@ -50,8 +50,8 @@ async function getTestFreshness(repo) {
 /**
  * 获取 api_registry 最新 scanned_at（按 repo）
  */
-async function getApiFreshness(repo) {
-  const { rows } = await pool.query(
+async function getApiFreshness(repo,db=pool) {
+  const { rows } = await db.query(
     `SELECT MAX(scanned_at) AS latest FROM api_registry WHERE repo = $1`,
     [repo]
   );
@@ -61,8 +61,8 @@ async function getApiFreshness(repo) {
 /**
  * 获取 db_schema_registry 最新 scanned_at（按 repo）
  */
-async function getDbSchemaFreshness(repo) {
-  const { rows } = await pool.query(
+async function getDbSchemaFreshness(repo,db=pool) {
+  const { rows } = await db.query(
     `SELECT MAX(scanned_at) AS latest FROM db_schema_registry WHERE repo = $1`,
     [repo]
   );
@@ -286,12 +286,12 @@ export async function resolveAllNodeStates(scopeKey, nodes) {
  * @param {string} scopeKey
  * @param {string} repo
  */
-export async function getFactHealthSummary(scopeKey, repo) {
+export async function getFactHealthSummary(scopeKey, repo,{db=pool}={}) {
   const [graphFresh, testFresh, apiFresh, dbFresh] = await Promise.all([
-    getGraphFreshness(repo || scopeKey),
-    getTestFreshness(repo || scopeKey),
-    getApiFreshness(repo || scopeKey),
-    getDbSchemaFreshness(repo || scopeKey),
+    getGraphFreshness(repo || scopeKey,db),
+    getTestFreshness(repo || scopeKey,db),
+    getApiFreshness(repo || scopeKey,db),
+    getDbSchemaFreshness(repo || scopeKey,db),
   ]);
 
   return {
