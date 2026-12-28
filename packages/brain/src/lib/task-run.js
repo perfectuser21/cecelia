@@ -289,13 +289,14 @@ async function startDefinedRun({taskId,runId,source,context,definition},deps){
  * @param {{pool?: {query: Function}, emit?: Function}} [deps]
  * @returns {Promise<{updated: boolean}>}
  */
-export async function finishRun({ runId, status, exitCode, artifacts, error, result: extra = {} } = {}, deps = {}) {
+export async function finishRun({ taskId, runId, status, exitCode, artifacts, error, result: extra = {} } = {}, deps = {}) {
   try {
     if (!runId) throw new Error('finishRun requires runId');
     const finalStatus = normalizeRunStatus(status);
     if (finalStatus === 'running') return { updated: false };
     const base = extra && typeof extra === 'object' && !Array.isArray(extra) ? extra : {};
     const result = { ...base, ...buildRunResult({ exitCode, artifacts }) };
+    if (deps.preserveExistingArtifacts) delete result.artifacts;
     const pool = await resolvePool(deps);
     const upd = await pool.query(
       `UPDATE task_runs
@@ -304,9 +305,9 @@ export async function finishRun({ runId, status, exitCode, artifacts, error, res
               result = COALESCE(result, '{}'::jsonb) || $3::jsonb,
               error_message = COALESCE($4, error_message),
               updated_at = NOW()
-        WHERE run_id = $1 AND ended_at IS NULL
+        WHERE run_id = $1 AND ended_at IS NULL${taskId ? ' AND task_id = $5::uuid' : ''}
         RETURNING id, task_id, status, result`,
-      [String(runId), finalStatus, JSON.stringify(result), error ? String(error).slice(0, 500) : null],
+      [String(runId), finalStatus, JSON.stringify(result), error ? String(error).slice(0, 500) : null, ...(taskId ? [taskId] : [])],
     );
     const row = upd?.rows?.[0];
     if (row) await emitRunFinished(row, runId, deps);

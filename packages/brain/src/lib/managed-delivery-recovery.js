@@ -2,6 +2,7 @@ import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { binding, identityFields } from './managed-coding-exit-identity.js';
+import { currentRunDeferredSql, hasAuthorizedRunBudget } from './managed-delivery-run-budget.js';
 
 export const MANAGED_DELIVERY_RETRY_LIMIT = 10;
 export const ACTIVE_CLAIM_SQL = `l.task_id=t.id AND l.claimer=t.claimed_by AND l.claimed_at=t.claimed_at
@@ -33,16 +34,18 @@ export function recoveryIdentity(task) {
     run_id: task.payload?.current_run_id, head_sha: task.result?.ship_candidate?.head_sha };
 }
 
-async function checkBudget(db, taskId, attempt) {
+async function checkBudget(db, taskId, runId, attempt) {
+  const authorized=await hasAuthorizedRunBudget(db,taskId,runId);
+  const scope=authorized?currentRunDeferredSql('e','t',"t.payload->>'current_run_id'"):'TRUE';
   const { rows: [row] } = await db.query(`
-    SELECT count(*) FILTER (WHERE event_type='managed_delivery_deferred')::int AS deferred,
-      bool_or(event_type='managed_delivery_rejected') AS rejected,
-      bool_or(event_type='managed_delivery_deferred'
-        AND payload->>'code' IS DISTINCT FROM 'VERIFIED_MERGE_MANAGED_EXIT_PENDING') AS tried,
-      bool_or(event_type='managed_delivery_deferred' AND created_at>clock_timestamp()-interval '2 minutes'
-        AND payload->>'code' IS DISTINCT FROM 'VERIFIED_MERGE_MANAGED_EXIT_PENDING') AS recent,
-      jsonb_agg(payload) FILTER (WHERE ${OPEN_RECOVERY_SQL}) AS attempts
-    FROM task_events e WHERE task_id=$1 AND event_type IN
+    SELECT count(*) FILTER (WHERE e.event_type='managed_delivery_deferred' AND (${scope}))::int AS deferred,
+      bool_or(e.event_type='managed_delivery_rejected') AS rejected,
+      bool_or(e.event_type='managed_delivery_deferred' AND (${scope})
+        AND e.payload->>'code' IS DISTINCT FROM 'VERIFIED_MERGE_MANAGED_EXIT_PENDING') AS tried,
+      bool_or(e.event_type='managed_delivery_deferred' AND (${scope}) AND e.created_at>clock_timestamp()-interval '2 minutes'
+        AND e.payload->>'code' IS DISTINCT FROM 'VERIFIED_MERGE_MANAGED_EXIT_PENDING') AS recent,
+      jsonb_agg(e.payload) FILTER (WHERE ${OPEN_RECOVERY_SQL}) AS attempts
+    FROM task_events e JOIN tasks t ON t.id=e.task_id WHERE e.task_id=$1 AND e.event_type IN
       ('managed_delivery_deferred','managed_delivery_rejected','managed_delivery_recovery_attempt')`, [taskId]);
   if (row.rejected) deny('REJECTED');
   if (row.deferred >= MANAGED_DELIVERY_RETRY_LIMIT) deny('RETRY_LIMIT');
@@ -76,7 +79,7 @@ export async function reserveManagedDelivery(pool, task, launch, receipt, freshE
         AND r.context->'coding_launch'=$6 AND r.result->'managed_coding_exit'=$7 FOR UPDATE OF t,r`,
     [task.id, task.claimed_by, task.claimed_at, task.payload, task.result, launch, receipt]);
     if (locked.rowCount !== 1) deny('IDENTITY_MISMATCH');
-    const { deferred, tried } = await checkBudget(db, task.id);
+    const { deferred, tried } = await checkBudget(db, task.id, task.payload?.current_run_id);
     const retry = !freshExit || Boolean(tried);
     const identity = binding({ ...task, coding_launch: launch, workspace_resume_inspect:locked.rows[0].workspace_resume_inspect }, { allowCandidate: true });
     const candidate = task.result.ship_candidate;
@@ -109,5 +112,5 @@ export async function confirmManagedExit(pool, snapshot, inspect) {
 
 export async function checkManagedReservation(db, taskId, attempt) {
   if (attempt.retry) await checkLease(db, taskId, attempt);
-  await checkBudget(db, taskId, attempt);
+  await checkBudget(db, taskId, attempt.run_id, attempt);
 }
