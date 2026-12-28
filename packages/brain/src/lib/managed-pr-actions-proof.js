@@ -25,7 +25,7 @@ export async function verifyActionsStatus(read, input, status) {
   ||pull.head?.sha!==head||pull.head?.ref!==branch||pull.head?.repo?.full_name!==repo
   ||pull.base?.sha!==base||pull.base?.ref!=='main'||pull.base?.repo?.full_name!==repo)fail();
  if(run?.id!==runId||run.status!=='completed'||run.conclusion!=='success'||!Number.isSafeInteger(run.run_attempt)||run.run_attempt<1
-  ||!['workflow_run','workflow_dispatch'].includes(run.event)||run.head_branch!=='main'||!SHA.test(run.head_sha??'')
+  ||(run.event!=='workflow_run'&&run.event!=='workflow_dispatch')||run.head_branch!=='main'||!SHA.test(run.head_sha??'')
   ||run.path!=='.github/workflows/pstack-original-task.yml'||run.repository?.full_name!==repo
   ||run.head_repository?.full_name!==repo||!Number.isSafeInteger(run.check_suite_id))fail();
  const [suite,compare]=await Promise.all([read(`check-suites/${run.check_suite_id}`),read(`compare/${run.head_sha}...${main}`)]);
