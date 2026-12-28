@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { decisions, exerciseDelivery } from './director-machine-cases.js';
 import express from 'express';
 import httpRequest from 'supertest';
 import { registerTaskReadRoutes } from '../../routes/task-read-routes.js';
@@ -219,7 +220,14 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   const { pool, env } = fixture;
   await pool.query("INSERT INTO areas(id,name) VALUES($1,'隔离部门')", [area_id]);
   await pool.query("INSERT INTO projects(id,name,area_id) VALUES($1,'隔离项目',$2)", [project_id, area_id]);
-  await projectF1(fixture, repository.head, repository.path);
+  const initialManifest = structuredClone(centralManifest);
+  const initialF1 = initialManifest.capabilities.find(cap => cap.key === 'F1');
+  initialF1.exact_paths = initialF1.exact_paths.filter(path => !['docs/current/CI_PIPELINE.md', '.github/workflows/pstack-original-task.yml'].includes(path));
+  await projectF1(fixture, repository.head, repository.path, initialManifest);
+  await pool.query('ALTER TABLE decisions ADD COLUMN IF NOT EXISTS made_by text, ADD COLUMN IF NOT EXISTS author text');
+  for (const {id,author,topic,decision,reason} of decisions) {
+    await pool.query("INSERT INTO decisions(id,author,made_by,topic,decision,reason,status) VALUES($1,$2,'user',$3,$4,$5,'active')",[id,author,topic,decision,reason]);
+  }
   const reproject = async revision => {
     const client = await pool.connect();
     try {
@@ -234,6 +242,9 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   };
   await reproject('a'.repeat(40));
   await enableManagedCodingDispatch(pool);
+  await pool.query(`ALTER TABLE execution_node_versions ADD COLUMN machine_registry_id uuid;
+    ALTER TABLE execution_grants ADD COLUMN provenance text DEFAULT '';
+    UPDATE execution_node_versions v SET machine_registry_id=n.machine_registry_id FROM execution_nodes n WHERE n.current_version_id=v.id`);
   env.DIRECTOR_INTAKE_WRITE = '1';
   env.DIRECTOR_PROJECT_ROUTES = JSON.stringify([{ ...grant, workflows: [] }]);
   vi.stubEnv('DIRECTOR_INTAKE_WRITE', env.DIRECTOR_INTAKE_WRITE);
@@ -378,11 +389,63 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
   await pool.query("UPDATE map_projection_runs SET status='superseded',activated_at=$2,error=NULL WHERE id=$1", [previousRun,oldRun.activated_at]);
   expect((await read()).status).toBe(200);
   const changedManifest = structuredClone(centralManifest);
-  changedManifest.capabilities.find(cap => cap.key === 'F1').name += '更新';
   const draft = await submitManifestDraft({scopeKey:'cecelia',manifest:changedManifest,
     sourceDecisionId:changedManifest.source_decision_id}, {db:fixture.db});
   await activateManifest({scopeKey:'cecelia',manifestId:draft.id}, {db:fixture.db,
     projector:({client,manifestVersion}) => projectMapManifest({client,manifestVersion,mode:'activation',
       factRevisions:{cecelia:'c'.repeat(40)},loadAnchorProjection:async()=>({nodes:[],edges:[],fact_revisions:{}})})});
+  expect((await read()).status).toBe(200);
+  expect((await checkGate()).status).toBe(200);
+  await pool.query("UPDATE tasks SET executor_kind='external-worker',result=jsonb_set(result,'{ship_candidate,current_run_id}',to_jsonb($2::text)) WHERE id=$1",[candidate.id,run]);
+  const machineTask = (await pool.query('SELECT * FROM tasks WHERE id=$1',[candidate.id])).rows[0];
+  const coding_launch={schema_version:'fleet-coding-start/v1',status:'accepted',task_id:candidate.id,run_id:run,repo,branch:machineTask.payload.branch,machine_id:'us-mac-m4',account_id:'team6'};
+  await pool.query("INSERT INTO task_runs(task_id,run_id,status,context) VALUES($1,$2,'running',$3)",[candidate.id,run,{coding_launch}]);
+  const {machineAuthority}=await import('../../lib/director-machine-authority.js');
+  expect(await machineAuthority(pool,machineTask,env)).toMatchObject({task_id:candidate.id,map_node:'F1'});
+  const completionDb=await pool.connect(),revokeDb=await pool.connect();
+  try {
+    await completionDb.query('BEGIN');await revokeDb.query('BEGIN');
+    await revokeDb.query("SELECT pg_advisory_xact_lock(hashtextextended('harness_attempt_machine:'||$1::text,0))",['us-mac-m4']);
+    await completionDb.query("SELECT pg_advisory_xact_lock(hashtextextended('headed_task_owner:'||$1::text,0))",[candidate.id]);
+    await completionDb.query("SET LOCAL lock_timeout='1s'");
+    await expect(machineAuthority(completionDb,machineTask,env)).rejects.toMatchObject({code:'DIRECTOR_MACHINE_AUTHORITY_BUSY'});
+    const {managedDeliveryEventType}=await import('../../lib/verified-merge-reconciliation.js');
+    expect(managedDeliveryEventType({code:'DIRECTOR_MACHINE_AUTHORITY_BUSY'})).toBe('managed_delivery_deferred');
+    await completionDb.query('ROLLBACK');
+    await completionDb.query('BEGIN');
+    const stopped=await completionDb.query("SELECT pg_try_advisory_xact_lock_shared(hashtextextended('headed_task_owner:'||$1::text,0)) AS acquired",[candidate.id]);
+    expect(stopped.rows[0].acquired).toBe(true);
+    await completionDb.query('ROLLBACK');await revokeDb.query('ROLLBACK');
+    await completionDb.query('BEGIN');await revokeDb.query('BEGIN');
+    expect(await machineAuthority(completionDb,machineTask,env)).toBeTruthy();
+    expect(await machineAuthority(completionDb,machineTask,env)).toBeTruthy();
+    const locked=await revokeDb.query("SELECT pg_try_advisory_xact_lock(hashtextextended('harness_attempt_machine:'||$1::text,0)) AS acquired",['us-mac-m4']);
+    expect(locked.rows[0].acquired).toBe(false);
+    const {rows:[executionGrant]}=await revokeDb.query("SELECT id FROM execution_grants WHERE surface='harness' AND account_id='team6' AND state='active' LIMIT 1");
+    const {revokeGrant}=await import('../../execution-directory/store.js');
+    const revoking=revokeGrant({pool,grantId:executionGrant.id});
+    await completionDb.query('COMMIT');
+    await revoking;
+    expect((await revokeDb.query('SELECT state FROM execution_grants WHERE id=$1',[executionGrant.id])).rows[0].state).toBe('revoked');
+    await revokeDb.query('ROLLBACK');
+    expect(await machineAuthority(pool,machineTask,env)).toBeNull();
+    await pool.query("UPDATE execution_grants SET state='active' WHERE id=$1",[executionGrant.id]);
+  } finally { completionDb.release();revokeDb.release(); }
+  await pool.query("UPDATE decisions SET status='revoked' WHERE id=$1",[decisions[0].id]);
+  expect(await machineAuthority(pool,machineTask,env)).toBeNull();
+  await pool.query("UPDATE decisions SET status='active' WHERE id=$1",[decisions[0].id]);
+  expect(await machineAuthority(pool,machineTask,env)).toBeTruthy();
+  const {validF1Projection} = await import('../../lib/director-f1-projection-integrity.js');
+  expect(await validF1Projection(pool, {...candidate.payload.director_coding_scope, manifest_digest:'f'.repeat(64)}, {historical:true})).toBe(false);
+  expect(await validF1Projection(pool, candidate.payload.director_coding_scope, {historical:true})).toBe(true);
+  await pool.query("UPDATE map_projection_nodes SET attributes=attributes || '{\"tampered\":true}'::jsonb WHERE run_id=$1 AND node_id=$2", [previousRun,oldNode.node_id]);
   expect((await read()).status).toBe(409);
+  expect(await machineAuthority(pool,machineTask,env)).toBeNull();
+  await pool.query('UPDATE map_projection_nodes SET attributes=$3 WHERE run_id=$1 AND node_id=$2', [previousRun,oldNode.node_id,oldNode.attributes]);
+  await pool.query("UPDATE execution_grants SET state='revoked'");
+  expect((await read()).status).toBe(409);
+  expect(await machineAuthority(pool,machineTask,env)).toBeNull();
+  await pool.query("UPDATE execution_grants SET state='active'");
+  expect((await read()).status).toBe(200);
+  await exerciseDelivery(pool,machineTask,env);
 }
