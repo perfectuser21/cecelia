@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,26 +32,56 @@ target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes((root / entry['source']).read_bytes())
 `;
 
-export async function fixture(run, { workspace = false, toonflow = false, registered = null } = {}) {
+export async function fixture(run, { workspace = false, toonflow = false, registered = null, scoped = false, realRunner = false, hostShipping = false, hostReview = false, hostReviewReplay = false, hostRebind = null, jobOverrides = {}, claimOwner = 'brain-tick-7', scopeOverride, brainHandler, realSkillRoot, gitFixture } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-production-launcher-')));
   const release = join(root,'release'), repo = join(root,'implementation'), worktrees = join(root,'worktrees');
   const account = join(root,'auth'), skills = join(root,'skills'), home = join(root,'home'), config = join(root,'authority');
   const toonflowSkills = join(root,'toonflow-skills');
   const job = { task_id:randomUUID(), run_id:randomUUID(), request_nonce:randomUUID(),
     account_id:workspace || toonflow || registered ? 'team6' : 'team1', branch:'cp-poteto-launcher',
-    repo:registered ?? (toonflow ? 'perfectuser21/zenithjoy-toonflow' : workspace ? 'perfectuser21/zenithjoy-workspace' : 'perfectuser21/cecelia'), machine_id:'us-mac-m4' };
+    repo:registered ?? (toonflow ? 'perfectuser21/zenithjoy-toonflow' : workspace ? 'perfectuser21/zenithjoy-workspace' : 'perfectuser21/cecelia'), machine_id:'us-mac-m4', ...jobOverrides };
   const runDir = join(root,'state',job.task_id,job.run_id), requestFile = join(runDir,'request.json');
   const cecelia = job.repo === 'perfectuser21/cecelia';
   const modelOutput = join(runDir,'model.json');
   const done = () => existsSync(modelOutput);
-  let currentRunId=job.run_id;
-  let scopeAuthority = true;
-  let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: 'brain-tick-7' };
+  let currentRunId=job.run_id, workspaceResume=null, resumeReads=0, hostCandidate=null, hostStop=false;
+  let hostPermit=null,hostCompletion=null,completionReads=0,permitReads=0,reviewWrites=0,rebindWrites=0,oldHostCandidate=null;
+  const hostPr=join(root,'host-pr.json'),hostMerged=join(root,'host-merged'),hostCalls=join(root,'host-calls');
+  let scopeAuthority = true, scopedAuthority = null;
+  let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: claimOwner };
   let binding = { base_repo: job.repo, branch: job.branch };
-  const brain = createServer((_req,res)=>{
+  const brain = createServer((req,res)=>{
+    if(brainHandler)return brainHandler(req,res);
+    if(hostShipping&&req.method==='PATCH'){let body='';req.on('data',x=>body+=x);return req.on('end',()=>{
+      const incoming=JSON.parse(body).result.ship_candidate;if(hostRebind&&oldHostCandidate&&hostCandidate.current_run_id!==job.run_id&&incoming.current_run_id===job.run_id){if(JSON.stringify(incoming)!==JSON.stringify({...oldHostCandidate,current_run_id:job.run_id})){res.writeHead(409);return res.end('{}');}rebindWrites++;}hostCandidate=incoming;
+      if(hostPermit&&Object.values(hostCandidate.dod_evidence??{}).includes(hostPermit.report_sha256)) {
+        reviewWrites++;const sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;
+        hostCompletion={schema_version:'managed-pr-review-completed/v1',task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,
+          repo:job.repo,branch:job.branch,pr_number:workspaceResume.pr.number,pr_url:workspaceResume.pr.url,head_sha:workspaceResume.pr.head,main_sha:workspaceResume.pr.main,
+          candidate_sha256:sum(JSON.stringify(sort(hostCandidate))),permit_id:hostPermit.permit_id,report_sha256:hostPermit.report_sha256};
+      }
+      res.setHeader('content-type','application/json');res.end('{}');});}
+    if(hostReview&&req.url.includes('managed-pr-review-completion')) {completionReads++;if(!hostCompletion){res.writeHead(204);return res.end();}res.setHeader('content-type','application/json');return res.end(JSON.stringify(hostCompletion));}
+
+    if(hostReview&&req.url.includes('managed-pr-review-permit')){permitReads++;if(hostCompletion){res.writeHead(204);return res.end();}
+      const p=workspaceResume.pr,c=hostCandidate,report=Buffer.from('原生子线程独立报告'),sha=sum(report),file=join(runDir,`.managed-pr-review-${sha}.txt`),sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;
+      if(!hostPermit){writeFileSync(file,report,{mode:0o400});hostPermit={schema_version:'managed-pr-review-permit/v1',permit_id:randomUUID(),task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,repo:job.repo,branch:job.branch,pr_number:p.number,pr_url:p.url,head_sha:p.head,main_sha:p.main,old_candidate_sha256:sum(JSON.stringify(sort(c))),report_sha256:sha,verifier:'independent',thread_id:randomUUID(),parent_thread_id:randomUUID(),depth:1,agent_path:'/root/review',model:'gpt-6.1-terra',effort:'medium',turn_context_sha256:'c'.repeat(64),criteria:codingReceipt(job.task_id).coding_pathway_selection.acceptance,verdict:'PASS',expires_at:new Date(Date.now()+600000).toISOString()};}
+      res.setHeader('content-type','application/json');return res.end(JSON.stringify(hostPermit));}
+
+    if(hostShipping&&req.url.includes('managed-pr-candidate-capability')){const p=workspaceResume.pr,c=hostCandidate,sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;res.setHeader('content-type','application/json');return res.end(JSON.stringify({schema_version:'managed-candidate-patch/v1',task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,candidate:c?.current_run_id===job.run_id?{repo:job.repo,branch:job.branch,pr_number:p.number,pr_url:p.url,head_sha:p.head,main_sha:p.main,pr_base_sha:p.main,candidate_sha256:sum(JSON.stringify(sort(c)))}:null,...(hostRebind?{candidate_rebind:c?.current_run_id!==job.run_id&&hostRebind!=='denied'?{schema_version:'managed-candidate-rebind/v1',old_run_id:c.current_run_id,old_candidate_sha256:sum(JSON.stringify(sort(c))),head_sha:hostRebind==='drift'?'f'.repeat(40):p.head,main_sha:p.main}:null}: {})}));}
+    if(hostShipping&&req.url.includes('managed-pr-shipping-readiness')){const p=workspaceResume.pr,now=Date.now();res.setHeader('content-type','application/json');return res.end(JSON.stringify({schema_version:'managed-pr-shipping-readiness/v1',task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,repo:job.repo,branch:job.branch,pr_number:p.number,pr_url:p.url,head_sha:p.head,main_sha:p.main,pr_base_sha:p.main,required_checks:['required-check'],checked_at:new Date(now).toISOString(),expires_at:new Date(now+15000).toISOString()}));}
+
+    if (req.url===`/api/brain/tasks/${job.task_id}/managed-workspace-resume?run_id=${job.run_id}`) {
+      resumeReads++;
+      if(currentRunId!==job.run_id){res.writeHead(409);res.end();return;}
+      if(workspaceResume){res.setHeader('content-type','application/json');res.end(JSON.stringify(workspaceResume));return;}
+      res.writeHead(204); res.end(); return;
+    }
+    if (req.url.includes('/managed-workspace-resume')) { res.writeHead(404); res.end(); return; }
     res.setHeader('content-type','application/json');
     const result = codingReceipt(job.task_id);
     result.coding_pathway_selection.actor = task.claimed_by;
+    if(hostShipping&&hostCandidate)result.ship_candidate=hostCandidate;
     if (done() && (registered || toonflow)) {
       const actor = task.claimed_by, head = 'a'.repeat(40), pr_url = 'https://github.com/' + job.repo + '/pull/41';
       delete result.coding_pathway_verification;
@@ -62,15 +92,15 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
           result: 'PASS', verifier: 'codex:reviewer', head_sha: head }] };
       result.ship_terminal = { ...identity, pr_state: 'MERGED', merge_sha: 'd'.repeat(40), pending_criteria: [] };
     }
-    res.end(JSON.stringify({id:job.task_id, status:done()?'completed':'in_progress', ...task,
-      ...(scopeAuthority ? {director_scope_authority:{run_id:currentRunId,scope:null}} : {}),
-      payload:{current_run_id:currentRunId,...binding}, description:'保留原任务执行',
+    res.end(JSON.stringify({id:job.task_id, status:hostShipping?'in_progress':done()?'completed':'in_progress', ...(hostShipping?{claimed_at:'2026-12-27T00:00:00.000Z'}:{}), ...task,
+      ...(scopeAuthority ? {director_scope_authority:{run_id:currentRunId,scope:scopedAuthority}} : {}),
+      payload:{current_run_id:currentRunId,...binding,...(hostStop?{stop_requested:true}:{})}, description:'保留原任务执行',
       result}));
   });
   try {
     for (const folder of [release,repo,worktrees,account,skills,home,config,runDir]) mkdirSync(folder,{mode:0o700,recursive:true});
     const files = {
-      [shellRunner]:readFileSync(join(source,shellRunner), 'utf8').replace(
+      [shellRunner]:realRunner ? readFileSync(join(source,shellRunner), 'utf8') : readFileSync(join(source,shellRunner), 'utf8').replace(
         'if ! require_managed_model_hook; then', 'if false; then'), [authModule]:readFileSync(join(source,authModule)),
       '.skills-source.json':'{}',
       'scripts/skills-source.py':'# launcher fixture\n',
@@ -78,6 +108,41 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
     };
     for (const file of RECEIPT_FILES) files['packages/brain/' + file] = readFileSync(join(source,'packages/brain',file));
     const git = (cwd,args) => execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-C',cwd,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+    if (cecelia) {
+      const upstream = join(home, '.local/share/pstack-upstream-20261108');
+      mkdirSync(upstream,{recursive:true}); git(upstream,['init','-q','-b','main']);
+      for (const file of ['pstack/skills/poteto-mode/SKILL.md','pstack/skills/poteto-mode/worker.md','pstack/skills/poteto-mode/playbooks/bug-fix.md','cursor-team-kit/skills/deslop/SKILL.md']) {
+        mkdirSync(dirname(join(upstream,file)),{recursive:true}); writeFileSync(join(upstream,file),'fixture original');
+      }
+      git(upstream,['add','.']); git(upstream,['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','pstack fixture']);
+      const revision = git(upstream,['rev-parse','HEAD']);
+      const pstackLock = JSON.stringify({repository:'cursor/plugins',revision});
+      files['scripts/ensure-skills-source.sh'] += `printf '%s' '${pstackLock}' > "$1/.claude/skills/dev/pstack.lock.json"\n`;
+      const payloads = {'.claude/skills/dev/SKILL.md':'固定开发方法\n', '.claude/skills/dev/pstack.lock.json':pstackLock};
+      if(hostShipping){
+        const recorder=`import sys,json,urllib.request,hashlib\na=dict(zip(sys.argv[1::2],sys.argv[2::2]));f=json.load(open(a['--facts-file']));f['evidence'][0]['sha256']=hashlib.sha256(open(f['evidence'][0]['path'],'rb').read()).hexdigest();p=json.load(open('${hostPr}'));c={'schema_version':1,'stage':'candidate','task_id':a['--task-id'],'current_run_id':'${job.run_id}','actor':a['--actor'],'repo':a['--repo'],'branch':p['branch'],'pr_number':p['number'],'pr_url':p['url'],'head_sha':a['--head'],'pr_state':'OPEN','merged':False,'recorded_at':'initial','facts':f['facts'],'dod_evidence':{},'evidence':f['evidence']};\nif f['dod_evidence']:\n old=json.load(urllib.request.urlopen(a['--brain-url']+'/api/brain/tasks/'+a['--task-id']))['result']['ship_candidate']; c={**old,'recorded_at':'updated','facts':old['facts']+f['facts'],'evidence':old['evidence']+f['evidence'],'dod_evidence':f['dod_evidence']}\nr=urllib.request.Request(a['--brain-url']+'/api/brain/tasks/'+a['--task-id'],data=json.dumps({'result':{'ship_candidate':c}}).encode(),headers={'Content-Type':'application/json'},method='PATCH');urllib.request.urlopen(r).read()\n`;
+        const watcher=`#!${process.execPath}\nconst fs=require('fs'),p=JSON.parse(fs.readFileSync(${JSON.stringify(hostPr)})),merged=fs.existsSync(${JSON.stringify(hostMerged)}),context={owner:'perfectuser21',repo:'cecelia',number:p.number};let out;if(process.argv.includes('--status-only'))out={kind:'STATUS',rows:[merged?{kind:'merged',context,facts:{headRefOid:p.head,baseRefName:'main'}}:{kind:'open',context,facts:{headRefOid:p.head,mergeable:'MERGEABLE',isDraft:false},ci:{kind:'ci-clean'},threads:[]}]};else out={kind:'READY',scope:{kind:'single',pr:{kind:'ready-pr',context,proof:{mergeability:'clear',threads:[],ci:{kind:'ci-clean'},gate:{state:'OPEN',draft:'not-draft'}}}}};console.log(JSON.stringify(out));\n`;
+        Object.assign(payloads,{'.claude/skills/engine-ship/SKILL.md':'fixture', '.claude/skills/engine-ship/scripts/record-candidate.py':recorder,'.claude/skills/dev/scripts/watch-pr':watcher});
+        if(realSkillRoot){for(const key of Object.keys(payloads))if(key.startsWith('.claude/skills/engine-ship/'))delete payloads[key];const walk=(folder,prefix)=>{for(const entry of readdirSync(folder,{withFileTypes:true})){const file=join(folder,entry.name),name=prefix+'/'+entry.name;if(entry.isDirectory())walk(file,name);else if(entry.isFile())payloads[name]=readFileSync(file,'utf8');else throw Error('unsafe fixture skill entry');}};walk(join(realSkillRoot,'engine-ship'),'.claude/skills/engine-ship');}
+        for(const [name,data] of Object.entries(payloads).filter(([name])=>name.includes('engine-ship')||name.endsWith('watch-pr'))){const encoded=Buffer.from(data).toString('base64');files['scripts/ensure-skills-source.sh']+=`mkdir -p "$(dirname "$1/${name}")"; python3 -c 'import base64,sys;open(sys.argv[1],"wb").write(base64.b64decode(sys.argv[2]))' "$1/${name}" '${encoded}'\n`;}
+        files['scripts/ensure-skills-source.sh']+='chmod 755 "$1/.claude/skills/dev/scripts/watch-pr"\n';
+      }
+      git(skills,['init','-q','-b','main']); mkdirSync(join(skills,'distribution'));
+      const entries = Object.entries(payloads).map(([path, content]) => ({path,sha256:sum(content),mode:path.endsWith('watch-pr')?'100755':'100644'}));
+      writeFileSync(join(skills,'distribution/catalog.json'),JSON.stringify({profiles:{cecelia:{files:entries}}}));
+      git(skills,['add','.']); git(skills,['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','skills fixture']);
+      const skillsRevision = git(skills,['rev-parse','HEAD']);
+      files['.skills-source.json'] = JSON.stringify({revision:skillsRevision,profile:'cecelia'});
+      const state = JSON.stringify({revision:skillsRevision,files:Object.fromEntries(entries.map(({path,sha256}) => [path,sha256]))});
+      files['scripts/ensure-skills-source.sh'] += `printf '%s' '${state}' > "$1/.skills-source-state.json"\n`;
+    }
+    if (scoped) {
+      task = {...task,area_id:'bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358',project_id:'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1'};
+      const requestId = randomUUID();
+      scopedAuthority = {resolver:'director-cecelia-f1-v1',status:'frozen',domain:'ci_tests',domain_version:1,request_id:requestId,
+        exact_paths:['scripts/ci/__tests__/basic-workflow.test.mjs','scripts/ci/__tests__/basic-concurrency.test.mjs'],path_prefixes:['scripts/ci/__tests__/director-ci/'],...scopeOverride};
+      binding = {...binding,director_request_id:scopedAuthority.request_id,director_coding_scope:scopedAuthority,depends_on:[]};
+    }
     const skillFiles = ['dev/SKILL.md', 'engine-ship/SKILL.md', 'engine-pr-watchdog/SKILL.md'];
     let toonflowPin;
     if (toonflow || registered) {
@@ -139,6 +204,10 @@ else:
     const commit=git(release,['rev-parse','HEAD']);
     git(repo,['init','-q','-b', registered ? 'release/active' : toonflow ? 'master' : 'main']);
     let skillsRevision;
+    if (scoped) {
+      for (const file of scopedAuthority.exact_paths) { mkdirSync(dirname(join(repo,file)),{recursive:true}); writeFileSync(join(repo,file),'fixture'); }
+      writeFileSync(join(repo,'.gitignore'),hostShipping?'node_modules/\n.dev-*\n':'node_modules/\n'); git(repo,['add','.']);
+    }
     if (registered) {
       mkdirSync(join(repo,'.claude/skills/dev'),{recursive:true});
       writeFileSync(join(repo,'.claude/skills/dev/SKILL.md'),'product-controlled dev');
@@ -188,17 +257,19 @@ else:
       commitRules(repo, 'old check-dod-mapping');
       git(root, ['clone', '-q', '--no-local', repo, upstream]);
       binding = { ...binding, repo: 'cecelia', map_scope: ['F1'],
-        base_sha: commitRules(upstream, 'frozen rules'), work_kind: 'coding_mutation',
+        base_sha: gitFixture?.base ?? commitRules(upstream, 'frozen rules'), work_kind: 'coding_mutation',
         orchestrator: 'codex-bridge', routing_receipt_id: randomUUID() };
-      commitRules(upstream, 'newer rules');
+      if(!gitFixture)commitRules(upstream, 'newer rules');
       options.ceceliaTransport = url => {
         if (url !== 'https://github.com/perfectuser21/cecelia.git') throw Error('wrong remote');
-        return upstream;
+        return gitFixture?.repo ?? upstream;
       };
     }
+    if(hostShipping){const bin=join(root,'host-bin');mkdirSync(bin);const gh=join(bin,'gh');writeFileSync(gh,`#!${process.execPath}\nconst fs=require('fs'),p=JSON.parse(fs.readFileSync(${JSON.stringify(hostPr)})),a=process.argv.slice(2),merged=fs.existsSync(${JSON.stringify(hostMerged)}),v={number:p.number,url:p.url,headRefName:p.branch,headRefOid:p.head,isCrossRepository:false,baseRefName:'main',baseRefOid:p.main};let out;if(a[0]==='api')out={strict:true,contexts:['required-check']};else if(a[1]==='checks')out=[{name:'required-check',workflow:'',bucket:'pass'}];else if(a[1]==='view')out={...v,state:merged?'MERGED':'OPEN',...(merged?{mergedAt:'2026-12-28T00:00:00Z',mergeCommit:{oid:'d'.repeat(40)}}:{})};else if(a[1]==='merge'){fs.appendFileSync(${JSON.stringify(hostCalls)},'merge\\n');fs.writeFileSync(${JSON.stringify(hostMerged)},'yes');out={};}else process.exit(2);console.log(JSON.stringify(out));\n`,{mode:0o755});options.fixtureHostBin=bin;}
     const cli=join(config,'codex-fixture');
     writeFileSync(cli, `#!${process.execPath}
 const args = process.argv.slice(2);
+if (${realRunner} && args[0] === 'app-server') process.exit(1);
 const shellPolicy = args.find(arg=>arg.startsWith('shell_environment_policy='));
 const keys = shellPolicy ? JSON.parse(shellPolicy.match(/"include_only"=(\\[.*?\\])/)[1]) : [];
 const env = Object.fromEntries(keys.filter(key=>process.env[key]!==undefined).map(key=>[key,process.env[key]]));
@@ -219,7 +290,8 @@ if (${cecelia}) {
   report.rules = require('node:fs').readFileSync('AGENTS.md','utf8');
   report.worktreeRoot = process.env.WORKTREE_BASE;
   report.projectRoot = process.env.CODEX_PROJECT_ROOT;
-  require('node:fs').writeFileSync('model-write', process.cwd());
+  if (!${hostShipping}) require('node:fs').writeFileSync('model-write', process.cwd());
+  if (${hostShipping}) {const fs=require('node:fs'),p=JSON.parse(fs.readFileSync(${JSON.stringify(hostPr)},'utf8'));const i=args.indexOf('--output-last-message'),turnFile=${JSON.stringify(join(runDir,'host-model-turns'))},turn=fs.existsSync(turnFile)?Number(fs.readFileSync(turnFile,'utf8')):0;fs.writeFileSync(turnFile,String(turn+1));fs.writeFileSync(args[i+1],JSON.stringify({action:${hostReview}?(turn<(${hostReviewReplay}?2:1)?'request_attach_review':'request_merge'):'request_merge',task_id:${JSON.stringify(job.task_id)},run_id:${JSON.stringify(job.run_id)},repo:${JSON.stringify(job.repo)},pr:p.number,head:p.head,base:p.main}));}
 }
 require('node:fs').writeFileSync(${JSON.stringify(modelOutput)}, JSON.stringify(report));
 if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
@@ -235,7 +307,8 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
       ...(registered ? {registered_products:{[job.repo]:{base_branch:'release/active',github_credential_file:credential}}} : {}),
       ...(toonflow ? {toonflow_coding:true,toonflow_skills_repo:toonflowSkills} : {}),
       repositories:{[job.repo]:repo},accounts:{[job.account_id]:{mode:'api-only',home:account}}}),{mode:0o600});
-    await run({requestFile,repo,options:{profileFile,...options},modelOutput,worktrees,job,skills,skillsRevision,skillFiles,
+    await run({requestFile,repo,release,options:{profileFile,...options},modelOutput,worktrees,job,skills,skillsRevision,skillFiles,
+      setWorkspaceResume(value) { workspaceResume=value;if(hostShipping)writeFileSync(hostPr,JSON.stringify(value.pr));if(hostRebind){const sha='d'.repeat(64),criteria=codingReceipt(job.task_id).coding_pathway_selection.acceptance;hostCandidate={schema_version:1,stage:'candidate',task_id:job.task_id,current_run_id:value.old_run_id,actor:task.claimed_by,repo:job.repo,branch:job.branch,pr_number:value.pr.number,pr_url:value.pr.url,head_sha:value.pr.head,pr_state:'OPEN',merged:false,recorded_at:'2026-12-27T00:00:00Z',facts:['native subagent review'],evidence:[{path:'/isolated/review.txt',sha256:sha,command:'native subagent review',result:'PASS',verifier:'independent',head_sha:value.pr.head,base_sha:value.pr.main}],dod_evidence:Object.fromEntries(criteria.map(k=>[k,sha]))};if(hostRebind==='unreviewed'){hostCandidate.facts=['已核对 PR'];hostCandidate.evidence=[{path:'/isolated/pr.json',sha256:'e'.repeat(64),command:'gh pr view',result:'OBSERVED'}];hostCandidate.dod_evidence={};}oldHostCandidate=structuredClone(hostCandidate);} }, setHostStop(){hostStop=true;}, getHostResult(){const turnFile=join(runDir,'host-model-turns');return {candidate:hostCandidate,oldCandidate:oldHostCandidate,rebindWrites,completion:hostCompletion,completionReads,permitReads,reviewWrites,modelTurns:existsSync(turnFile)?Number(readFileSync(turnFile,'utf8')):0,merged:existsSync(hostMerged),calls:existsSync(hostCalls)?readFileSync(hostCalls,'utf8').trim().split('\n').length:0};}, getResumeReads() { return resumeReads; },
       setScopeAuthority(value) { scopeAuthority = value; },
       setPilot(value) {
         const profile = JSON.parse(readFileSync(profileFile, 'utf8'));

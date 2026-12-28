@@ -177,7 +177,7 @@ const requiredRuntimeChecks=[
   },
   {
     "name": "Verify Workflow registration to Brain and real DBOS execution",
-    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js src/__tests__/integration/foundation-operator-intake.pg.integration.test.js src/__tests__/integration/director-intake.pg.integration.test.js src/__tests__/integration/foundation-task-run-late-page.pg.integration.test.js src/__tests__/integration/foundation-activity-progress.pg.integration.test.js src/__tests__/integration/standalone-start-reconciliation.pg.integration.test.js src/__tests__/integration/foundation-legacy-entrances.pg.integration.test.js --maxWorkers=1 --no-file-parallelism",
+    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js src/__tests__/integration/foundation-operator-intake.pg.integration.test.js src/__tests__/integration/director-intake.pg.integration.test.js src/__tests__/integration/director-projectless.pg.integration.test.js src/__tests__/integration/director-managed-exit.pg.integration.test.js src/__tests__/integration/foundation-task-run-late-page.pg.integration.test.js src/__tests__/integration/foundation-activity-progress.pg.integration.test.js src/__tests__/integration/standalone-start-reconciliation.pg.integration.test.js src/__tests__/integration/foundation-legacy-entrances.pg.integration.test.js --maxWorkers=1 --no-file-parallelism",
     "env": {
       "DB_NAME": "cecelia_scratch",
       "DB_HOST": "127.0.0.1",
@@ -236,7 +236,7 @@ test('通用 PR 检查独占 PR 触发器，工作流不再调用自建验签', 
   assert.deepEqual(workflow.on.pull_request, {
     branches: ['main'], types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'],
   });
-  assert.deepEqual(triggeredBy('workflow_run'), [], 'CI 后由原负责人按 Babysit 跟进');
+  assert.deepEqual(triggeredBy('workflow_run'), ['pstack-original-task.yml'], '仅允许主线原单核对跟随 CI');
   for (const { file, config } of workflows) {
     assert.doesNotMatch(JSON.stringify(config), /poteto-merge-gate|candidate\/independent|POTETO_INDEPENDENT_SHADOW|qa-shadow|recover-ci|managed-ci-recovery/i, file);
   }

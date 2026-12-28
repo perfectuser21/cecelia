@@ -316,14 +316,17 @@ async function main() {
     process.exit(1);
   }
 
-  // Parse YAML
+  const isJson = inputPath.toLowerCase().endsWith('.json');
   let raw;
   try {
-    // Try js-yaml first
-    const { default: yaml } = await import('js-yaml').catch(() => ({ default: null }));
-    raw = yaml ? yaml.load(rawText) : basicYamlParse(rawText);
+    if (isJson) {
+      raw = JSON.parse(rawText);
+    } else {
+      const { default: yaml } = await import('js-yaml').catch(() => ({ default: null }));
+      raw = yaml ? yaml.load(rawText) : basicYamlParse(rawText);
+    }
   } catch (err) {
-    console.error(`[adapter] YAML 解析失败: ${err.message}`);
+    console.error(`[adapter] ${isJson ? 'JSON' : 'YAML'} 解析失败: ${err.message}`);
     process.exit(1);
   }
 

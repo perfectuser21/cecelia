@@ -3,7 +3,7 @@ import { requiresDirectorRead, shippingTerminalMatches } from './shipping-eviden
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { directorChanged } from './director-inputs.js';
+import { directorChanged, directorDependencies } from './director-inputs.js';
 import { buildHandoff } from '../handoff.js';
 
 const run = promisify(execFile);
@@ -42,6 +42,12 @@ export async function directorMerge(task, readPr) {
     ...(automationAllowed(task, candidate) && { automation_allowed: true }) };
 }
 
+async function lockedDependencies(ref) {
+  const { stdout } = await run('gh', ['api', 'repos/perfectuser21/cecelia/contents/package-lock.json?ref=' + ref,
+    '-H', 'Accept: application/vnd.github.raw+json'], { timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
+  return directorDependencies(JSON.parse(stdout).packages);
+}
+
 async function changed(merge) {
   const cwd = process.env.REPO_ROOT;
   if (!cwd || !sha.test(merge)) refuse('DIRECTOR_SCOPE_UNKNOWN');
@@ -51,13 +57,19 @@ async function changed(merge) {
     parent = stdout.trim();
   } catch {
     const { stdout } = await run('gh', ['api', 'repos/perfectuser21/cecelia/commits/' + merge + '?per_page=100',
-      '--jq', '{sha, files: [.files[] | .filename, .previous_filename // empty]}'], { timeout: 10000 });
-    const { sha: actual, files } = JSON.parse(stdout);
-    if (actual !== merge || !files.length || files.length >= 100 || files.some(path =>
-      path.startsWith('packages/mcp-readonly/') || ['scripts/deploy/director-host.sh','package.json','package-lock.json'].includes(path))) {
+      '--jq', '{sha, parents: [.parents[].sha], files: [.files[] | .filename, .previous_filename // empty]}'], { timeout: 10000 });
+    const { sha: actual, parents, files } = JSON.parse(stdout);
+    if (actual !== merge || !Array.isArray(files) || !files.length || files.length >= 100 || files.some(path =>
+      path.startsWith('packages/mcp-readonly/') || ['scripts/deploy/director-host.sh','package.json'].includes(path))) {
       refuse('DIRECTOR_SCOPE_UNKNOWN');
     }
-    return false;
+    if (!files.includes('package-lock.json')) return false;
+    // 根清单未变，使用与本地相同的依赖解析，限定为单父提交。
+    if (!Array.isArray(parents) || parents.length !== 1 || !sha.test(parents[0]) || parents[0] === merge) {
+      refuse('DIRECTOR_SCOPE_UNKNOWN');
+    }
+    const [before, after] = await Promise.all([lockedDependencies(parents[0]), lockedDependencies(merge)]);
+    return !isDeepStrictEqual(before, after);
   }
   return directorChanged(parent, merge, cwd);
 }
@@ -91,11 +103,22 @@ test "$root" = "$(readlink -f /opt/cecelia-director/current)"`;
   };
 }
 
-export async function verifyDirectorDelivery(task, pr, { changes = changed, observe = readCurrent, machine } = {}) {
+function projectlessHeaded(task) {
+  const p = task.payload, candidate = task.result?.ship_candidate;
+  return task.project_id == null && task.status === 'in_progress' && task.task_type === 'dev'
+    && task.executor_kind === 'headed-session' && !requiresDirectorRead(task)
+    && p?.headed_manual === 'true' && p.orchestrator === 'headed-session'
+    && p.work_kind === 'coding_mutation' && p.repo === 'cecelia' && typeof task.claimed_by === 'string'
+    && task.claimed_by.length > 0 && task.result?.coding_pathway_selection?.actor === task.claimed_by
+    && candidate?.actor === task.claimed_by && candidate.task_id === task.id;
+}
+
+export async function verifyDirectorDelivery(task, pr, { changes = changed, observe = readCurrent, machine, standalone } = {}) {
   const merge = pr.mergeCommit?.oid;
   const touched = await changes(merge).catch(() => refuse('DIRECTOR_SCOPE_UNKNOWN'));
   if (!touched && !requiresDirectorRead(task)) return null;
   const candidate = task.result?.ship_candidate;
+  if (standalone && projectlessHeaded(task)) return standalone();
   if (!uuid.test(task.id) || !uuid.test(task.project_id) || candidate?.task_id !== task.id
     || candidate.repo !== 'perfectuser21/cecelia' || candidate.head_sha !== pr.headRefOid
     || candidate.pr_url !== pr.url || !sha.test(merge) || !sha.test(pr.headRefOid)) refuse('DIRECTOR_REQUEST_MISMATCH');
@@ -141,8 +164,25 @@ export async function directorCompletion(task, pr, patch, verifyDirector = verif
       VALUES ($1,'director_machine_consumed',$2::jsonb)`, [task.id, director_delivery]);
     return { director_delivery };
   });
-  const receipt = machine ? await verifyDirector(task, pr, { machine }) : await verifyDirector(task, pr);
+  const standalone = options.db && projectlessHeaded(task) && (async () => {
+    const { assertHeadedQaRoute, readDispatchRoutingReceipt } = await import('./dispatch-receipt-authority.js');
+    const route = await assertHeadedQaRoute(options.db, task);
+    const locked = await readDispatchRoutingReceipt(options.db, task, { latest: true, lock: true });
+    if (!isDeepStrictEqual(route, locked)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
+    const candidate = task.result.ship_candidate;
+    if (pr.state !== 'MERGED' || pr.baseRefName !== 'main' || pr.isCrossRepository !== false
+      || pr.headRefName !== task.payload.branch || candidate.branch !== task.payload.branch
+      || route.id !== task.payload.routing_receipt_id) refuse('DIRECTOR_REQUEST_MISMATCH');
+    const evidence = checked();
+    const { verifyProjectlessDirectorRuntime } = await import('./director-runtime-proof.js');
+    const director_runtime = await verifyProjectlessDirectorRuntime(task, pr);
+    const after = await assertHeadedQaRoute(options.db, task);
+    if (!isDeepStrictEqual(route, after)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
+    return { director_runtime, ...evidence };
+  });
+  const receipt = machine || standalone ? await verifyDirector(task, pr, { machine, standalone }) : await verifyDirector(task, pr);
   if (!receipt && !required) return null;
+  if (receipt?.director_runtime && standalone) return receipt;
   if (!receipt?.director_delivery) refuse('DIRECTOR_DELIVERY_MISSING');
   return { director_delivery: receipt.director_delivery, ...checked() };
 }

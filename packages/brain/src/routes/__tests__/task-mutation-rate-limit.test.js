@@ -4,6 +4,7 @@ import request from 'supertest';
 import { registerHeadedTakeoverRoute } from '../task-headed-takeover.js';
 import { registerTaskPatchRoute } from '../task-task-patch.js';
 import { rateLimit } from 'express-rate-limit';
+import { taskMutationFixturePool } from './helpers/task-mutation-pool.js';
 
 const effects = vi.hoisted(() => ({ query: vi.fn(), terminal: vi.fn() }));
 vi.mock('../../db.js',async()=>({default:(await import('./helpers/task-mutation-pool.js')).taskMutationFixturePool((...args)=>effects.query(...args))}));
@@ -58,16 +59,17 @@ describe('task mutation rate limit: real HTTP, database fixture only', () => {
 
   it('field PATCH aliases share budget; request 301 cannot enter owner transaction or terminal hooks', async () => {
     vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'isolated-rate-test');
-    const pool = { connect: vi.fn(), query: vi.fn(async () => ({ rows: [{ id: 'task', status: 'in_progress' }] })) };
+    const query=vi.fn(async () => ({ rows: [{ id: 'task', status: 'in_progress' }] }));
+    const pool=taskMutationFixturePool(query); pool.connect=vi.fn(pool.connect);
     const app = appWithJson(), router = express.Router();
     registerTaskPatchRoute(router, { pool, terminalStatuses: ['completed', 'failed', 'cancelled'] });
     app.use('/api/brain/tasks/tasks', router); app.use('/api/brain/tasks', router);
     await burst(app, 'patch', ['/api/brain/tasks/tasks/task', '/api/brain/tasks/task'], { title: 'human title', priority: 'P2' }, 200);
-    const before = pool.query.mock.calls.length;
-    pool.query.mockResolvedValue({ rows: [{ status: 'in_progress', headed_takeover: { session_id: 'session' } }] });
+    const before = query.mock.calls.length, connections = pool.connect.mock.calls.length;
+    query.mockResolvedValue({ rows: [{ status: 'in_progress', headed_takeover: { session_id: 'session' } }] });
     rateLimited(await request(app).patch('/api/brain/tasks/task')
       .set('Authorization', 'Bearer isolated-rate-test').set('X-Session-Id', 'session').send({ status: 'completed' }));
-    expect(pool.query).toHaveBeenCalledTimes(before); expect(pool.connect).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(before); expect(pool.connect).toHaveBeenCalledTimes(connections);
     expect(effects.terminal).not.toHaveBeenCalled();
   });
 

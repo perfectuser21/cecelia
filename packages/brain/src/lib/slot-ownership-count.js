@@ -1,3 +1,4 @@
+import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js';
 import { codingHistorySql, poolHistorySql, noRuntimeWriter } from './coding-slot-history.js';
 import pool from '../db.js';
 import { deterministicScriptSql } from './code-script-policy.js';
@@ -50,7 +51,8 @@ export async function getQueueDepth() {
 export const MANAGED_EXIT_IDENTITY_SQL = `receipt->>'claimed_by'=tasks.claimed_by AND receipt->>'claimed_at'=tasks.claimed_at::text
       AND jsonb_typeof(receipt->'exit_code')='number'
       AND receipt->>'exit_code' ~ '^-?[1-9][0-9]*$'
-      AND launch->>'schema_version'='fleet-coding-start/v1' AND launch->>'status' IN ('accepted','already_accepted')
+      AND ((launch->>'schema_version'='fleet-coding-start/v1' AND launch->>'status' IN ('accepted','already_accepted'))
+        OR ${workspaceInspectLaunchSql('tasks','r','launch')})
       AND launch->>'branch'=tasks.payload->>'branch'
       AND tasks.payload->>'base_repo' IN (launch->>'repo','https://github.com/' || (launch->>'repo'))
       AND launch->>'machine_id'='us-mac-m4' AND launch->>'account_id' ~ '^team[1-6]$'

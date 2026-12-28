@@ -54,9 +54,6 @@ export function normalizeWorkRequest(input = {}) {
   return request;
 }
 
-// ── 四格路由两轴(Crystal 件1,决策 ca9f3d7b/28ca1f69)────────────────────
-// 轴1 artifact_kind:code(交付=PR)| execution(交付=run)。
-// 案卷:09-05/06 execution/meta 类工作被塞进 kernel 线,遭三种确定性杀手绞杀 0/7。
 export const ARTIFACT_KINDS = Object.freeze(['code', 'execution']);
 const EXECUTION_MARKERS = Object.freeze(['tenant_id', 'device_id', 'canvas', 'workflow']);
 const EXPLORE_WORDS = /(探索|调研|不知道|先跑|看看再|spike)/i;
@@ -123,26 +120,9 @@ export function isHeadedLedgerRequest(request = {}) {
 
 export function selectPipeline(input) {
   const axes = {
-    artifact_kind: input.artifact_kind ?? 'code',
+    artifact_kind: input.work_kind === 'coding_mutation' ? 'code' : input.artifact_kind ?? 'code',
     answer_known: input.answer_known ?? true,
   };
-  // 【核心回归防线】execution 类永不进 kernel-harness-v2(meta 三杀手案卷):
-  // 交付物是一次 run 而非 PR,impact 锚/验证钟/装配层对它全是错的尺子。
-  // v1 落点:pipeline=canvas,canonical=exploratory(既有枚举,语义=先跑),
-  // 无自动执行体认领 → 停在 queued 供画布线/人工 claim,胜于确定性绞杀。
-  if (input.work_kind === 'coding_mutation' && axes.artifact_kind === 'execution') {
-    return {
-      work_kind: input.work_kind,
-      change_kind: input.change_kind ?? null,
-      pipeline: 'canvas',
-      canonical_task_type: 'exploratory',
-      default_execution_profile: null,
-      execution_profile_override: null,
-      impact_contract_required: false,
-      orchestrator: 'canvas-v4',
-      ...axes,
-    };
-  }
   if (input.work_kind === 'coding_mutation') {
     if (!input.change_kind) throw new Error('change_kind_required');
     if (!CHANGE_KINDS.includes(input.change_kind)) throw new Error('invalid_change_kind');
@@ -187,17 +167,16 @@ export function routeWork(input, repositoryFacts = [], context = {}) {
   const work_kind = previewCache ? 'operations' : classifyWork(request);
   const artifact_kind = previewCache ? 'execution' : classifyArtifactKind(request);
   const answer_known = classifyAnswerKnown(request);
-  // execution 类交付物是 run,不强制解析 repo(map/impact 尺子不适用)
-  const codingCode = work_kind === 'coding_mutation' && artifact_kind === 'code';
-  const repo = codingCode ? resolveRepo(request, repositoryFacts) : null;
-  const headed = codingCode && isHeadedLedgerRequest(input);
+  const coding = work_kind === 'coding_mutation';
+  const repo = coding ? resolveRepo(request, repositoryFacts) : null;
+  const headed = coding && isHeadedLedgerRequest(input);
   const { TOONFLOW, hasToonflowCodingScope, supportsOrdinaryManagedCoding } = managedRepositories;
   const toonflow = repo === TOONFLOW.registry && request.repo_hint === TOONFLOW.repo
     && hasToonflowCodingScope(input.map_scope_hint);
   const registered = repositoryFacts.some(fact => fact.repo === repo && typeof fact.managed_coding_repo === 'string'
     && [fact.managed_coding_repo, fact.managed_coding_repo.split('/')[1]].includes(repo));
-  if ((request.map_scope_hint.includes(TOONFLOW.scope) && (!codingCode || headed || !toonflow))
-    || (codingCode && !headed && !supportsOrdinaryManagedCoding(repo) && !toonflow && !registered)) {
+  if ((request.map_scope_hint.includes(TOONFLOW.scope) && (!coding || headed || !toonflow))
+    || (coding && !headed && !supportsOrdinaryManagedCoding(repo) && !toonflow && !registered)) {
     const error = new Error('agent_repo_unsupported');
     error.code = 'agent_repo_unsupported';error.repo = repo;throw error;
   }

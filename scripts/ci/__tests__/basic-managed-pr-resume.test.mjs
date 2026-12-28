@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import { RECEIPT_FILES } from '../../../packages/brain/scripts/fleet-worker/codi
 
 const runner = fileURLToPath(new URL('../../../packages/brain/scripts/codex-bridge/runner.sh', import.meta.url));
 const taskId = 'd00dbb8a-2b1c-41d5-8ec9-01aa26016b31';
+const runId = 'd00dbb8a-2b1c-41d5-8ec9-01aa26016b32';
 const repo = 'perfectuser21/cecelia';
 const branch = 'cp-existing';
 const url = `https://github.com/${repo}/pull/71`;
@@ -17,15 +19,30 @@ const head = '1'.repeat(40);
 const lock = JSON.parse(readFileSync(new URL('../../../.skills-source.json', import.meta.url)));
 const previous = { ...lock, revision: '3904b6d123e075bd0b38067b1a41a2eb98d8d0dd' };
 
-async function run(t, { candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false,
+async function run(t, { parentEnv = process.env, candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false,
   first = {}, second = {}, readErrors = [], stopAt = 4, legacy = false, omitExpected = false, authorityScope = null, quota = false, interrupted = false, output = '' } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'poteto-managed-pr-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-managed-pr-')));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const root = join(sandbox, 'repository');
+  const common = join(sandbox, 'source/.git');
+  mkdirSync(root); mkdirSync(dirname(common));
+  if (!native) execFileSync('git', ['init', '--bare', '-q', common]);
   const release = native ? join(root, 'release') : root;
   const controller = join(release, 'packages/brain/scripts/codex-bridge/runner.sh');
   const scripts = join(release, 'scripts');
   const bin = join(root, 'bin');
   for (const path of [dirname(controller), scripts, bin]) mkdirSync(path, { recursive: true });
+  const worktreeBase = sandbox;
+  const upstream = join(root, 'pstack-source');
+  mkdirSync(upstream);
+  execFileSync('git', ['init', '-q', '-b', 'cp-fixture', upstream]);
+  for (const file of ['pstack/skills/poteto-mode/SKILL.md', 'pstack/skills/poteto-mode/worker.md', 'cursor-team-kit/skills/deslop/SKILL.md']) {
+    mkdirSync(dirname(join(upstream, file)), { recursive: true });
+    writeFileSync(join(upstream, file), '原稿夹具\n');
+  }
+  execFileSync('git', ['-C', upstream, 'add', '.']);
+  execFileSync('git', ['-C', upstream, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture']);
+  const pstackRevision = execFileSync('git', ['-C', upstream, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   writeFileSync(controller, readFileSync(runner, 'utf8').replace(
     'if ! require_managed_model_hook; then', 'if ! printf \"x\\n\" >> \"$HOOK_CALLS\"; then'));
 
@@ -38,15 +55,23 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
   if (native) {
     writeFileSync(join(release, '.skills-source.json'), JSON.stringify(native.release ?? lock));
     const git = (...args) => execFileSync('git', args, { cwd: root });
-    git('init', '-q', '-b', native.branch ?? branch);
+    git('init', '-q', '-b', native.branch ?? branch, '--separate-git-dir', common);
     git('remote', 'add', 'origin', native.origin ?? 'https://github.com/perfectuser21/cecelia.git');
     if (native.marker) writeFileSync(join(root, '.dev-mode.' + branch), native.marker);
     if (native.existingLock) writeFileSync(join(root, '.dev-lock.' + branch), native.existingLock);
   }
+  const skillLock = JSON.stringify({repository:'cursor/plugins',revision:pstackRevision});
+  const skillHashes = Object.fromEntries(Object.entries({'.claude/skills/dev/SKILL.md':'fixture', '.claude/skills/dev/pstack.lock.json':skillLock})
+    .map(([path, content]) => [path, createHash('sha256').update(content).digest('hex')]));
+  const state = JSON.stringify({revision:(native?.release ?? lock).revision, files:skillHashes});
+  const catalogue = join(release,'.skills-source','distribution','catalog.json');
+  mkdirSync(dirname(catalogue), {recursive:true});
+  writeFileSync(catalogue, JSON.stringify({profiles:{cecelia:{files:Object.entries(skillHashes).map(([path,sha256]) => ({path,sha256,mode:'100644'}))}}}));
   writeFileSync(join(scripts, 'ensure-skills-source.sh'),
-    'mkdir -p "$1/.claude/skills/dev"; printf fixture > "$1/.claude/skills/dev/SKILL.md"\n');
+    `mkdir -p "$1/.claude/skills/dev"; printf fixture > "$1/.claude/skills/dev/SKILL.md"; printf '%s' '${skillLock}' > "$1/.claude/skills/dev/pstack.lock.json"; printf '%s' '${state}' > "$1/.skills-source-state.json"\n`);
   const managedArgs = join(root, 'managed.json');
-  writeFileSync(managedArgs, JSON.stringify(['-c', 'default_permissions="fixture"', '-c', 'permissions={}']));
+  writeFileSync(managedArgs, JSON.stringify(['-c', 'default_permissions="commander_activity"', '-c',
+    `permissions={"commander_activity"={"extends"=":workspace","filesystem"={${JSON.stringify(root)}="write",${JSON.stringify(worktreeBase)}="write"},"network"={"enabled"=true}}}`]));
   const calls = join(root, 'prompts');
   const hookCalls = join(root, 'hook-calls');
   writeFileSync(hookCalls, '');
@@ -73,13 +98,22 @@ if (process.env.REJECT_REMOTE === 'once' && require('node:fs').readFileSync(proc
 }
 console.log(process.env.GITHUB_PR);
 `, { mode: 0o700 });
-  if (!native) writeFileSync(join(bin, 'git'), '#!/bin/sh\nprintf "%s\\n" "https://github.com/perfectuser21/cecelia.git"\n', { mode: 0o700 });
+  const admin = join(common, 'worktrees/repository');
+  mkdirSync(admin, {recursive:true});
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *'.skills-source'*'distribution/catalog.json'*) cat '${catalogue}';; *pstack-source*|*.pstack-home*) exec /usr/bin/git "$@";; *'rev-parse --absolute-git-dir'*) printf '%s\\n' '${admin}';; *'rev-parse --git-common-dir'*) printf '%s\\n' '${common}';; *) ${native ? 'exec /usr/bin/git "$@"' : "printf '%s\\n' 'https://github.com/perfectuser21/cecelia.git'"};; esac\n`, { mode: 0o700 });
   writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
 
   let reads = 0, lastTask;
   const methods = [];
   const server = createServer((req, res) => {
     const address = new URL(req.url, 'http://fixture');
+    if (address.pathname.endsWith('/managed-workspace-resume')) {
+      const valid = req.method === 'GET' && address.pathname === `/api/brain/tasks/${taskId}/managed-workspace-resume`
+        && address.searchParams.size === 1 && address.searchParams.get('run_id') === runId
+        && lastTask?.id === taskId && lastTask?.payload?.current_run_id === runId
+        && lastTask?.claimed_by === 'worker' && lastTask?.status === 'in_progress';
+      res.writeHead(valid ? 204 : 403); return res.end();
+    }
     assert.equal(address.pathname, `/api/brain/tasks/${taskId}`);
     methods.push(req.method);
     if (address.searchParams.has('director_scope_run')) {
@@ -98,21 +132,23 @@ console.log(process.env.GITHUB_PR);
     if (reads === 1 || first.offline) res.statusCode = first.http ?? 200;
     if (reads === 1 && first.raw !== undefined) return res.end(first.raw);
     lastTask = { id: taskId, title: '原任务', description: '原验收', status, result,
-      claimed_by: "worker", payload: { branch, current_run_id: "original", repo: "cecelia", ...native?.payload }, ...(reads === 1 ? first.task : second) };
+      claimed_by: "worker", payload: { branch, current_run_id: runId, repo: "cecelia", ...native?.payload }, ...(reads === 1 ? first.task : second) };
     res.end(JSON.stringify(lastTask));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const child = spawn('bash', [controller, '--task-id', taskId, '--branch', branch], {
       cwd: root,
-      env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`,
+      env: { ...parentEnv, HOME: root, PATH: `${bin}:${parentEnv.PATH}`,
         CODEX_PROJECT_ROOT: root, CODEX_BIN: codex, CODEX_MANAGED_ARGS_FILE: legacy ? '' : managedArgs,
+        SKILLS_SOURCE_DIR: join(release, '.skills-source'),
+        WORKTREE_BASE: worktreeBase, PSTACK_UPSTREAM_LOCAL: upstream,
         ...native?.env,
         ...(workspace && {
           POTETO_REGISTERED_BASE_REF: 'refs/heads/main', POTETO_REGISTERED_BASE_SHA: head,
           POTETO_WORKSPACE_SHIPPING_RUN_ROOT: root, POTETO_WORKSPACE_SHIPPING_BASE: head,
         }),
-        POTETO_EXPECTED_RUN: legacy || omitExpected ? '' : 'original', POTETO_EXPECTED_OWNER: legacy || omitExpected ? '' : 'worker',
+        POTETO_EXPECTED_RUN: legacy || omitExpected ? '' : runId, POTETO_EXPECTED_OWNER: legacy || omitExpected ? '' : 'worker',
         CODEX_MAX_RETRIES: '2', BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`,
         CALLS: calls, HOOK_CALLS: hookCalls, GITHUB_CALLS: github, REJECT_REMOTE: String(rejectRemote),
         GITHUB_PR: JSON.stringify({ number: 71, url, headRefName: branch, headRefOid: head, state: 'OPEN',
@@ -163,11 +199,20 @@ test('受管 Workspace 只看护一次，受保护合并仍交宿主', async t =
   assertNativeDelivery(prompt);
 });
 
+test('父会话指定外部技能源时仍从夹具恢复原候选', async t => {
+  const parentEnv = { ...process.env, SKILLS_SOURCE_DIR: join(tmpdir(), 'parent-checkout') };
+  const result = await run(t, { parentEnv, stopAt: 2 });
+  assert.equal(result.status, 0, result.stderr);
+  assertNativeDelivery(result.prompts[0]);
+  assert.ok(result.prompts[0].includes(url));
+});
+
 test('新进程恢复已有候选时第一轮直奔原 PR 的 CI 修复', async t => {
   const result = await run(t, { stopAt: 2 });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.github.length > 0);
   assertNativeDelivery(result.prompts[0]);
+  assert.match(result.prompts[0], /\.managed-skills\/\.claude\/skills\/dev\/SKILL\.md/);
 
   assert.match(result.prompts[0], new RegExp(head));
   assert.ok(result.prompts[0].includes(url));
@@ -208,7 +253,7 @@ for (const [label, task, second] of [
   ['同人换领', { claimed_at: '2026-12-24T12:30:00.000Z' }, { claimed_at: '2026-12-24T12:31:00.000Z' }],
   ['认领批次改变', { claim_epoch: 'epoch-1' }, { claim_epoch: 'epoch-2' }],
   ['租期消失', { lease_until: '2099-12-24T12:30:00.000Z' }, {}],
-  ['分支消失', {}, { payload: { current_run_id: 'original', repo: 'cecelia' } }],
+  ['分支消失', {}, { payload: { current_run_id: runId, repo: 'cecelia' } }],
 ]) {
   test(`受管 Runner 遇到 GitHub 503 后发现${label}，不再查询 PR 或启动模型`, async t => {
     const result = await run(t, { rejectRemote: 'once', stopAt: 3, first: { task }, second });
@@ -279,7 +324,7 @@ test('首次 Brain 503 后只有确认原运行才可恢复', async t => {
 });
 
 test('首次原单未确认不执行，已终态直接收尾', async t => {
-  for (const first of [{ http: 503, offline: true, task: { result: {} } }, { raw: ' \n' }, { task: { id: 'other', result: {} } }]) {
+  for (const first of [{ http: 503, offline: true, task: { result: {} } }, { raw: ' \n' }, { task: { id: 'other', result: {} } }, { task: { lease_until: '2020-01-01T00:00:00.000Z', result: {} } }]) {
     const result = await run(t, { first });
     assert.notEqual(result.status, 0);
     assert.equal(result.prompts.length, 0);
@@ -289,6 +334,14 @@ test('首次原单未确认不执行，已终态直接收尾', async t => {
   assert.equal(terminal.status, 0);
   assert.equal(terminal.prompts.length, 0);
   assert.equal(terminal.github.length, 0);
+});
+
+test('前置终态读回保留同任务其他运行的标记', async t => {
+  const otherRun='d00dbb8a-2b1c-41d5-8ec9-01aa26016b33';
+  const marker=`dev\nbranch: ${branch}\nsession_id: CODEX_${taskId}\ntask_id: ${taskId}\nrun_id: ${otherRun}\n`;
+  const result=await run(t,{native:{marker,existingLock:marker},first:{task:{status:'cancelled'}}});
+  assert.equal(result.status,0,result.stderr);assert.equal(result.prompts.length,0);
+  assert.equal(readFileSync(result.original,'utf8'),marker);assert.equal(readFileSync(result.lockPath,'utf8'),marker);
 });
 
 test('受管恢复前暂停、改派或换运行批次均停止，不再发起第二轮', async t => {

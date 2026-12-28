@@ -150,7 +150,7 @@ function hasDirectorCeceliaGrants(repo) {
   return grant?.evidence_task_id == null && grant?.repo_scope?.length === 1 && grant.repo_scope[0] === repo;
 }
 
-async function hasDirectorCeceliaRoute(db, task) {
+async function hasDirectorCeceliaRoute(db, task, blockedIdentity = null) {
   const p = task.payload;
   const route = await readDispatchRoutingReceipt(db, task, {latest:true});
   assertDispatchRoutingReceipt(task, route);
@@ -164,6 +164,11 @@ async function hasDirectorCeceliaRoute(db, task) {
   if (!bound) return false;
   if (isDirectorF1(task)) {
     const { currentF1Scope } = await import('./director-f1-authority.js');
+    if (blockedIdentity) {
+      if (route.map_scope_validation_version !== 'active-business-node-v1' && route.has_v2_run !== true) return false;
+      const { currentBlockedResumeF1Scope } = await import('./director-f1-authority.js');
+      return Boolean(await currentBlockedResumeF1Scope(db, task, route, blockedIdentity));
+    }
     return Boolean(await currentF1Scope(db, task, route));
   }
   const trustedScopes = await readTrustedWriteScopes(db, p.base_repo, p.map_scope);
@@ -205,7 +210,7 @@ export async function hasScopedManagedCodingAuthority(db, task) {
     || !isCanonicalTaskBranch(task.payload?.branch)
     || (!workspace && !directorCecelia && !managed.isRegisteredCodingTask(task))) return false;
   // 选择时重新读取当前两份授权，外层 tick 持有的旧快照不能恢复已经撤销的权限。
-  const fresh = await directory.refresh({pool:db});
+  const fresh = await directory.refresh({pool:db,signal:db.abortSignal});
   if (!directory.withSnapshot(fresh,() => workspace ? hasWorkspaceGrants(repo)
     : directorCecelia ? hasDirectorCeceliaGrants(repo) : hasRegisteredGrants(repo))) return false;
   try {
@@ -224,8 +229,29 @@ export async function hasScopedManagedCodingAuthority(db, task) {
   return true;
 }
 
+// Internal recovery check; the caller must hold owner locks and independently verify the exit chain.
+export async function hasBlockedWorkspaceF1Authority(db, task, identity) {
+  if (task.status !== 'blocked' || task.blocked_reason !== 'managed_coding_worker_exited'
+    || !isDirectorCecelia(task) || !isDirectorF1(task) || !uuid.test(task.payload?.routing_receipt_id)
+    || !isCanonicalTaskBranch(task.payload?.branch)) return false;
+  const fresh = await directory.refresh({pool:db});
+  if (!directory.withSnapshot(fresh, () => hasDirectorCeceliaGrants(task.payload.base_repo))) return false;
+  try { return await hasDirectorCeceliaRoute(db, task, identity); }
+  catch (error) { if (error.message === 'route_violation') return false; throw error; }
+}
+
 export async function canDispatchManagedProjectTask(db, task, lock = false) {
   if (!await hasScopedManagedCodingAuthority(db, task)) return false;
+  return checkManagedProjectPeers(db, task, lock);
+}
+
+// The caller holds the project advisory lock and verifies the original run's exit chain.
+export async function canDispatchBlockedWorkspaceF1(db, task, identity, lock = false) {
+  if (!task.project_id || !await hasBlockedWorkspaceF1Authority(db, task, identity)) return false;
+  return checkManagedProjectPeers(db, task, lock);
+}
+
+async function checkManagedProjectPeers(db, task, lock) {
   const repo = task.payload.base_repo;
   // 仅正式路由可以证明在途任务与当前仓独立。缺少收据或失去当前归属时沿用项目互斥。
   const {rows} = await db.query(`SELECT ${exitCheckIdOrNullSql('t')} AS exit_id, t.id::text AS task_id, t.task_type, t.payload->>'routing_receipt_id' AS pinned,

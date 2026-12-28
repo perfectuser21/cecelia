@@ -28,10 +28,12 @@ async function settledTarget(reportPath) {
   return report.actual_runtime_sha;
 }
 
-const failureStages = new Set(['identity', 'runtime', 'settlement_busy', 'settlement', 'host', 'version']);
+const failureStages = new Set(['identity', 'runtime', 'settlement_busy', 'settlement', 'host', 'host_busy', 'version']);
 
 const attempts = [];
 async function reconcile(sha) {
+  // 备份共用发布锁。只对明确未进入发布的请求延长等待，每轮仍重新核验现役版本。
+  const lockDeadline = performance.now() + 30 * 60_000;
   for (let attempt = 1; ; attempt++) {
     try {
       const response = await fetch(BRAIN_URL + '/api/brain/deploy', {
@@ -50,7 +52,9 @@ async function reconcile(sha) {
       } else {
         await response.body?.cancel();
       }
-      if (attempt >= 3 || ![408, 429, 500, 502, 503, 504].includes(response.status)) {
+      const waiting = observation.stage === 'host_busy' && attempt < 20 &&
+        performance.now() + attempt * 1000 + 90_000 <= lockDeadline;
+      if ((!waiting && attempt >= 3) || ![408, 429, 500, 502, 503, 504].includes(response.status)) {
         process.stderr.write('Director 发布被拒绝 ' + response.status + '\n');
         process.exitCode = 1;
         return;

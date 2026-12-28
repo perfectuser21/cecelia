@@ -1,3 +1,4 @@
+import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js';
 import { isDeepStrictEqual } from 'node:util';
 import { recheckLegacyExit, legacyExitStillMatches } from './legacy-managed-delivery.js';
 import { MANAGED_CONFLICT_SQL, reserveManagedDelivery, checkManagedReservation, confirmManagedExit, recoveryIdentity } from './managed-delivery-recovery.js';
@@ -53,6 +54,7 @@ async function verifyManagedDelivery(pool, task, { lock = false, inspect, legacy
   const { rows } = await pool.query(`
     SELECT t.claimed_at::text AS claim_epoch, r.context->'coding_launch' AS launch,
       r.result->'managed_coding_exit' AS receipt, t.pr_url,
+      ${workspaceInspectLaunchSql('t','r',"(r.context->'coding_launch')")} AS workspace_resume_inspect,
       EXISTS(SELECT 1 FROM task_events WHERE task_id=t.id AND event_type IN
         ('managed_delivery_deferred','managed_delivery_rejected','managed_delivery_recovery_attempt')) AS prior_delivery,
       ${MANAGED_CONFLICT_SQL}
@@ -67,8 +69,9 @@ async function verifyManagedDelivery(pool, task, { lock = false, inspect, legacy
     callback_pending: callbackPending, stopped, lease_conflict: leaseConflict } = rows[0];
   const expected = { task_id: task.id, run_id: runId, repo: launch?.repo, branch: task.payload?.branch,
     machine_id: launch?.machine_id, account_id: launch?.account_id };
-  const launchValid = launch?.schema_version === 'fleet-coding-start/v1'
-    && ['accepted', 'already_accepted'].includes(launch.status)
+  const launchValid = ((launch?.schema_version === 'fleet-coding-start/v1'
+    && ['accepted', 'already_accepted'].includes(launch.status)) || (rows[0].workspace_resume_inspect === true
+      && launch?.schema_version==='fleet-coding-inspect/v1' && ['submitted','running','exited'].includes(launch.status)))
     && Object.entries(expected).every(([key, value]) => typeof value === 'string' && value && launch[key] === value)
     && [launch.repo, `https://github.com/${launch.repo}`].includes(task.payload?.base_repo);
   const legacy = receipt != null && !Object.hasOwn(receipt, 'schema_version') && !Object.hasOwn(receipt, 'status');
@@ -140,7 +143,7 @@ function replay(task) {
 async function reconcileVerifiedMergeInner({
   pool,
   taskId, history, historyGrant = grants[taskId],
-  managedDelivery = false, inspect, legacyCandidate, managedRecovery, freshExit, audit,
+  managedDelivery = false, inspect, legacyCandidate, managedRecovery, freshExit, audit, emitRun,
   verifyDelivery = checkCodingDelivery, verifyDirector, verifyRuntime = verifyDirectorRuntime,
   readIndependent = readIndependentE2E,
   readPr = readCompletionPr,
@@ -195,6 +198,8 @@ async function reconcileVerifiedMergeInner({
 
   let observed;
   try { observed = await readPr(expected.url); } catch { reject('VERIFIED_MERGE_GITHUB_UNAVAILABLE'); }
+  if (managedDelivery && observed?.url===expected.url && observed.state==='OPEN'
+    && observed.headRefOid===expected.head) reject('VERIFIED_MERGE_GITHUB_PENDING');
   if (expected.repo === managedRepositories.TOONFLOW.repo
     && (!managedRepositories.matchesToonflowCodingPayload(initial.payload)
       || observed?.baseRefName !== managedRepositories.TOONFLOW.branch
@@ -255,13 +260,25 @@ async function reconcileVerifiedMergeInner({
   }
   const client = await pool.connect();
   let completed;
+  const runEvents=[];
   try {
     await client.query('BEGIN');
     if (managedDelivery) {
+      const owner=await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended('headed_task_owner:'||$1::text,0)) AS acquired WHERE current_setting('transaction_isolation')='read committed'",[taskId]);
+      if(owner.rows[0]?.acquired!==true)reject('VERIFIED_MERGE_MANAGED_OWNER_BUSY');
       await verifyManagedDelivery(client, initial, { lock: true, snapshot });
       Object.assign(mergeResult, await directorCompletion(initial, observed, mergeResult, verifyDirector,
         { recoverManagedHandoff: true, db: client }));
       if (snapshot.attempt?.retry) await verifyManagedDelivery(client, initial, { lock: true, snapshot });
+      const run=await client.query(`SELECT result,error_message FROM task_runs WHERE task_id=$1 AND run_id=$2
+        AND status='running' AND ended_at IS NULL AND result->'managed_coding_exit'=$3::jsonb FOR UPDATE`,
+        [taskId,initial.payload.current_run_id,JSON.stringify(snapshot.receipt)]);
+      if(run.rowCount!==1||!run.rows[0].result||typeof run.rows[0].result!=='object'||Array.isArray(run.rows[0].result))reject('VERIFIED_MERGE_MANAGED_RUN_MISSING');
+      const {finishRun}=await import('./task-run.js');
+      const ended=await finishRun({taskId,runId:initial.payload.current_run_id,status:'failed',exitCode:snapshot.receipt.exit_code,
+        error:run.rows[0].error_message??'managed_coding_worker_exited',result:{managed_coding_exit:snapshot.receipt}},
+      {pool:client,strict:true,preserveExistingArtifacts:true,emit:async(...args)=>{runEvents.push(args);}});
+      if(!ended.updated)reject('VERIFIED_MERGE_MANAGED_RUN_MISSING');
     }
     let recovery;
     if (historical) {
@@ -298,7 +315,10 @@ async function reconcileVerifiedMergeInner({
       mergeResult,
       where: {
         sql: 'payload IS NOT DISTINCT FROM $1::jsonb AND result IS NOT DISTINCT FROM $2::jsonb'
-          + (snapshot?.attempt?.retry ? ' AND EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=tasks.id AND l.lease_until>clock_timestamp())' : ''),
+          + (snapshot?.attempt?.retry ? ` AND (EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=tasks.id
+            AND l.claimer=tasks.claimed_by AND l.claimed_at=tasks.claimed_at AND l.source='claim'
+            AND l.released_at IS NULL AND l.lease_until>clock_timestamp())
+            OR NOT EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=tasks.id))` : ''),
         params: [JSON.stringify(initial.payload), JSON.stringify({ ...initial.result, ...(direct && { ship_terminal: original.result.ship_terminal }) })],
       },
       returning: ['result', 'pr_url', 'pr_status', 'pr_merged_at', 'completed_at'],
@@ -318,6 +338,8 @@ async function reconcileVerifiedMergeInner({
   } finally {
     client.release();
   }
+  for(const event of runEvents)try {await (emitRun??(await import('../event-bus.js')).emit)(...event);}
+  catch(error) {console.warn('[verified-merge] run event delivery failed:',error.message);}
   await terminalHook(pool, taskId, 'completed', { sessionId: 'verified-merge-reconciliation' });
   return { status: completed.status, merge_sha: mergeSha, replay: false, receipt };
 }

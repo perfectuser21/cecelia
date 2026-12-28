@@ -1,3 +1,4 @@
+import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { digest } from '../orchestrator/commander-decision.js';
@@ -64,9 +65,8 @@ export function verifyNoChangeReport(task, report, reportBytes, liveMain, author
     pending_criteria:[], source:'native_external_independent_review' };
 }
 
-/** Caller owns the transaction; read-only, does not decide status or manufacture authority. */
-export async function lockNoChangeSource(db, input) {
-  const report = validateNoChangeInput(input);
+/** Caller holds the authority owner lock and transaction. */
+export async function lockResearchAuthority(db,input) {
   const { rows: auth } = await db.query(`SELECT a.id FROM tasks a
     JOIN work_routing_receipts ar ON ar.task_id=a.id AND ar.id::text=a.payload->>'routing_receipt_id'
     WHERE a.id=$1 AND a.claimed_at=$2::timestamptz AND a.claimed_by=$3 AND a.status='in_progress'
@@ -89,6 +89,13 @@ export async function lockNoChangeSource(db, input) {
     [input.authority_id,input.authority_claimer,input.authority_epoch]);
     if (valid.rowCount!==1) deny();
   }
+  return leases.rowCount===1;
+}
+
+/** Caller owns the transaction; read-only, does not decide status or manufacture authority. */
+export async function lockNoChangeSource(db, input, {prResume=false} = {}) {
+  const report = validateNoChangeInput(input);
+  const authorityHasLease=await lockResearchAuthority(db,input);
   const {rows:[finished]} = await db.query(`SELECT result->'coding_no_change_verification' AS proof FROM tasks
     WHERE id=$1 AND status='completed' FOR UPDATE`,[input.task_id]);
   if (finished?.proof) {
@@ -101,6 +108,7 @@ export async function lockNoChangeSource(db, input) {
   }
   const { rows } = await db.query(`SELECT t.*,t.claimed_at::text AS claim_epoch_text,
     r.context->'coding_launch' AS coding_launch,r.result->'managed_coding_exit' AS exit_receipt,
+    ${workspaceInspectLaunchSql('t','r',"(r.context->'coding_launch')")} AS workspace_resume_inspect,
     w.source_id,w.evidence AS route_evidence FROM tasks t
     JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
     JOIN work_routing_receipts w ON w.task_id=t.id AND w.id::text=t.payload->>'routing_receipt_id'
@@ -109,10 +117,11 @@ export async function lockNoChangeSource(db, input) {
       AND t.task_type='codex_dev' AND t.executor_kind='external-worker' AND t.claimed_by<>'interactive-dev-skill'
       AND t.payload->>'orchestrator'='codex-bridge' AND t.payload->>'executor'='codex'
       AND t.payload->>'work_kind'='coding_mutation' AND t.payload->>'repo'='cecelia'
-      AND t.pr_url IS NULL AND t.pr_merged_at IS NULL AND t.pr_status IS NULL
-      AND t.payload->>'pr_url' IS NULL AND t.result->>'pr_url' IS NULL
+      AND t.pr_merged_at IS NULL
+      AND ($5::boolean OR (t.pr_url IS NULL AND t.pr_status IS NULL
+        AND t.payload->>'pr_url' IS NULL AND t.result->>'pr_url' IS NULL))
       AND NOT (t.payload ?| ARRAY['stop_requested','cancel_requested','owner_hold'])
-      AND t.result->'ship_candidate' IS NULL
+      AND ($5::boolean OR t.result->'ship_candidate' IS NULL)
       AND t.result->'ship_terminal' IS NULL AND t.result->'coding_no_change_verification' IS NULL
       AND r.status='failed' AND r.ended_at BETWEEN r.started_at AND clock_timestamp()
       AND r.error_message='managed_coding_worker_exited' AND r.result->'exit_code'=r.result#>'{managed_coding_exit,exit_code}'
@@ -133,10 +142,10 @@ export async function lockNoChangeSource(db, input) {
       AND NOT EXISTS(SELECT 1 FROM task_events x WHERE x.task_id=t.id AND x.event_type IN
         ('stop_requested','cancel_requested','owner_hold','owner_stop','user_stopped'))
       AND NOT EXISTS(SELECT 1 FROM task_leases x WHERE x.task_id=t.id AND x.released_at IS NULL) FOR UPDATE OF t,r,w`,
-  [input.task_id,input.claimer,input.claim_epoch,input.run_id]);
+  [input.task_id,input.claimer,input.claim_epoch,input.run_id,prResume]);
   if (rows.length !== 1) deny();
   const task=rows[0], p=task.payload, receipt=task.exit_receipt;
-  const identity=launchIdentity(task,input.run_id,task.coding_launch);
+  const identity=launchIdentity(task,input.run_id,task.coding_launch,{allowWorkspaceInspect:task.workspace_resume_inspect===true});
   const modelSelection=task.route_evidence?.director_model_selection;
   if ((modelSelection || Object.hasOwn(p,'director_request_options')) && (!modelSelection
     || ['model','reasoning_effort','coding_task_type'].some(key=>modelSelection[key]!==p[key]))) deny();
@@ -154,7 +163,7 @@ export async function lockNoChangeSource(db, input) {
     || !Number.isInteger(receipt.exit_code) || receipt.exit_code===0
     || !(receipt.signal===null || /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal ?? ''))
     || !Number.isFinite(Date.parse(receipt.observed_at)) || Date.parse(receipt.observed_at)>Date.now()) deny();
-  return { task, report, identity, authorityHasLease:leases.rowCount===1 };
+  return { task, report, identity, authorityHasLease };
 }
 
 const grants = new WeakMap();

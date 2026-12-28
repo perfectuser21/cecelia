@@ -3,6 +3,7 @@ import { f1WriteSetContains } from '../workflow-foundation/director-f1-domains.j
 import { readLatestDispatchRoutingReceipt } from '../lib/dispatch-receipt-authority.js';
 import { hasScopedManagedCodingAuthority } from '../lib/managed-project-dispatch.js';
 import { readShippingEvidence } from '../lib/coding-pathway-completion.js';
+import { verifiedReadbackPlan } from '../lib/shipping-readback.js';
 import { usesShippingEvidence } from '../lib/shipping-evidence.js';
 import {readCandidateF1Impact} from '../f1-authority-source/candidate-impact.js';
 import { readF1AuthorityForTask, readF1Registry, registerF1AuthoritySource } from '../f1-authority-source/source.js';
@@ -141,13 +142,10 @@ async function withTaskTransaction(pool,taskId,action){
   finally{db.release();}
 }
 const reply=(status,body)=>({status,body});
-export function createCodingMergeGateRouter({ pool,
-  f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
-  verifyPull = verifyGitHubCandidate, verifyScopedAuthority = hasScopedManagedCodingAuthority,
-  readScopeReceipt = readLatestDispatchRoutingReceipt, noChangeOptions = {}, managedResumeOptions = {},
-  reconcileMerge = reconcileVerifiedMerge }) {
-  const router = Router();
-  const candidate = (independent, action) => async (req, res) => {
+export function createCodingCandidateHandler({ pool, transaction = withTaskTransaction,
+  readCandidateImpact = readCandidateF1Impact, verifyPull = verifyGitHubCandidate,
+  verifyScopedAuthority = hasScopedManagedCodingAuthority, readScopeReceipt = readLatestDispatchRoutingReceipt }) {
+  return (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const identity = mergeIdentity(req.query, req.query.base !== undefined && (!independent || hasRegisteredGrants(req.query.repo)));
     const registeredRepo = identity && !codingBaseBranch(identity.repo);
@@ -191,7 +189,7 @@ export function createCodingMergeGateRouter({ pool,
         if (action === 'authority') return reply(200, { ...receipt, base, authority });
         if (usesShippingEvidence(task.result) && (independent || authority)) {
           const report = readShippingEvidence(task);
-          if (!report || report.base !== base || report.pending_criteria.length) {
+          if (!report || report.base !== base || (report.pending_criteria.length && !verifiedReadbackPlan(task, report))) {
             return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
           }
           return reply(200, { ...receipt, independent: report });
@@ -269,6 +267,16 @@ export function createCodingMergeGateRouter({ pool,
       return res.status(503).json({ verdict: 'blocked', code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' });
     }
   };
+}
+
+export function createCodingMergeGateRouter({ pool,
+  f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
+  verifyPull = verifyGitHubCandidate, verifyScopedAuthority = hasScopedManagedCodingAuthority,
+  readScopeReceipt = readLatestDispatchRoutingReceipt, noChangeOptions = {}, managedResumeOptions = {}, managedWorkspaceResumeOptions = {}, managedPrUpdateOptions = {}, managedPrMergeOptions = {}, managedPrReviewOptions = {},
+  openPrRecoveryOptions = {}, reconcileMerge = reconcileVerifiedMerge }) {
+  const router = Router();
+  const candidate = createCodingCandidateHandler({ pool, transaction, readCandidateImpact,
+    verifyPull, verifyScopedAuthority, readScopeReceipt });
   const limiter = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
   router.get('/no-change/authority/:taskId', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -341,6 +349,57 @@ export function createCodingMergeGateRouter({ pool,
         : res.status(503).json({ code: 'WORKSPACE_POST_MERGE_UNAVAILABLE' });
     }
   });
+  router.get('/managed-exit/update-pr-branch', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control','no-store');
+    if(Object.keys(req.query).some(k=>!['task_id','old_head','action_id'].includes(k)))return res.status(400).json({code:'MANAGED_PR_UPDATE_INPUT_INVALID'});
+    try {
+      const {readManagedPrUpdateStatus}=await import('../lib/managed-pr-update.js');
+      const result=await readManagedPrUpdateStatus(pool,{taskId:req.query.task_id,oldHead:req.query.old_head,actionId:req.query.action_id});
+      return res.status(result.status==='not_found'?404:200).json(result);
+    } catch(error) {
+      return error.code==='MANAGED_PR_UPDATE_UNCONFIRMED'?res.status(409).json({code:'MANAGED_PR_UPDATE_UNCONFIRMED'})
+        :res.status(503).json({code:'MANAGED_PR_UPDATE_UNAVAILABLE'});
+    }
+  });
+  router.get('/managed-pr-merge',limiter,requireInternalService,async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    if(!['action_id,task_id','run_id,task_id'].includes(Object.keys(req.query).sort().join(',')))return res.status(400).json({code:'MANAGED_PR_MERGE_INPUT_INVALID'});
+    try {const {readManagedPrMergeStatus}=await import('../lib/managed-pr-merge.js');
+      const result=await readManagedPrMergeStatus(pool,{taskId:req.query.task_id,actionId:req.query.action_id,runId:req.query.run_id});
+      return res.status(result.status==='not_found'?404:200).json(result);
+    } catch {return res.status(409).json({code:'MANAGED_PR_MERGE_UNCONFIRMED'});}
+  });
+  router.post('/managed-pr-merge',limiter,requireInternalService,async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    try {const {mergeManagedPr}=await import('../lib/managed-pr-merge.js');
+      const result=await mergeManagedPr({pool,input:req.body},managedPrMergeOptions);
+      return res.status(result.status==='pending'?202:200).json(result);
+    } catch {return res.status(409).json({code:'MANAGED_PR_MERGE_UNCONFIRMED'});}
+  });
+  router.post('/managed-pr-review',limiter,requireInternalService,async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    try {const {authorizeManagedPrReview}=await import('../lib/managed-pr-review.js');
+      return res.json(await authorizeManagedPrReview({pool,input:req.body},managedPrReviewOptions));
+    } catch {return res.status(409).json({code:'MANAGED_PR_REVIEW_UNCONFIRMED'});}
+  });
+  router.post('/managed-exit/:taskId/open-pr-recover', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control','no-store');
+    const schema=z.strictObject({claimer:z.string().trim().min(1),claim_epoch:z.string().min(1),run_id:z.uuid(),head_sha:z.string().regex(SHA)});
+    if(!UUID.test(req.params.taskId)||!schema.safeParse(req.body).success)return res.status(400).json({code:'MANAGED_EXIT_INPUT_INVALID'});
+    try {
+      const {recoverOpenPrCandidateExit}=await import('../lib/managed-coding-open-pr-recovery.js');
+      const result=await recoverOpenPrCandidateExit({pool,taskId:req.params.taskId,expected:req.body},openPrRecoveryOptions);
+      return res.status(result.status==='blocked'?200:409).json(result);
+    } catch {return res.status(503).json({code:'MANAGED_EXIT_UNAVAILABLE'});}
+  });
+  router.get('/managed-exit/:taskId/open-pr-history', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control','no-store');
+    if(!UUID.test(req.params.taskId))return res.status(400).json({code:'MANAGED_EXIT_INPUT_INVALID'});
+    try {
+      const {readOpenPrExitHistory}=await import('../lib/managed-coding-open-pr-recovery.js');
+      return res.json(await readOpenPrExitHistory(pool,req.params.taskId));
+    } catch {return res.status(503).json({code:'MANAGED_EXIT_UNAVAILABLE'});}
+  });
   router.get('/managed-exit/:taskId', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (!UUID.test(req.params.taskId)) return res.status(400).json({ code: 'MANAGED_EXIT_INPUT_INVALID' });
@@ -348,6 +407,30 @@ export function createCodingMergeGateRouter({ pool,
       const result = await readExitedManagedCoding(pool, req.params.taskId);
       return result ? res.json(result) : res.status(404).json({ code: 'MANAGED_EXIT_NOT_FOUND' });
     } catch { return res.status(503).json({ code: 'MANAGED_EXIT_UNAVAILABLE' }); }
+  });
+  router.post('/managed-exit/update-pr-branch', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control','no-store');
+    try {
+      const {updateManagedPrBranch}=await import('../lib/managed-pr-update.js');
+      const result=await updateManagedPrBranch({pool,input:req.body},managedPrUpdateOptions);
+      return res.status(result.status==='pending'?202:200).json(result);
+    } catch(error) {
+      return ['MANAGED_PR_UPDATE_UNCONFIRMED','MANAGED_WORKSPACE_RESUME_UNCONFIRMED','NO_CHANGE_UNCONFIRMED'].includes(error.code)
+        ? res.status(409).json({code:'MANAGED_PR_UPDATE_UNCONFIRMED'})
+        : res.status(503).json({code:'MANAGED_PR_UPDATE_UNAVAILABLE'});
+    }
+  });
+  router.post('/managed-exit/activate-workspace-resume', limiter, requireInternalService, async (req, res) => {
+    res.set('Cache-Control','no-store');
+    try {
+      const {activateManagedWorkspaceResume}=await import('../lib/managed-workspace-resume.js');
+      const result=await activateManagedWorkspaceResume({pool,input:req.body},managedWorkspaceResumeOptions);
+      return res.status(result.status==='unknown'?202:200).json(result);
+    } catch(error) {
+      return ['MANAGED_WORKSPACE_RESUME_UNCONFIRMED','NO_CHANGE_UNCONFIRMED'].includes(error.code)
+        ? res.status(409).json({code:'MANAGED_WORKSPACE_RESUME_UNCONFIRMED'})
+        : res.status(503).json({code:'MANAGED_WORKSPACE_RESUME_UNAVAILABLE'});
+    }
   });
   router.post('/managed-exit/activate-resume', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');

@@ -1,3 +1,4 @@
+import {readSharedVerification,registerSharedVerification} from '../workflow-authoring/shared-verification.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
@@ -19,6 +20,8 @@ export function createWorkflowAuthoringRouter({ db = pool, sourceOptions, freeze
         message: status < 500 ? error.message : '工作流管理失败，状态未推进' });
     }
   };
+  router.post('/shared-activities/verification/register',handle(req=>registerSharedVerification(db,req.body,sourceOptions)));
+  router.get('/shared-activities/verification',handle(()=>readSharedVerification(db)));
   router.post('/runs/:id/init', handle(req => initializeAuthoring(db, req.params.id, req.body)));
   router.post('/sources/register', handle(req => registerWorkflowSource(db, req.body, sourceOptions)));
   router.get('/runs/:id', handle(req => getAuthoring(db, req.params.id)));

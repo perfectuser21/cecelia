@@ -1,7 +1,7 @@
 ---
 id: current-ci-pipeline
-version: 3.4.0
-updated: 2026-12-25
+version: 3.6.0
+updated: 2026-12-28
 authority: CURRENT_STATE
 ---
 
@@ -12,6 +12,12 @@ authority: CURRENT_STATE
 ## PR 与 main
 
 面向 main 的 PR 由 [ci.yml](../../.github/workflows/ci.yml) 统一检查。新建、更新提交、重新打开、转为待评审或改目标分支时，源码检查覆盖固定组件。仅编辑标题或正文时，带 `metadata-` 前缀的结果不能替代源码检查。
+
+[pstack-original-task.yml](../../.github/workflows/pstack-original-task.yml) 随本仓目标为 main 的 PR 自动启动核验。触发事件须来自 `ci.yml`，并包含有效的 PR 编号。缺少编号时可从 main 手动重核。它只执行主分支核验脚本，向 PR 当前提交写入 **P-Stack original task**。Brain 的原单、执行者、基线、完整提交和独立验收必须一致。合并后的部署与业务验收仍由原单跟进。
+
+将原单核验加入必需检查前，先用已登记的开放 PR 手动核对，再确认自动核验在 PR 当前提交写入成功状态。若 Brain 返回 `F1_CANDIDATE_IMPACT_UNAVAILABLE`，检查影响范围快照时效和改动文件归属。保留原有分支保护，仅在真实验收与自动核验均通过后追加必需项。
+
+原单登记或独立验收晚于 30 分钟时，原负责人可用 `gh workflow run pstack-original-task.yml --ref main -f pr=编号` 重核当前候选。重核不会合并、代签或关闭任务。
 
 main 分支保护和规则集要求 GitHub Actions 的 **源码保底通过**，且分支须跟上基线。下表列作业定义。实际执行项取决于事件、条件和矩阵展开，排队与取消策略见工作流的 `concurrency`。
 

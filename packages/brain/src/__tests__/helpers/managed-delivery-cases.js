@@ -1,3 +1,4 @@
+import { seedWorkspaceInspect } from './workspace-inspect-delivery.js';
 import express from 'express';
 import { spawnSync } from 'node:child_process';
 import request from 'supertest';
@@ -19,6 +20,45 @@ export function managedDeliveryCases(database, delivery) {
       SELECT id,claimed_by,claimed_at,NOW()+interval '1 hour' FROM tasks WHERE id=$1`, [f.id]);
     return { ...f, managedRecovery, recover: options => f.resume({ managedRecovery, ...options }) };
   }
+
+  it('受保护预约的验签 inspect 可交付原候选并幂等读回', async () => {
+    const f = await fixture(); const { inspected } = await seedWorkspaceInspect(database(), f.id);
+    await expect(f.recover()).resolves.toMatchObject({ status: 'completed', replay: false });
+    await expect(f.recover()).resolves.toMatchObject({ status: 'completed', replay: true });
+    const row = (await database().query('SELECT context FROM task_runs WHERE task_id=$1', [f.id])).rows[0];
+    expect(row.context.coding_launch).toEqual(inspected);
+    expect((await f.task()).result.ship_terminal.pending_criteria).toEqual([]);
+    expect(await f.events('verified_merge_reconciled')).toHaveLength(1);
+  });
+  it.each([
+    "DELETE FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved'",
+    "INSERT INTO task_events(task_id,event_type,payload) SELECT task_id,event_type,payload FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved'",
+    ...['task_id','new_run_id','claimed_by','claim_epoch','repo','branch','base_sha'].map(key =>
+      `UPDATE task_events SET payload=jsonb_set(payload,'{manifest,${key}}',to_jsonb(${key === 'claim_epoch' ? "'2000-01-01T00:00:00Z'" : "'00000000-0000-4000-8000-000000000000'"}::text)) WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved'`),
+    "UPDATE task_runs SET result=jsonb_set(result,'{managed_coding_exit,run_id}',to_jsonb('00000000-0000-4000-8000-000000000000'::text)) WHERE task_id=$1",
+    "INSERT INTO task_events(task_id,event_type) VALUES($1,'owner_stop')",
+    "UPDATE task_leases SET lease_until=NOW()-interval '1 minute' WHERE task_id=$1",
+  ])('预约、回执或授权漂移不能交付 %s', async sql => {
+    const f = await fixture(); await seedWorkspaceInspect(database(), f.id); await database().query(sql, [f.id]);
+    await expect(f.recover()).rejects.toBeTruthy();
+    expect((await f.task()).status).toBe('in_progress');
+    expect(await f.events('verified_merge_reconciled')).toHaveLength(0);
+  });
+
+  it.each([
+    "UPDATE tasks SET claimed_by='other' WHERE id=$1",
+    "UPDATE tasks SET claimed_at=claimed_at+interval '1 second' WHERE id=$1",
+    "UPDATE tasks SET payload=jsonb_set(payload,'{current_run_id}',to_jsonb(gen_random_uuid()::text)) WHERE id=$1",
+    "UPDATE task_runs SET result=jsonb_set(result,'{managed_coding_exit,exit_code}','2') WHERE task_id=$1",
+    "INSERT INTO task_events(task_id,event_type) VALUES($1,'owner_stop')",
+    "UPDATE task_leases SET lease_until=NOW() WHERE task_id=$1",
+  ])('验收外部读取期间身份或授权漂移不能提交 %s', async sql => {
+    const f = await fixture(); await seedWorkspaceInspect(database(), f.id);
+    await expect(f.recover({ readPr: async url => { await database().query(sql, [f.id]); return f.readPr(url); } }))
+      .rejects.toBeTruthy();
+    expect((await f.task()).status).toBe('in_progress');
+    expect(await f.events('verified_merge_reconciled')).toHaveLength(0);
+  });
 
   it.each([
     [{ rejected: true, lease: false }, 'needs_attention', 'VERIFIED_MERGE_GITHUB_MISMATCH'],

@@ -119,7 +119,7 @@ describe('受管编码进程退出对账', () => {
 });
 
 it('定时收割仅对已领取且超过宽限期的受管运行逐项核验，单项失败不影响其他任务', async () => {
-  const pool = { query: vi.fn(async () => ({ rows: [{ id: taskId }, { id: runId }] })) };
+  const pool = { query: vi.fn(async () => ({ rows: [{ id: taskId, global_budget_available: true }, { id: runId, global_budget_available: true }] })) };
   const reconcile = vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValueOnce({ status: 'failed' });
   await createManagedCodingExitReaper({ reconcile })(pool);
   expect(pool.query).toHaveBeenCalledTimes(2);
@@ -131,7 +131,7 @@ it('定时收割仅对已领取且超过宽限期的受管运行逐项核验，�
 });
 
 it('可信退出首次 deferred 后仍由同一收割器重试原单交付', async () => {
-  const pool = { query: vi.fn(async () => ({ rows: [{ id: taskId, delivery_pending: true }] })) };
+  const pool = { query: vi.fn(async () => ({ rows: [{ id: taskId, delivery_pending: true, global_budget_available: true }] })) };
   const reconcile = vi.fn();
   const recover = vi.fn().mockResolvedValue({ status: 'completed' });
   await createManagedCodingExitReaper({ reconcile, recover })(pool);
@@ -148,10 +148,10 @@ it('可信退出首次 deferred 后仍由同一收割器重试原单交付', asy
 it('前十项无法确认时下一轮继续扫描后续任务', async () => {
   const first = Array.from({ length: 10 }, (_, i) => ({
     id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
-    claimed_at: '2026-12-10T23:47:53.405Z',
+    claimed_at: '2026-12-10T23:47:53.405Z', global_budget_available: true,
   }));
   const pool = { query: vi.fn().mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: first })
-    .mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: taskId }] }) };
+    .mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: taskId, global_budget_available: true }] }) };
   const reconcile = vi.fn().mockResolvedValue({ status: 'unconfirmed' });
   const reaper = createManagedCodingExitReaper({ reconcile });
   await reaper(pool);
@@ -166,6 +166,7 @@ it('离线验收快照不安装外部依赖也能载入真实对账入口', asyn
     const file = join(dir, 'entry.mjs');
     await writeFile(join(dir, 'package.json'), '{"type":"module"}');
     await writeFile(join(dir, 'managed-coding-exit-identity.js'), await readFile(new URL('../managed-coding-exit-identity.js', import.meta.url)));
+    await writeFile(join(dir, 'workspace-resume-launch-evidence.js'), await readFile(new URL('../workspace-resume-launch-evidence.js', import.meta.url)));
     await writeFile(file, await readFile(new URL('../managed-coding-exit-reconcile.js', import.meta.url)));
     // 让原生 Node 在快照目录解析依赖，避免 Vitest 的工作区加载器代替离线环境。
     const result = execFileSync(process.execPath, ['--input-type=module', '-e', `

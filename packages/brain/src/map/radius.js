@@ -167,9 +167,9 @@ function requiredAssertions(rows, capabilityIds) {
 export async function resolveImpactRadius(input = {}, {
   db = pool,
   canvasGitOptions,
-  projectionForRevision = getProjectionForRevision,
-  manifestForProjection = getManifestById,
-  factHealth = getFactHealthSummary,
+  projectionForRevision = (scope,revision,options)=>getProjectionForRevision(scope,revision,{...options,db}),
+  manifestForProjection = id=>getManifestById(id,{db}),
+  factHealth = (scope,repo)=>getFactHealthSummary(scope,repo,{db}),
   repoScope = scopeForRepo,
   capabilityNodes = async (runId) => (await db.query(
     `SELECT node_key, name, attributes

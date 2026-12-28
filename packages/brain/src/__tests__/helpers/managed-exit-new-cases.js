@@ -164,7 +164,7 @@ it('受管无改动正常退出一轮后，原生 runner 非零交回并由回�
     [id,run,{coding_launch:{...fields,schema_version:'fleet-coding-start/v1',status:'accepted'}}]);
   const task=(await pool.query('SELECT claimed_at FROM tasks WHERE id=$1',[id])).rows[0];
   const proposal={schema_version:'pstack-no-change-proposal/v1',task_id:id,run_id:run,actor,base_sha:base,verdict:'review_requested',evidence:'独立验收前调查'};
-  const server=createServer((_req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({id,title:'调查',
+  const server=createServer((req,res)=>{if(req.url===`/api/brain/tasks/${id}/managed-workspace-resume?run_id=${run}`){res.writeHead(204);res.end();return;}res.setHeader('Content-Type','application/json');res.end(JSON.stringify({id,title:'调查',
     description:'无剩余问题则不造改动',status:'in_progress',claimed_by:actor,claimed_at:task.claimed_at,
     payload:{current_run_id:run,branch,base_sha:base,base_repo:fields.repo},result:existsSync(calls)?{coding_no_change_proposal:proposal}:{}}));});
   await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
