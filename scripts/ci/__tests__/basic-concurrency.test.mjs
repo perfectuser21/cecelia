@@ -138,6 +138,45 @@ test('草稿转正式或改投 main 运行完整 CI，普通编辑不取消旧�
   }
 });
 
+// job.if 是不带 ${{ }} 的原始表达式；always() 模拟 Actions 的状态函数。
+function jobRuns(job, github) {
+  const expression = parsed.value.find('jobs').find(job).find('if').value;
+  const always = {name: 'always', minArgs: 0, maxArgs: 0, call: () => new data.BooleanData(true)};
+  const ast = new Parser(new Lexer(expression).lex().tokens, ['github'], [always]).parse();
+  return new Evaluator(ast, context({github}), new Map([['always', always]])).evaluate().value;
+}
+
+for (const login of ['human', 'dependabot[bot]']) {
+  test(`${login} 同次修改 base、title、body 运行全部必需检查`, () => {
+    const base = pr(login, 'refs/pull/42/merge');
+    const update = {...base, event: {...base.event, action: 'synchronize'}};
+    const edit = {...base, event: {...base.event, action: 'edited', changes: {
+      base: {ref: {from: 'release'}}, title: {from: '旧标题'}, body: {from: '旧正文'},
+    }}};
+    assert.deepEqual(policy(edit), policy(update));
+    for (const job of ['security', 'checks', 'runtime-integration', 'codeql', 'ci-passed']) {
+      assert.equal(jobRuns(job, edit), true, job);
+    }
+    assert.equal(evaluate(parsed.value.find('jobs').find('ci-passed').find('name'), edit), '源码保底通过');
+    assert.notEqual(evaluate(parsed.value.find('run-name'), edit), 'CI metadata edit');
+  });
+
+  test(`${login} 同次修改 title、body 不取消正在运行的检查`, () => {
+    const base = pr(login, 'refs/pull/42/merge');
+    const update = {...base, event: {...base.event, action: 'synchronize'}};
+    const edit = {...base, event: {...base.event, action: 'edited', changes: {
+      title: {from: '旧标题'}, body: {from: '旧正文'},
+    }}};
+    assert.notEqual(policy(edit).group, policy(update).group);
+    assert.equal(policy(edit)['cancel-in-progress'], false);
+    for (const job of ['security', 'checks', 'runtime-integration', 'codeql', 'ci-passed']) {
+      assert.equal(jobRuns(job, edit), false, job);
+    }
+    assert.notEqual(evaluate(parsed.value.find('jobs').find('ci-passed').find('name'), edit), '源码保底通过');
+    assert.equal(evaluate(parsed.value.find('run-name'), edit), 'CI metadata edit');
+  });
+}
+
 test('根 CI 直接声明 esbuild，避免依赖工作区的传递提升', () => {
   const manifest = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
   assert.ok(manifest.devDependencies?.esbuild);
