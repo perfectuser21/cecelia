@@ -1,6 +1,7 @@
+import {verificationPrompt} from './verification-channel.mjs';
 import {privateFile,pendingTools} from './native-recovery.mjs';
 import {prepareCapabilities} from './workflow-capabilities.mjs';
-import {readRunReview} from './workflow-result.mjs';
+import {readRunReview,readWorkflowResult} from './workflow-result.mjs';
 import {activityProgressMcpArgs, progressServer, readActivityProgress} from './activity-progress-mcp.mjs';
 import {workflowSession} from './workflow-app-server.mjs';
 import {prepareWorkflowRoles} from './workflow-agent-roles.mjs';
@@ -235,7 +236,7 @@ async function execute(config) {
   }
 }
 
-function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,options,prompt,deadlineMs,signal,registerAgentRoot,registerServer},session) {
+function startServer({verification,taskId,runId,businessDeadlineMs,spawnProcess,command,args,options,prompt,deadlineMs,signal,registerAgentRoot,registerServer},session) {
   return new Promise((resolve,reject)=>{
     const child=spawnProcess(command,args,{...options,detached:true,stdio:['pipe','pipe','pipe']});
     let reason,closed=false,finished=false,accept,checkpointWrite;
@@ -298,7 +299,7 @@ function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,
     if(signal?.aborted)abort();
     registration.then(()=>{
       if(reason||closed)return;
-      accept=workflowSession({
+      accept=workflowSession({verification,
         send:message=>{
           if(['thread/start','thread/goal/set','thread/resume'].includes(message.method)&&Date.now()>=businessDeadlineMs)return stop('workflow_parent_deadline');
           const send=()=>{
@@ -324,7 +325,7 @@ function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,
 
 export async function runCodexWorkflowParent({
   codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,resources,deadlineMs,cleanupDeadlineMs,signal,registerAgentRoot,
-  activityKeys=[],onActivityProgress,agentSelection,checkpoint,registerServer,
+  verification,activityKeys=[],onActivityProgress,agentSelection,checkpoint,registerServer,
 },{spawnProcess=spawn}={}) {
   const now=Date.now(),stopDeadline=cleanupDeadlineMs??deadlineMs;
   requireCondition(uuid.test(taskId)&&uuid.test(runId)&&Number.isSafeInteger(deadlineMs)
@@ -392,7 +393,7 @@ export async function runCodexWorkflowParent({
     '交接带上本步冻结 Skill 路径、主机说明、授权边界和上述读取要求，不传凭据。核对 task_id、run_id，仅复用作用域匹配且在有效期内的证据，仅传增量及原件索引（冻结输入路径、工作目录 evidence 下的文件位置）。动态页面、租约与写后结果须重新核实。',
     '派出子 Agent 后用 wait_agent 等交件，最早租约到期或任务截止前留足介入时间，避免频繁轮询，核实回执后继续。',
   ].join('\n');
-  const prompt=`${roles.prompt}分段完整读取 Workflow Skill ${path.join(frozen,workflowSkill.path)}，按需查任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${handoff}\n${progress}\n${reviewPolicy.join('\n')}`;
+  const prompt=`${roles.prompt}分段完整读取 Workflow Skill ${path.join(frozen,workflowSkill.path)}，按需查任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${handoff}\n${verification?verificationPrompt(verification.instances):''}${progress}\n${reviewPolicy.join('\n')}`;
   const transcriptPath=path.join(directory,'native.jsonl');
   let stdout,stderr;
   try{
@@ -426,11 +427,12 @@ export async function runCodexWorkflowParent({
       }
       onActivityProgress(event);
     }:undefined;
-    const agent_sessions=await execute({checkpoint,registerServer,verifyFrozen,activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
+    const agent_sessions=await execute({verification,checkpoint,registerServer,verifyFrozen,activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
       '-c','skills.include_instructions=false','-c','tool_output_token_limit=1536','--enable','multi_agent_v2',
       ...(progress?activityProgressMcpArgs(activityKeys):[]),
       'app-server','--listen','stdio://'],taskId,runId,
       options:{cwd:workspace,env},prompt,stdout,stderr,businessDeadlineMs:deadlineMs,deadlineMs:stopDeadline,signal,registerAgentRoot});
+    if(verification&&!['failed','needs_review'].includes(readWorkflowResult(root)?.status))verification.requireComplete();
     const run_review=readRunReview(root,{task_id:taskId,run_id:runId,
       contract:{activities:activityKeys.map(key=>({key}))}});
     return {exit_code:0,transcript_path:transcriptPath,agent_sessions,...(run_review?{run_review}:{})};

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {verificationSession} from './verification-channel.mjs';
 // 独立opt-in宿主：受信清单冻结实现；业务表只走显式迁移，DBOS管理自己的系统schema。
 // adapter是操作者提供的受信代码，必须在files中声明其活动/Skill依赖；不是模型可选的插件。
 import fs from 'node:fs';
@@ -34,7 +35,7 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
-const nativeLaunchFiles = ['native-recovery.mjs','capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','activity-progress-mcp.mjs','workflow-app-server.mjs','workflow-agent-bindings.mjs','workflow-agent-roles.mjs','agents-workflow-parent.mjs','agents-host-tool.mjs','../../src/lib/openai-agents-client.js','../../src/lib/openai-agents-cleanup.js','../../src/lib/openai-agents-worker-tool.js','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','run-review-policy.json','../../src/workflow-foundation/run-report.js','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
+const nativeLaunchFiles = ['verification-channel.mjs','native-recovery.mjs','capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','activity-progress-mcp.mjs','workflow-app-server.mjs','workflow-agent-bindings.mjs','workflow-agent-roles.mjs','agents-workflow-parent.mjs','agents-host-tool.mjs','../../src/lib/openai-agents-client.js','../../src/lib/openai-agents-cleanup.js','../../src/lib/openai-agents-worker-tool.js','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','run-review-policy.json','../../src/workflow-foundation/run-report.js','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
 export function agentsExecutionDeadline(jobDeadline,cleanupDeadline,now=Date.now()) {
   return Math.min(jobDeadline,cleanupDeadline-Math.min(AGENTS_CLEANUP_BUDGET_MS,Math.floor(Math.max(0,cleanupDeadline-now)/3)));
 }
@@ -63,6 +64,7 @@ export function loadCommanderManifest(filename) {
   const providerDirectory = new URL('../coding-workflow/lib/',import.meta.url);
   const implementationFiles = [
     ...runtimeFiles,
+    ...(profile.verification_plan?['foundation-worker.mjs','foundation-worker-bundle.mjs','foundation-verification-host.mjs','verification-source.mjs']:[]),
     ...(profile.workflow_agent === undefined && !apiActivity ? [] : [...nativeLaunchFiles,'native-action.mjs']),
     ...(apiActivity ? ['agents-activity-worker.mjs','activity-owner-channel.mjs','../../src/orchestrator/commander-agents.js'] : []),
     ...fs.readdirSync(providerDirectory).filter(p => p.endsWith('.mjs')).map(p => '../coding-workflow/lib/'+p),
@@ -110,7 +112,8 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
       }
       const executeParent=async(job,{deadlineMs,checkpoint})=>{
         const {resource_provider:resourceEntry,result_verifier:verifierEntry}=profile.workflow_agent;
-        const {codex_auth:auth,commander,agent_selection:agentSelection,...publishedProfile}=profile;
+        const {codex_auth:auth,commander,agent_selection:agentSelection,verification_plan:plan,...publishedProfile}=profile;
+        const verification=plan?await verificationSession({plan,run:job,store:actionStore,verify}):undefined;
         if(agentSelection!==undefined && agentSelection?.workflow!==job.contract.workflow)
           throw Error('workflow_agent_selection_mismatch');
         const loadPublished=async entry=>{
@@ -137,7 +140,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
             deadlineMs:agentsExecutionDeadline(job.deadline_ms,deadlineMs),cleanupDeadlineMs:deadlineMs,signal,workflowSkill:pin(profile.workflow_agent.workflow_skill),
             supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
           }) : await runCodexWorkflowParent({
-            checkpoint,registerServer:recovery.register,
+            verification,checkpoint,registerServer:recovery.register,
             codex:{command:commander.codexBin,command_sha256:commander.codexBinSha256},
             codexAuth:auth,sourceDir:profile.cwd,runDir,agentSelection,
             taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources??profile.managed_resource_assignment,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
@@ -156,6 +159,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
           if(typeof channel?.close==='function')await channel.close();
         }
         const workflow_result=processReceipt.workflow_result??readWorkflowResult(runDir);
+        if(verification&&workflow_result?.status==='completed')verification.requireComplete();
         if(checkpoint){
           if(!validWorkflowResult(workflow_result,job))throw Error('workflow_recovery_result_invalid');
           if(workflow_result.status==='completed'&&(verifierEntry===undefined||Date.now()>=deadlineMs))

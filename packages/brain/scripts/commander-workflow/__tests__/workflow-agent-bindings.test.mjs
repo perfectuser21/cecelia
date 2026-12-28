@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
 import {afterEach, expect, test} from 'vitest';
+import {runFoundationWorkerOnce} from '../foundation-worker.mjs';
 import {prepareFoundationJob} from '../foundation-worker-bundle.mjs';
 
 const dirs=[];
@@ -27,15 +28,16 @@ function fixture(extra={}){
  const components=[{...ref,kind:'code'},{repo,revision,path:'SKILL.md',kind:'skill',digest:'sha256:'+hash('执行')}];
  const release={target:'fixture/'+contract.workflow,payload:{components,workflows:[version]}};
  const definition={workflow_definition_version_id:version.id,workflow_id:version.workflow_id,snapshot_sha256:version.payload_sha256};
- const prepare=(run_id=randomUUID(),input={},route={})=>prepareFoundationJob({
+ const claim=(run_id=randomUUID(),input={},route={})=>({
    ...route,
    task_id:version.id,run_id,input:{run_tag:run_id,...input},machine_id:config.machine_id,deadline_ms:1700000000000,
    runtime:{kind:'commander-foundation-v1',profile_ref:ref},release,definition
- },config).manifest;
+ });
+ const prepare=(...args)=>prepareFoundationJob(claim(...args),config).manifest;
  const file=path.join(home,'workflow-agents.json');
  const catalog={schema_version:1,default:'general',agents:{general:agent('base'),reviewer:agent('review'),reader:agent('read')},workflows:{}};
  const save=()=>fs.writeFileSync(file,JSON.stringify(catalog),{mode:0o600});
- return {config,prepare,catalog,file,save,workflow:contract.workflow};
+ return {config,prepare,catalog,file,save,claim,installed,workflow:contract.workflow};
 }
 
 test('旧单不改写，新单采用默认档案，已运行任务重放时不重新解析档案',()=>{
@@ -135,3 +137,21 @@ test('身份仅从本机同名档案读取，缺失或错配不回退，重放�
 });
 
 registerRoutingCases(fixture);
+
+test('接单遇到已冻结核验声明但未配置宿主，在 ready 和启动之前拒绝执行',async()=>{
+ const file='activity-methods.json';
+ const methods=JSON.stringify({verification:{key:'verification'}});
+ const {claim,installed,config}=fixture({files:{'SKILL.md':hash('执行'),[file]:hash(methods)}});
+ const job=claim(),{repo,revision}=job.runtime.profile_ref;
+ fs.writeFileSync(path.join(installed,file),methods);
+ job.release.payload.components.push({kind:'skill',repo,revision,path:file,digest:'sha256:'+hash(methods)});
+ const calls=[];
+ const result=await runFoundationWorkerOnce(config,{request:async(route,body)=>{
+  calls.push(route);
+  if(route==='/claim')return {job};
+  expect(body.reason_code).toBe('foundation_worker_verification_configuration');
+  return {task_id:job.task_id,run_id:job.run_id,status:'blocked'};
+ }});
+ expect(result.status).toBe('blocked');
+ expect(calls).toEqual(['/claim','/tasks/'+job.task_id+'/preflight-failed']);
+});

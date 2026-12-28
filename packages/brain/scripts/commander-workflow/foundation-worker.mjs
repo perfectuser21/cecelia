@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {serveVerification} from './verification-channel.mjs';
 // 固定可信Worker入口；任务只带身份和输入，不提供命令、凭据或执行目录。
 import {prepareLeaseMonitor} from './resource-lease.mjs';
 import fs from 'node:fs';
@@ -23,7 +24,7 @@ export function readWorkerConfig(filename,{preview=false}={}){
   const stat=fs.fstatSync(fd);if(!stat.isFile()||(stat.mode&0o077)!==0||stat.uid!==process.getuid()||stat.size>65536)fail('config_unprotected');
   config=JSON.parse(fs.readFileSync(fd,'utf8'));
  }finally{fs.closeSync(fd);}
- if(!config||config.schema_version!==1||Object.keys(config).some(k=>!['schema_version','brain_url','machine_id','bundle_root','state_root','codex_auth','codex_auth_profiles','codex_command','poll_ms','managed_resource_source','resource_lease_adapter'].includes(k))
+ if(!config||config.schema_version!==1||Object.keys(config).some(k=>!['schema_version','brain_url','machine_id','bundle_root','state_root','codex_auth','codex_auth_profiles','codex_command','poll_ms','managed_resource_source','resource_lease_adapter','verification_source'].includes(k))
   ||typeof config.machine_id!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(config.machine_id))fail('config_invalid');
  let url;try{url=new URL(config.brain_url);}catch{fail('url_invalid');}
  if(url.username||url.password||url.search||url.hash||url.pathname!=='/'||!(url.protocol==='https:'||url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))fail('url_invalid');
@@ -72,9 +73,10 @@ export async function launchFoundationSupervisor(prepared,{env=process.env,tenan
   return await new Promise((resolve,reject)=>{
    const entry=prepared.agentWorkflow?'./host.mjs':'./supervise.mjs';
    const stdio=['ignore',log,log];
-   if(onActivityProgress)stdio.push(agentRootControl?.fd??'ignore','ipc');
+   if(onActivityProgress||prepared.verification)stdio.push(agentRootControl?.fd??'ignore','ipc');
    else if(agentRootControl)stdio.push(agentRootControl.fd);
    const child=spawn(process.execPath,[fileURLToPath(new URL(entry,import.meta.url)),'--manifest',prepared.manifestPath,'--result',prepared.resultPath],{stdio,env:childEnv});
+   if(prepared.verification)serveVerification(child,prepared.verification);
    if(onActivityProgress)child.on('message',message=>{
     if(message?.type==='foundation_activity_progress')onActivityProgress(message);
    });
@@ -104,7 +106,14 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
   if(!result||result.task_id!==job.task_id||result.run_id!==job.run_id||!['failed','blocked'].includes(result.status))fail('preflight_receipt_invalid');
   return result;
  };
- try{prepared=prepareFoundationJob(job,config);monitor=prepareLeaseMonitor(config,prepared.manifest);}catch(error){
+ try{
+  const {loadVerificationSource}=await import('./verification-source.mjs');
+  const host=await loadVerificationSource(config,job);
+  prepared=prepareFoundationJob(job,{...config,requireVerificationHost:true,...(host?{verification_host:host}:{})});
+  if(prepared.verification&&(!prepared.agentWorkflow||prepared.manifest.profile.commander.provider!=='codex'))
+   fail('verification_provider');
+  monitor=prepareLeaseMonitor(config,prepared.manifest);
+ }catch(error){
   return failPreflight(/^[a-z][a-z0-9_]{1,100}$/.test(error.message??'')?error.message:'foundation_worker_preflight_failed');
  }
  try{ready=await request(`/tasks/${job.task_id}/ready`,prepared.readyBody);}catch(error){
