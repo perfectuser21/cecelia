@@ -99,9 +99,45 @@ const projectFailedWithoutCandidate = `tasks.status='blocked'
   AND EXISTS (SELECT FROM task_events e WHERE e.task_id=tasks.id
     AND e.event_type='managed_coding_exit_reconciled' AND e.payload=receipt)
   AND (history.versions IS NULL OR history.settled) AND ${projectIdleSql}`;
+const projectFailedOpenCandidate = `tasks.status='blocked'
+  AND to_jsonb(tasks)->>'blocked_reason'='managed_coding_worker_exited'
+  AND r.status='failed' AND r.error_message='managed_coding_worker_exited'
+  AND r.ended_at BETWEEN r.started_at AND statement_timestamp()
+  AND r.result->'exit_code'=receipt->'exit_code'
+  AND receipt @> '{"schema_version":"fleet-coding-inspect/v1","status":"exited","retry_safe":false}'
+  AND receipt->>'observed_at' ~ ${observedAt}
+  AND (receipt->'signal'='null'::jsonb OR receipt->>'signal' ~ '^SIG[A-Z0-9]{1,12}$')
+  AND EXISTS (SELECT FROM task_events e WHERE e.task_id=tasks.id
+    AND e.event_type='managed_coding_exit_reconciled' AND e.payload=receipt)
+  AND (history.versions IS NULL OR history.settled)
+  AND ${projectProof}
+  AND NOT (tasks.payload ?| ARRAY['stop_requested','cancel_requested','owner_hold'])
+  AND NOT EXISTS (SELECT FROM task_events e WHERE e.task_id=tasks.id AND e.event_type IN
+    ('stop_requested','cancel_requested','owner_hold','owner_stop','user_stopped','managed_pr_merge_reserved'))
+  AND NOT EXISTS (SELECT FROM projection_commands c WHERE c.entity_id=tasks.id AND c.entity_type='tasks'
+    AND c.command_type='cancel_requested')
+  AND NOT EXISTS (SELECT FROM task_leases l WHERE l.task_id=tasks.id)
+  AND NOT EXISTS (SELECT FROM task_events u WHERE u.event_type='managed_pr_update_reserved'
+    AND u.payload->>'repo'=candidate->>'repo' AND u.payload->>'pr_number'=candidate->>'pr_number'
+    AND NOT EXISTS (SELECT FROM task_events outcome WHERE outcome.task_id=u.task_id
+      AND outcome.event_type IN ('managed_pr_update_verified','managed_pr_update_rejected')
+      AND outcome.payload->>'action_id'=u.payload->>'action_id'))
+  AND (SELECT count(*) FROM task_events e WHERE e.task_id=tasks.id AND e.event_type='managed_open_pr_exit_blocked' AND e.payload->>'run_id'=r.run_id)=1
+  AND EXISTS (SELECT FROM task_events e JOIN task_events c ON c.task_id=e.task_id
+    AND c.event_type='managed_pr_candidate_recorded' AND c.payload->>'run_id'=r.run_id
+    AND c.payload->>'candidate_sha256'=e.payload->>'candidate_sha256'
+    WHERE (SELECT count(*) FROM task_events d WHERE d.task_id=tasks.id AND d.event_type='managed_pr_candidate_recorded'
+      AND d.payload->>'run_id'=r.run_id AND d.payload->>'candidate_sha256'=e.payload->>'candidate_sha256')=1
+    AND e.task_id=tasks.id AND e.event_type='managed_open_pr_exit_blocked'
+    AND e.payload @> jsonb_build_object('schema_version','managed-open-pr-exit-blocked/v1',
+      'task_id',tasks.id,'run_id',r.run_id,'claimed_by',tasks.claimed_by,'repo',candidate->'repo',
+      'branch',launch->'branch','pr_number',candidate->'pr_number','pr_url',candidate->'pr_url',
+      'head_sha',candidate->'head_sha','exit_code',receipt->'exit_code')
+    AND (e.payload->>'claim_epoch')::timestamptz=tasks.claimed_at
+    AND (c.payload->>'claim_epoch')::timestamptz=tasks.claimed_at)`;
 export const projectExitSql = `((tasks.status='in_progress' AND r.status='running' AND r.ended_at IS NULL
   AND ${projectProof} AND (history.versions IS NULL OR (${confirmed})))
-  OR (${projectFailedWithoutCandidate}))`;
+  OR (${projectFailedWithoutCandidate}) OR (${projectFailedOpenCandidate}))`;
 export const poolHistorySql = `(history.versions IS NULL OR (${confirmed} AND ${projectProof}))`;
 
 export function noRuntimeWriter(before, after, id, run, versions) {

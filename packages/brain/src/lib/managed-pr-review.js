@@ -148,10 +148,17 @@ export async function verifyPriorManagedReview(db,task,oldCandidate,manifest,rem
  await livePermit(db,task.id,oldRun);
  const used=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_review_consumed' AND payload->>'run_id'=$2",[task.id,oldRun]);
  const rebounds=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_rebound' AND payload->>'run_id'=$2",[task.id,oldRun]);
+ const refreshed=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_candidate_refreshed' AND payload->>'run_id'=$2",[task.id,oldRun]);
  const recordedPayload=recorded.rows[0].payload,recordedKeys=Object.keys(recordedPayload).sort().join(',');
- if(!['candidate_sha256,claim_epoch,run_id','candidate_sha256,claim_epoch,rebound_from,run_id'].includes(recordedKeys)
+ if(!['candidate_sha256,claim_epoch,run_id','candidate_sha256,claim_epoch,rebound_from,run_id','candidate_sha256,claim_epoch,refreshed_from,run_id'].includes(recordedKeys)
   ||(Object.hasOwn(recordedPayload,'rebound_from')?(rebounds.rowCount!==1||recordedPayload.rebound_from!==rebounds.rows[0]?.payload?.old_run_id):(rebounds.rowCount!==0&&!used.rowCount))
-  ||used.rowCount>1||rebounds.rowCount>1)fail();charge(used.rows);charge(rebounds.rows);
+  ||(Object.hasOwn(recordedPayload,'refreshed_from')?(refreshed.rowCount!==1||recordedPayload.refreshed_from!==refreshed.rows[0]?.payload?.old_run_id):refreshed.rowCount!==0)
+  ||used.rowCount>1||rebounds.rowCount>1||refreshed.rowCount>1)fail();charge(used.rows);charge(rebounds.rows);charge(refreshed.rows);
+ if(refreshed.rowCount) {
+  const {verifyRefreshOrigin}=await import('./managed-pr-candidate-refresh.js');
+  await verifyRefreshOrigin(db,task,oldCandidate,prior,remote,recordedPayload,{...options,_chain:chain});
+ }
+
  let permitId=null,reportSha=null,event=null,priorDigest=null;
  if(used.rowCount) {
   if(used.rows[0].payload?.new_candidate_sha256!==oldDigest)fail();
