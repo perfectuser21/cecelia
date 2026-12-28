@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -102,7 +103,7 @@ function matchesPending(proof, receipt, selection) {
 }
 
 // 从任务重新核对独立报告，不把 Brain 的待验列表当作验收通过。
-function matchesReadback(task, selection, proof, pr) {
+async function matchesReadback(task, selection, proof, pr, readComment) {
   const { payload, result: { ship_candidate: candidate } } = task;
   const pending = proof.pending_criteria;
   const reports = candidate.evidence.filter(item => Object.hasOwn(item, 'verifier'));
@@ -111,13 +112,21 @@ function matchesReadback(task, selection, proof, pr) {
       pending.length >= selection.acceptance.length ||
       !pending.every(key => /^(?:经主线保护)?(?:发布|部署|上线)后只读(?:确认|核对|验证)\S/u.test(key))) return false;
   const [report] = reports;
-  return report.verifier === proof.verifier && matchesReport(report, candidate, selection, pr) &&
+  if (!(Number.isSafeInteger(report.comment_id) && report.comment_id > 0 &&
+    report.verifier === proof.verifier && matchesReport(report, candidate, selection, pr) &&
     isDeepStrictEqual(report.after_merge, pending) &&
     selection.acceptance.every(key => pending.includes(key) ? !Object.hasOwn(candidate.dod_evidence, key)
-      : candidate.dod_evidence[key] === report.sha256);
+      : candidate.dod_evidence[key] === report.sha256))) return false;
+  const comment = await readComment(report.comment_id);
+  const header = JSON.stringify({ task_id: task.id, verifier: proof.verifier, head_sha: pr.head,
+    base_sha: pr.base, after_merge: pending });
+  return comment?.id === report.comment_id && comment.issue_url === api + '/issues/' + pr.number &&
+    ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(comment.author_association) &&
+    typeof comment.body === 'string' && comment.body.startsWith(report.result + '\n' + header + '\n') &&
+    createHash('sha256').update(comment.body).digest('hex') === report.sha256;
 }
 
-async function verifiedEvidence(task, receipt, pr, selection, query, readBrain) {
+async function verifiedEvidence(task, receipt, pr, selection, query, readBrain, readComment) {
   const candidate = task.result.ship_candidate;
   const initial = receipt.independent;
   if (initial !== undefined && (!initial || !matchesPending(initial, receipt, selection))) return false;
@@ -126,7 +135,7 @@ async function verifiedEvidence(task, receipt, pr, selection, query, readBrain) 
     matchesReport(report, candidate, selection, pr));
   if (initial?.head_sha !== undefined || initial?.verifier !== undefined) {
     return initial.head_sha === pr.head && initial.base === pr.base && text(initial.verifier) &&
-      (initial.pending_criteria.length ? matchesReadback(task, selection, initial, pr) : hasReport(initial.verifier));
+      (initial.pending_criteria.length ? matchesReadback(task, selection, initial, pr, readComment) : hasReport(initial.verifier));
   }
   if (!initial && hasReport()) return true;
 
@@ -163,6 +172,11 @@ export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, 
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
     });
+  }
+
+  async function readComment(id) {
+    const response = await request(api + '/issues/comments/' + id, GH_TOKEN);
+    return response.ok ? response.json() : null;
   }
 
   async function readPull() {
@@ -217,7 +231,7 @@ export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, 
       const task = await readBrain('tasks/' + receipt.task_id);
       const selection = readSelection(task?.result?.coding_pathway_selection);
       if (!selection || !matchesTask(task, receipt, pr, selection) ||
-          !await verifiedEvidence(task, receipt, pr, selection, query, readBrain)) continue;
+          !await verifiedEvidence(task, receipt, pr, selection, query, readBrain, readComment)) continue;
       const current = await readPull();
       requireMatch(current.head === pr.head && current.base === pr.base && current.branch === pr.branch,
         '核验期间 PR 已变化');

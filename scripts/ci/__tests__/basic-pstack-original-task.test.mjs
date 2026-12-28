@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -45,6 +46,7 @@ function fixture() {
     if (origin === 'https://api.github.com') {
       assert.equal(options.headers.Authorization, 'Bearer github-fixture');
       if (options.method === 'GET') {
+        if (pathname === '/repos/' + repo + '/issues/comments/789') return Response.json(samples.comment);
         assert.equal(pathname, '/repos/' + repo + '/pulls/123');
         return Response.json((reads++ && samples.changed) || pull);
       }
@@ -330,6 +332,10 @@ test('只接受原单与同版独立报告一致的发布后只读待验项', as
     const key = '发布后只读核对现役版本';
     f.selection.acceptance[1] = key;
     f.report.after_merge = [key];
+    f.report.comment_id = 789;
+    const body = 'PASS\n' + JSON.stringify({task_id:id, verifier:f.report.verifier, head_sha:head, base_sha:base, after_merge:[key]}) + '\n原单验收实测报告';
+    f.comment = {id:789, issue_url:'https://api.github.com/repos/' + repo + '/issues/123', author_association:'OWNER', body};
+    f.report.sha256 = f.candidate.dod_evidence.implemented = createHash('sha256').update(body).digest('hex');
     f.receipt.independent = {base, head_sha:head, verifier:f.report.verifier, pending_criteria:[key]};
     return f;
   }
@@ -338,6 +344,14 @@ test('只接受原单与同版独立报告一致的发布后只读待验项', as
   assert.deepEqual(valid.statuses, ['pending','success']);
   for (const mutate of [
     f => { delete f.report.after_merge; },
+    f => { delete f.report.comment_id; },
+    f => { f.comment.author_association = 'NONE'; },
+    f => { f.comment.issue_url += '4'; },
+    f => { f.comment.body += 'edited'; },
+    f => {
+      f.comment.body = 'PASS\n没有后置项记录';
+      f.report.sha256 = f.candidate.dod_evidence.implemented = createHash('sha256').update(f.comment.body).digest('hex');
+    },
     f => { f.report.after_merge.push('other'); },
     f => { f.report.base_sha = revision; },
     f => { f.task.executor_kind = 'external-worker'; },

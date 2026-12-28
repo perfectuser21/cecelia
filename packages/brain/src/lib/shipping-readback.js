@@ -14,7 +14,8 @@ export function verifiedReadbackPlan(task, proof) {
   const reports = candidate.evidence.filter(item => Object.hasOwn(item, 'verifier'));
   if (reports.length !== 1) return false;
   const [report] = reports;
-  return report.verifier === proof.verifier && report.head_sha === proof.head_sha && report.base_sha === proof.base &&
+  return Number.isSafeInteger(report.comment_id) && report.comment_id > 0 &&
+    report.verifier === proof.verifier && report.head_sha === proof.head_sha && report.base_sha === proof.base &&
     isDeepStrictEqual(report.after_merge, pending) &&
     criteria.every(key => pending.includes(key) ? !Object.hasOwn(candidate.dod_evidence, key)
       : candidate.dod_evidence[key] === report.sha256);

@@ -406,7 +406,7 @@ it('有头原单仅在同版独立报告明确列出发布后只读项时准入�
     payload: { headed_manual:'true', base_sha:base, repo:'cecelia', orchestrator:'headed-session' } });
   const pending = '发布后只读核对现役版本';
   selection.acceptance.push(pending);
-  const report = { ...artifact, verifier:'qa', head_sha:head, base_sha:base, result:'PASS', command:'verify', after_merge:[pending] };
+  const report = { ...artifact, verifier:'qa', head_sha:head, base_sha:base, result:'PASS', command:'verify', comment_id:789, after_merge:[pending] };
   candidate.evidence = [report];
   candidate.dod_evidence = { [selection.acceptance[0]]: artifact.sha256 };
   const app = express();
@@ -419,6 +419,9 @@ it('有头原单仅在同版独立报告明确列出发布后只读项时准入�
     expect(result.body).toMatchObject({verdict:'pass',independent:{verifier:'qa',pending_criteria:[pending]}});
     const { hasCompleteCodingPathwayEvidence } = await import('../../lib/coding-pathway-completion.js');
     expect(hasCompleteCodingPathwayEvidence(row)).toBe(false);
+    delete report.comment_id;
+    expect((await verify()).status).toBe(409);
+    report.comment_id = 789;
     for (const approval of [undefined, [], ['other'], [pending, pending]]) {
       report.after_merge = approval;
       expect((await verify()).status).toBe(409);
