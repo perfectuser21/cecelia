@@ -42,6 +42,8 @@ export async function checkNoLeaseDelivery({pool,f,run,remote,setLive}) {
  expect(await hasAuthorizedRunBudget(pool,taskId,run)).toBe(true);
  const {registerTaskReadRoutes}=await import('../../routes/task-read-routes.js');
  const readApp=express();registerTaskReadRoutes(readApp,pool);setLive(true);
+ const {checkStatusMachineLock}=await import('./managed-status-machine-lock-cases.js');
+ await checkStatusMachineLock({pool,f,run,remote,setLive});
  for(const [receipt,state,worker] of [[null,'working','running'],[{status:'exited',run_id:randomUUID()},'unconfirmed','unconfirmed']]) {
   await pool.query("UPDATE task_runs SET result=$3 WHERE task_id=$1 AND run_id=$2",[taskId,run,{...originalRun.result,...(receipt?{managed_coding_exit:receipt}:{})}]);
   const held=await pool.connect();let timer;

@@ -14,6 +14,11 @@ export const MACHINE_CAPACITY_LOCK_SQL = `
     hashtextextended('harness_attempt_machine:' || $1::text, 0)
   )
 `;
+export const MACHINE_CAPACITY_TRY_LOCK_SQL = `
+  SELECT pg_try_advisory_xact_lock(
+    hashtextextended('harness_attempt_machine:' || $1::text, 0)
+  ) AS acquired
+`;
 
 export function prepareAttemptMachineCapacity(input) {
   const snapshot = input?.capacitySnapshot;
