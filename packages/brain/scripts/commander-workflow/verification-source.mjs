@@ -73,20 +73,38 @@ function readBytes(filename,owner){
 }
 
 function originals(source,identity){
+ if(source.mode==='managed'){
+  check(!Object.hasOwn(source,'originals_root')&&!Object.hasOwn(source,'originals_uid'),'mode');
+  return {mode:'managed',fromPacket(packet){
+   check(object(packet),'packet');
+   const data=canonical(packet);
+   const keys=['object','order','delivery','readback'];
+   if(data.object?.refs?.review!=='')keys.push('review');
+   check(equal(Object.keys(data).sort(),keys.sort())&&keys.every(key=>object(data[key])),'packet');
+   return originalReader(identity,(_,role)=>data[role]);
+  }};
+ }
+ check(source.mode===undefined||source.mode==='file','mode');
  const {originals_root:root,originals_uid:owner=0}=source;
  check(Number.isSafeInteger(owner)&&owner>=0&&owner!==process.getuid(),'owner');
  protectedDirectory(root,owner);
  const {id,run_id,tenant_id}=identity;
+ return originalReader(identity,(phase,role)=>{
+  const directory=path.join(root,tenant_id,id,run_id,phase);
+  try{
+   protectedDirectory(directory,owner);
+   return canonical(JSON.parse(readBytes(path.join(directory,role+'.json'),owner)));
+  }catch{check(false,'original');}
+ });
+}
+
+function originalReader(identity,read){
+ const {id,run_id}=identity;
  const snapshots=new Map();
  function load(context,role){
   const phase=context?.instance_key;
   check(context?.task_id===id&&context.run_id===run_id&&typeof phase==='string'&&/^[a-z][a-z0-9_-]{0,99}$/.test(phase),'context');
-  const directory=path.join(root,tenant_id,id,run_id,phase);
-  let record;
-  try{
-   protectedDirectory(directory,owner);
-   record=canonical(JSON.parse(readBytes(path.join(directory,role+'.json'),owner)));
-  }catch{check(false,'original');}
+  const record=read(phase,role);
   check(object(record)&&record.phase===phase&&Object.entries(identity).every(([k,v])=>record[k]===v),'identity');
   return record;
  }

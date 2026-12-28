@@ -112,3 +112,37 @@ it('拒绝跨任务、跨实例、跨租户、跨运行、跨角色和换对象�
  f.write('object',{...f.expected,refs:{...f.refs,delivery:'替换'}});
  await expect(host.resolvePointers(f.context,f.mapped)).rejects.toThrow(/snapshot/);
 });
+
+it('受管原件包按同一租户、实例、角色和独立指针核对，拒绝混入文件配置',async()=>{
+ const f=fixture();
+ f.source.mode='managed';
+ await expect(f.load()).rejects.toThrow(/mode/);
+ delete f.source.originals_root;delete f.source.originals_uid;
+ const host=await f.load();
+ expect(host.mode).toBe('managed');
+ expect(host.fetchOriginal).toBeUndefined();
+ const packet={object:{...f.expected,refs:f.refs}};
+ for(const [role,ref] of Object.entries(f.refs))if(ref)packet[role]={...f.expected,role,ref};
+ const check=async data=>{
+  const reader=host.fromPacket(data);
+  await reader.expectedObject(f.context);
+  const pointers=await reader.resolvePointers(f.context);
+  for(const [role,ref] of Object.entries(data.object.refs)){
+   if(ref)await reader.fetchOriginal(role,pointers[f.context.instance_key+'_'+role],f.context);
+  }
+  return pointers;
+ };
+ expect(await check(packet)).toEqual(f.mapped);
+ for(const edit of [
+  p=>delete p.order,p=>p.review={},p=>p.object.refs.review='缺少复核原件',p=>p.object.refs.order=p.object.refs.delivery,
+  p=>p.object.refs.readback='换指针',p=>p.object.tenant_id='other',p=>p.object.id=randomUUID(),
+  p=>p.order.run_id=randomUUID(),p=>p.delivery.workflow_key='other',p=>p.readback.phase='other',
+  p=>p.order.revision='b'.repeat(40),p=>p.delivery.role='order',p=>p.readback.ref='other',p=>p.order.object_id='other'
+ ]){
+  const changed=structuredClone(packet);edit(changed);
+  await expect(check(changed)).rejects.toThrow(/verification_source/);
+ }
+ packet.object.refs.review='语义复核';
+ packet.review={...f.expected,role:'review',ref:'语义复核'};
+ expect(await check(packet)).toEqual({...f.mapped,verify_final_review:'语义复核'});
+});

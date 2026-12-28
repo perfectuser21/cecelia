@@ -103,9 +103,12 @@ export function prepareVerificationHost({host,verified,workflow,keys,job,stage})
   const methods=JSON.parse(bytes.toString('utf8'));
   if(methods.workflow_key===workflow&&methods.verification)plans.push(methods.verification);
  }
- requireHost(plans.length===1&&typeof host?.fetchOriginal==='function'&&typeof host.resolvePointers==='function'
-  &&typeof host.expectedObject==='function'&&host.registry,'configuration');
- const [plan]=plans,{fetchOriginal,resolvePointers,expectedObject}=host,registry=canonical(host.registry);
+ const managed=host?.mode==='managed';
+ const methods=['fetchOriginal','resolvePointers','expectedObject'];
+ requireHost(plans.length===1&&host?.registry&&(managed
+  ?typeof host.fromPacket==='function'&&methods.every(name=>!Object.hasOwn(host,name))
+  :host.mode===undefined&&!Object.hasOwn(host,'fromPacket')&&methods.every(name=>typeof host[name]==='function')),'configuration');
+ const [plan]=plans,registry=canonical(host.registry);
  const {task_id,run_id}=job,revision=job.runtime.profile_ref.revision;
  const entry=registration(registry,plan,host.binding);
  verifyOrigins(host.source_origins,revision,registry.contract);
@@ -113,10 +116,12 @@ export function prepareVerificationHost({host,verified,workflow,keys,job,stage})
  const used=new Set();
  const {directory,recheck}=stage(registry,checkImports);
  let next=0,busy=false;
- async function run(instance_key,supplied,prior){
-  if(!busy&&!next&&prior?.length){
+ async function run(instance_key,supplied,prior,packet){
+  requireHost(managed?supplied===undefined&&packet!=null:packet===undefined,'mode');
+  if(!busy&&!next&&prior!==undefined){
    requireHost(Array.isArray(prior)&&prior.length<plan.instances.length&&prior.every(row=>
-    Array.isArray(row)&&[3,4].includes(row.length)&&row.every(h=>/^[a-f0-9]{64}$/.test(h))),'recovery');
+    Array.isArray(row)&&[3,4].includes(row.length)&&row.every(h=>typeof h==='string'&&/^[a-f0-9]{64}$/.test(h)))
+    &&new Set(prior.flat()).size===prior.flat().length,'recovery');
    next=prior.length;
    for(const h of prior.flat())used.add(h);
   }
@@ -124,6 +129,7 @@ export function prepareVerificationHost({host,verified,workflow,keys,job,stage})
   requireHost(!busy&&binding&&binding.key===instance_key,'sequence');
   busy=true;
   try{
+   const {fetchOriginal,resolvePointers,expectedObject}=managed?host.fromPacket(packet):host;
    recheck();
    const module=await import(pathToFileURL(path.join(directory,entry)).href);
    requireHost(module.verificationVersion===registry.contract.version&&typeof module.runActivity==='function','version');
@@ -153,5 +159,5 @@ export function prepareVerificationHost({host,verified,workflow,keys,job,stage})
    return result;
   }finally{busy=false;}
  }
- return Object.freeze({instances:structuredClone(plan.instances),binding_sha256:digest(host.binding),run});
+ return Object.freeze({instances:structuredClone(plan.instances),binding_sha256:digest(host.binding),...(managed?{mode:'managed'}:{}),run});
 }

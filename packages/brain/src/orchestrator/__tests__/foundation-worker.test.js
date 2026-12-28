@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {afterEach,expect,test,vi} from 'vitest';
+import {loadVerificationSource} from '../../../scripts/commander-workflow/verification-source.mjs';
 import {prepareFoundationJob} from '../../../scripts/commander-workflow/foundation-worker-bundle.mjs';
 import {loadCommanderManifest,agentsExecutionDeadline} from '../../../scripts/commander-workflow/host.mjs';
 import {runFoundationWorkerOnce,readWorkerConfig,createFoundationRequest,inheritedAgentRootFd,supervisorEnvironment} from '../../../scripts/commander-workflow/foundation-worker.mjs';
@@ -305,7 +306,7 @@ test('冷启动不消费其他运行的对账结果',async()=>{
  expect(launch).not.toHaveBeenCalled();
 });
 
-function verificationFixture(version='1.0.0'){
+function verificationFixture(version='1.0.0',multiple=false){
  const f=fixture(),{job,config,installed}=f;
  const {repo,revision}=job.runtime.profile_ref;
  const roles=['order','delivery','readback','review'];
@@ -318,8 +319,14 @@ function verificationFixture(version='1.0.0'){
   return hash(bytes);
  }
  const entry='check.mjs#runActivity';
- const methods=JSON.stringify({workflow_key:'sample',verification:{key:'verification',entry,instances:[instance]}});
- const profile=JSON.parse(f.text);
+ const profile=JSON.parse(f.text),instances=[instance];
+ if(multiple){
+  profile.contract.activities.push({...profile.contract.activities[0],key:'finish',order:2});
+  job.release.payload.workflows[0].payload.activities.push({slot_key:'finish'});
+  instances.unshift({...instance,key:'stage',input_mapping:Object.fromEntries(roles.map(role=>[role,'$input.stage_'+role]))});
+  Object.assign(instance,{after:'finish',scope:['work','finish']});
+ }
+ const methods=JSON.stringify({workflow_key:'sample',verification:{key:'verification',entry,instances}});
  profile.profile.files['activity-methods.json']=publish('activity-methods.json',methods);
  const text=JSON.stringify(profile);
  fs.writeFileSync(path.join(installed,'profile.json'),text);
@@ -421,4 +428,47 @@ test('中央源提交、路径和摘要应逐文件与冻结登记对应',()=>{
   Object.assign(Object.values(origins)[1],patch);
   expect(f.prepare).toThrow('verification_source');
  }
+});
+
+test('受管核验只接受控制通道原件，跨阶段和恢复时按真实指针防重',async()=>{
+ const f=verificationFixture(undefined,true),{job,config}=f;
+ const {registry,binding,source_origins}=config.verification_host;
+ const bundle=JSON.stringify({source_origins});
+ fs.writeFileSync(path.join(config.bundle_root,'bundle.json'),bundle);
+ config.verification_source={mode:'managed',binding,bundle_sha256:hash(bundle),workflow_keys:['sample']};
+ job.tenant_id='team';
+ vi.stubEnv('CECELIA_INTERNAL_TOKEN','fixture');
+ vi.stubGlobal('fetch',async()=>Response.json({registry,binding}));
+ try{
+  delete config.verification_host;
+  const request=vi.fn(async(route,body)=>{
+   if(route==='/claim')return {job};
+   expect(route).toContain('preflight-failed');
+   expect(body.reason_code).toBe('foundation_worker_verification_control_required');
+   return {task_id:job.task_id,run_id:job.run_id,status:'blocked'};
+  });
+  expect((await runFoundationWorkerOnce(config,{request})).status).toBe('blocked');
+  config.verification_host=await loadVerificationSource(config,job);
+ }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();}
+ const {verification,manifest}=f.prepare();
+ expect(verification.mode).toBe('managed');
+ expect(manifest.profile.verification_plan.mode).toBe('managed');
+ const packet=(phase,readback)=>{
+  const identity={id:job.task_id,run_id:job.run_id,tenant_id:job.tenant_id,phase,workflow_key:'sample',
+   revision:job.runtime.profile_ref.revision,object_id:'item-21',scope:phase==='stage'?['work']:['work','finish']};
+  const refs={order:phase+'/order',delivery:phase+'/delivery',readback,review:''};
+  return {object:{...identity,refs},...Object.fromEntries(['order','delivery','readback'].map(role=>
+   [role,{...identity,role,ref:refs[role],output:'PASS'}]))};
+ };
+ const stage=packet('stage','r1'),final=packet('final','r2');
+ const run=verification.run;
+ await expect(run('stage',stage.object.refs,[],stage)).rejects.toThrow(/mode/);
+ await expect(run('stage')).rejects.toThrow(/mode/);
+ await expect(run('stage',undefined,[],stage)).resolves.toMatchObject({verdict:'PASS'});
+ const prior=[Object.values(stage.object.refs).filter(Boolean).map(v=>digest(v))];
+ for(const verify of [run,f.prepare().verification.run]){
+  await expect(verify('final',undefined,prior,packet('final','r1'))).rejects.toThrow(/pointer/);
+  await expect(verify('final',undefined,prior,final)).resolves.toMatchObject({verdict:'PASS'});
+ }
+ await expect(verificationFixture().prepare().verification.run('final',undefined,[],final)).rejects.toThrow(/mode/);
 });

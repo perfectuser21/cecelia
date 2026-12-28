@@ -109,6 +109,8 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
  try{
   const {loadVerificationSource}=await import('./verification-source.mjs');
   const host=await loadVerificationSource(config,job);
+  if(host?.mode==='managed'&&(!Number.isSafeInteger(agentRootFd)||agentRootFd<3||!fs.fstatSync(agentRootFd).isSocket()))
+   fail('verification_control_required');
   prepared=prepareFoundationJob(job,{...config,requireVerificationHost:true,...(host?{verification_host:host}:{})});
   if(prepared.verification&&(!prepared.agentWorkflow||prepared.manifest.profile.commander.provider!=='codex'))
    fail('verification_provider');

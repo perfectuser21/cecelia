@@ -210,7 +210,8 @@ export function prepareFoundationJob(job,config){
   host:config.verification_host,verified,workflow:workflowKey,keys,job,
   stage:(registry,checkImports)=>stageVerification(registry,checkImports,{runDirectory,components,ref,installed})
  });
- if(verification)manifest.profile.verification_plan={instances:verification.instances,binding_sha256:verification.binding_sha256};
+ if(verification)manifest.profile.verification_plan={instances:verification.instances,binding_sha256:verification.binding_sha256,
+  ...(verification.mode==='managed'?{mode:'managed'}:{})};
  if(!verification&&config.requireVerificationHost){
   for(const [file,bytes] of verified){
    if(path.basename(file)==='activity-methods.json'&&Object.hasOwn(JSON.parse(bytes.toString('utf8')),'verification'))

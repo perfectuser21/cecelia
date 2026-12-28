@@ -19,7 +19,7 @@ function processStart(pid) {
 }
 
 function sendRequest(socket,op,data,timeoutMs=3000) {
-  const replyLimit=op==='readback'?32768:maxReply;
+  const replyLimit=['readback','phase_readback'].includes(op)?32768:maxReply;
   const request_id=randomUUID();
   return new Promise((resolve,reject)=>{
     let payload=Buffer.alloc(0);
@@ -44,7 +44,8 @@ function sendRequest(socket,op,data,timeoutMs=3000) {
       let reply;
       try{reply=JSON.parse(payload.subarray(0,newline).toString('utf8'));}
       catch{return finish(invalid());}
-      if(newline!==payload.length-1||reply?.protocol!==protocol||reply.request_id!==request_id||reply.ok!==true
+      if(newline!==payload.length-1||reply?.protocol!==protocol||reply.request_id!==request_id
+        ||reply.ok!==true&&!(op==='phase_readback'&&reply.ok===false)
         ||op==='register'&&(typeof reply.generation!=='string'||!uuid.test(reply.generation)))return finish(invalid());
       return finish(undefined,reply);
     }
@@ -75,17 +76,42 @@ export function openAgentRootControl(rawScope,run,{fd=3,startOf=processStart}={}
     socket.destroy();
     throw invalid();
   }
-  let releasedGeneration;
+  let activeGeneration,releasedGeneration,pendingPhase,changing=false;
   return {
     async registerAgentRoot(root_pid) {
+      if(activeGeneration||changing)throw invalid();
       const root_birth=startOf(root_pid);
+      changing=true;
+      releasedGeneration=undefined;
       const {generation}=await sendRequest(socket,'register',{
         task_id,run_id,tenant_id,machine_id,native_host_pid,native_host_birth,root_pid,root_birth,
       });
+      changing=false;
+      activeGeneration=generation;
       return async()=>{
+        if(generation!==activeGeneration)throw invalid();
+        activeGeneration=undefined;
+        changing=true;
+        // 同一控制连接上的读回与撤权不能交错消费回复。
+        if(pendingPhase)await pendingPhase.catch(()=>{});
         await sendRequest(socket,'revoke',{run_id,generation});
         releasedGeneration=generation;
+        changing=false;
       };
+    },
+    async phaseReadback(phase,deadlineMs) {
+      const remaining=deadlineMs-Date.now(),generation=activeGeneration;
+      if(!generation||pendingPhase||!Number.isSafeInteger(remaining)||remaining<=0||
+         typeof phase!=='string'||!/^[a-z][a-z0-9_-]{0,99}$/.test(phase))
+        throw invalid('workflow_agent_root_phase_unavailable');
+      pendingPhase=sendRequest(socket,'phase_readback',{task_id,run_id,generation,phase},Math.min(remaining,15000));
+      try{
+        const {ok,data}=await pendingPhase;
+        const object=data?.object;
+        if(!ok||generation!==activeGeneration||object?.id!==task_id||object.run_id!==run_id||
+           object.tenant_id!==tenant_id||object.phase!==phase)throw invalid('workflow_agent_root_phase_invalid');
+        return data;
+      }finally{pendingPhase=undefined;}
     },
     async readback(deadlineMs) {
       const remaining=deadlineMs-Date.now();

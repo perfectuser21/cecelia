@@ -113,7 +113,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
       const executeParent=async(job,{deadlineMs,checkpoint})=>{
         const {resource_provider:resourceEntry,result_verifier:verifierEntry}=profile.workflow_agent;
         const {codex_auth:auth,commander,agent_selection:agentSelection,verification_plan:plan,...publishedProfile}=profile;
-        const verification=plan?await verificationSession({plan,run:job,store:actionStore,verify}):undefined;
+        const verification=plan?await verificationSession({plan,run:job,store:actionStore,verify,agentRoot}):undefined;
         if(agentSelection!==undefined && agentSelection?.workflow!==job.contract.workflow)
           throw Error('workflow_agent_selection_mismatch');
         const loadPublished=async entry=>{
