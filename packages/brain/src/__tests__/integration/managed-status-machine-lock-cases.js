@@ -30,6 +30,7 @@ export async function checkStatusMachineLock({pool,f,run,remote,setLive}) {
   await new Promise(resolve=>setTimeout(resolve,100));expect(ordinarySettled).toBe(false);
  } finally {clearTimeout(timer);if(sleep)await sleep;await holder.query('ROLLBACK');holder.release();}
  expect((await ordinary).status).toBe('running');
+ await directory.refresh({pool});
  await pool.query("INSERT INTO task_events(task_id,event_type) VALUES($1,'stop_requested')",[taskId]);
  const stopped=await pool.connect();
  try {
