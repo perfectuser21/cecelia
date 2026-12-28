@@ -8,6 +8,15 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const sha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const text = value => typeof value === 'string' && value.trim().length > 0;
 
+const conflictDescriptions = new Map([
+  ['CODING_MERGE_CANDIDATE_MISSING', 'P-Stack 原单未登记候选，请登记当前提交后重试'],
+  ['CODING_MERGE_CANDIDATE_HEAD_MISMATCH', 'P-Stack 候选提交与 PR 不一致，请更新候选'],
+  ['CODING_MERGE_GITHUB_MISMATCH', 'P-Stack 原单与 GitHub 核验结果不一致，请核对分支、基线和提交'],
+  ['CODING_MERGE_INDEPENDENT_UNVERIFIED', 'P-Stack 独立验证未通过或缺失，请核对同版验收报告'],
+  ['F1_CANDIDATE_IMPACT_UNAVAILABLE', 'P-Stack 无法确认 F1 影响范围，请核对快照和文件归属'],
+  ['F1_AUTHORITY_UNAVAILABLE', 'P-Stack 无法确认 F1 权威来源，请核对来源版本和准入记录'],
+]);
+
 function requireMatch(condition, message) {
   if (!condition) throw Error(message);
 }
@@ -162,12 +171,18 @@ export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, 
 
   const query = new URLSearchParams({ repo, pr: PR_NUMBER, head: pr.head, base: pr.base });
   const deadline = Date.now() + 30 * 60 * 1000;
+  let conflictDescription;
   async function readBrain(path) {
     const remaining = deadline - Date.now();
     requireMatch(remaining > 0, '等待原单超时');
     const response = await request(new URL('/api/brain/' + path, brain), CECELIA_INTERNAL_TOKEN,
       undefined, Math.min(remaining, 15000));
-    if (response.status === 409) return null;
+    if (response.status === 409) {
+      // Only fixed descriptions may be sent to GitHub. A 409 still permits retries.
+      const conflict = await response.json().catch(() => null);
+      conflictDescription = conflictDescriptions.get(conflict?.code);
+      return null;
+    }
     requireMatch(response.ok, '无法读取原单');
     return response.json();
   }
@@ -179,6 +194,7 @@ export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, 
         if (Date.now() + 30000 >= deadline) break;
         await wait(30000);
       }
+      conflictDescription = undefined;
       const receipt = await readBrain('internal/coding-merge/candidate?' + query);
       if (!receipt) continue;
       requireMatch(matchesReceipt(receipt, pr), '候选回执身份不一致');
@@ -194,7 +210,7 @@ export async function checkOriginalTask(env, { fetchImpl = fetch, wait = sleep, 
     }
     throw Error('未取得匹配的 P-Stack 原单和独立验证');
   } catch (error) {
-    await status('failure', 'P-Stack 原单或独立验证未通过，请核对当前候选并重试');
+    await status('failure', conflictDescription ?? 'P-Stack 原单或独立验证未通过，请核对当前候选并重试');
     throw error;
   }
 }
