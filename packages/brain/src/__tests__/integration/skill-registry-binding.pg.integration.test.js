@@ -96,6 +96,10 @@ describe('技能绑定迁移', { concurrent: false }, () => {
       await client.query(up);
       await client.query(up);
       expect(await rows()).toEqual(after);
+      await client.query('SAVEPOINT changed');
+      await client.query("UPDATE skill_registry SET task_types = ARRAY['custom'] WHERE name = 'spec-review'");
+      await expect(client.query(down)).rejects.toThrow('拒绝回退');
+      await client.query('ROLLBACK TO SAVEPOINT changed');
       await client.query(down);
       for (const [types, command, overrides] of [
         [[], '/spec-review', {}],
@@ -107,6 +111,8 @@ describe('技能绑定迁移', { concurrent: false }, () => {
           task_dispatch_commands = $3 WHERE name = 'spec-review'`, [types, command, overrides]);
         const custom = await rows();
         await client.query(up);
+        // migrate.js 为未改动的库写入默认版本描述。
+        await client.query("INSERT INTO schema_version(version, description) VALUES ('576', 'unbind_spec_review')");
         expect(await rows()).toEqual(custom);
         await client.query(down);
         expect(await rows()).toEqual(custom);
