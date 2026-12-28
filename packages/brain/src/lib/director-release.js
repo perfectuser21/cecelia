@@ -77,6 +77,7 @@ export async function releaseDirector(sha, state, {
     throw new DirectorFailure('host', 'Director 宿主发布失败');
   }
   checkIdentity();
+  if (actual === 'locked ' + sha) throw new DirectorFailure('host_busy', 'Director 等待宿主发布锁');
   const match = typeof actual === 'string' && /^equivalent ([a-f0-9]{40})$/.exec(actual);
   if (match && match[1] !== sha && !/^0+$/.test(match[1])) {
     return { status: 'equivalent', target_sha: sha, director_sha: match[1] };
