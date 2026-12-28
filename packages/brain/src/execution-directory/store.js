@@ -1,21 +1,24 @@
 import { phoneSshValid } from '../phone-dispatch/identity.js';
 import { directory,endpointValid,hashConfig } from './directory.js';
 import { legacyRecords } from './legacy-policy.js';
-import { MACHINE_CAPACITY_LOCK_SQL } from '../orchestrator/attempt-machine-capacity.js';
+import { MACHINE_CAPACITY_LOCK_SQL, MACHINE_CAPACITY_TRY_LOCK_SQL } from '../orchestrator/attempt-machine-capacity.js';
 export async function transaction(pool,fn){
  if(typeof pool.connect!=='function'||typeof pool.release==='function')return fn(pool);
  const c=await pool.connect();try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result;}
  catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
 }
 // 调用方持有同机预约锁；所有写入触发器也使用这个锁。
-export async function authorize(db,input,operation=a=>a){
+export async function authorize(db,input,operation=a=>a,{tryMachineLock=false}={}){
  if(['harness','app_server'].includes(input.surface)&&(typeof input.repo!=='string'||!input.repo))throw Error('execution_repo_required');
  return transaction(db,async c=>{
   const snapshot=directory.current();
   if(!snapshot||snapshot.version!==input.snapshotVersion)throw Error('execution_snapshot_unavailable');
   const expected=snapshot.nodes.find(n=>n.canonical_id===input.machineId);
   if(!expected)throw Error('execution_node_unavailable');
-  await c.query(MACHINE_CAPACITY_LOCK_SQL,[input.machineId]);
+  if(tryMachineLock){
+   const result=await c.query(MACHINE_CAPACITY_TRY_LOCK_SQL,[input.machineId]);
+   if(result.rows[0]?.acquired!==true)throw Error('execution_machine_busy');
+  }else await c.query(MACHINE_CAPACITY_LOCK_SQL,[input.machineId]);
   const node=(await c.query(`SELECT v.*,n.canonical_id FROM execution_nodes n JOIN execution_node_versions v ON v.id=n.current_version_id
     JOIN system_registry r ON r.id=n.machine_registry_id WHERE n.canonical_id=$1 AND v.state='active' AND r.type='machine' AND r.status='active'
     AND (v.platform<>'linux' OR (r.id<>'1a379d80-ad36-47d3-88ba-e545ab299a54'::uuid
