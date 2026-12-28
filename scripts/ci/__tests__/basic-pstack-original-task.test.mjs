@@ -54,6 +54,7 @@ function fixture() {
       assert.equal(body.context, 'P-Stack original task');
       assert.equal(body.target_url, 'https://github.com/' + repo + '/actions/runs/45');
       statuses.push(body.state);
+      samples.description = body.description;
       return Response.json({}, { status: 201 });
     }
     assert.equal(origin, env.BRAIN_URL);
@@ -62,12 +63,12 @@ function fixture() {
     if (pathname === '/api/brain/tasks/' + id) return Response.json(task);
     if (pathname === '/api/brain/internal/coding-merge/candidate/independent') {
       assert.deepEqual(Object.fromEntries(searchParams), { repo, pr: '123', head, base, task_id: id });
-      return samples.checked ? Response.json(samples.checked) : new Response(null, { status: 409 });
+      return samples.checked ? Response.json(samples.checked) : new Response(samples.independentConflict, { status: 409 });
     }
     assert.equal(pathname, '/api/brain/internal/coding-merge/candidate');
     assert.deepEqual(Object.fromEntries(searchParams), { repo, pr: '123', head, base });
     if (samples.unavailable) return new Response(null, { status: 503 });
-    if (samples.missing) return new Response(null, { status: 409 });
+    if (samples.missing) return new Response(samples.conflict, { status: 409 });
     return Response.json(receipt);
   }
   samples.run = (attempts = 1) => checkOriginalTask(env, {
@@ -83,6 +84,55 @@ test('同版原单已有独立验证即可通过，允许合并后继续验收�
   await f.run(2);
   assert.deepEqual(f.waits, [30000]);
   assert.deepEqual(f.statuses, ['pending', 'success']);
+});
+
+test('Brain 阻塞原因只发布固定文案，不转发响应内容', async () => {
+  for (const [code, expected] of [
+    ['CODING_MERGE_CANDIDATE_MISSING', /未登记候选/],
+    ['CODING_MERGE_GITHUB_MISMATCH', /GitHub.*不一致/],
+    ['CODING_MERGE_CANDIDATE_HEAD_MISMATCH', /提交.*不一致/],
+    ['F1_CANDIDATE_IMPACT_UNAVAILABLE', /F1 影响范围/],
+    ['F1_AUTHORITY_UNAVAILABLE', /F1 权威来源/],
+  ]) {
+    const f = fixture();
+    f.missing = true;
+    f.conflict = JSON.stringify({ code, message: 'private-data' });
+    await assert.rejects(f.run());
+    assert.deepEqual(f.statuses, ['pending', 'failure']);
+    assert.match(f.description, expected);
+    assert.ok(!f.description.includes('private-data'));
+  }
+});
+
+test('重试时展示最新的独立验证阻塞，不沿用早先的候选缺失', async () => {
+  const f = signedTask();
+  f.missing = true;
+  f.conflict = JSON.stringify({ code: 'CODING_MERGE_CANDIDATE_MISSING' });
+  f.onWait = () => {
+    f.missing = false;
+    delete f.checked;
+    f.independentConflict = JSON.stringify({ code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+  };
+  await assert.rejects(f.run(2));
+  assert.deepEqual(f.waits, [30000]);
+  assert.deepEqual(f.statuses, ['pending', 'failure']);
+  assert.match(f.description, /独立验证未通过或缺失/);
+});
+
+test('无法识别的响应、非 JSON 和本地不匹配不沿用上轮提示或回显数据', async () => {
+  for (const conflict of ['private-data', '{"code":"private-data"}', '{"code":"constructor"}', null]) {
+    const f = fixture();
+    f.missing = true;
+    f.conflict = JSON.stringify({ code: 'CODING_MERGE_CANDIDATE_MISSING' });
+    f.onWait = () => {
+      f.missing = conflict !== null;
+      f.conflict = conflict;
+      f.report.result = 'FAIL';
+    };
+    await assert.rejects(f.run(2));
+    assert.deepEqual(f.statuses, ['pending', 'failure']);
+    assert.equal(f.description, 'P-Stack 原单或独立验证未通过，请核对当前候选并重试');
+  }
 });
 
 test('受管任务支持同运行的 PASS+NOTES 和 Brain 已绑定的补充报告', async () => {
