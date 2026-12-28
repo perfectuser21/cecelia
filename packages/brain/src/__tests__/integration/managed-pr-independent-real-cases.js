@@ -118,7 +118,10 @@ export async function checkRealIndependentReadiness({pool,f,run,remote,prepared,
   evidence:prepared.verification.evidence.map(item=>({path:item.ref,sha256:item.sha256,command:'fixture',result:'PASS'}))};
  const net=githubFixture(remote),options={tokenFn:net.tokenFn,fetchFn:net.fetchFn};setReal(true,options);
  const {attachReviewedCandidate}=await import('./managed-pr-review-real-cases.js');
- const {review}=await attachReviewedCandidate({pool,f,run,remote,candidate,criteria:prepared.selection.acceptance,githubOptions:options});
+ const priorFetch=globalThis.fetch;let review;
+ try {globalThis.fetch=async(input,init)=>{const url=new URL(typeof input==='string'?input:input.href??input.url);return url.hostname==='api.github.com'?net.fetchFn(input,init):priorFetch(input,init);};
+  ({review}=await attachReviewedCandidate({pool,f,run,remote,candidate,criteria:prepared.selection.acceptance,githubOptions:options,networkState:net.state}));
+ } finally {globalThis.fetch=priorFetch;}
  const proof=structuredClone(prepared.proof),verification={...prepared.verification,task_id:f.input.task_id,actor:f.input.claimer,pr_url:remote.url,head_sha:remote.head};
  Object.assign(proof,{task_id:f.input.task_id,repo:remote.repo,pr:remote.number,base:remote.main,head:remote.head,development_run_id:run,development_actor:f.input.claimer});
  proof.f1_authority.head=remote.head;for(const layer of proof.f1_authority.layers)layer.revision=remote.head;

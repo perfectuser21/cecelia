@@ -45,6 +45,24 @@ export async function checkRealMergeAction({pool,f,run,remote,net,ready,shipping
   const success=await post();expect(success.status,JSON.stringify(success.body)).toBe(200);
   expect(success.body).toMatchObject({status:'verified',merge_sha:'f'.repeat(40)});expect(net.state.puts).toBe(2);
   expect((await post()).body).toMatchObject({status:'verified',action_id:success.body.action_id});expect(net.state.puts).toBe(2);
+  await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type IN ('managed_pr_merge_reserved','managed_pr_merge_verified')",[f.input.task_id]);
+  net.state.merged=false;
+  const {readManagedPrShippingReadiness}=await import('../../lib/managed-pr-shipping-readiness.js');
+  const originalNow=Date.now.bind(Date);let elapsed=0,calls=0;
+  const slow=createCodingMergeGateRouter({pool,managedPrMergeOptions:{githubOptions:{tokenFn:net.tokenFn,fetchFn:net.fetchFn},readinessOptions:shippingOptions,now:()=>originalNow()+elapsed,
+    readiness:async(...args)=>{elapsed+=16000;calls++;return readManagedPrShippingReadiness(...args);}}});
+   const slowApp=express();slowApp.use(express.json(),slow);
+   const response=await request(slowApp).post('/managed-pr-merge').set('Authorization','Bearer isolated-test-internal-token').send(input);
+   expect(response.status,JSON.stringify(response.body)).toBe(200);expect(response.body.status).toBe('verified');
+   expect(calls).toBe(2);expect(elapsed).toBeGreaterThan(30000);expect(net.state.puts).toBe(3);
+   await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type IN ('managed_pr_merge_reserved','managed_pr_merge_verified')",[f.input.task_id]);
+   net.state.merged=false;elapsed=0;
+   const expiredRouter=createCodingMergeGateRouter({pool,managedPrMergeOptions:{githubOptions:{tokenFn:net.tokenFn,fetchFn:net.fetchFn},readinessOptions:shippingOptions,now:()=>originalNow()+elapsed,
+    readiness:async(...args)=>{elapsed+=46000;return readManagedPrShippingReadiness(...args);}}});
+   const expiredApp=express();expiredApp.use(express.json(),expiredRouter);
+   const expired=await request(expiredApp).post('/managed-pr-merge').set('Authorization','Bearer isolated-test-internal-token').send(input);
+   expect(expired.status,JSON.stringify(expired.body)).toBe(202);expect(expired.body.status).toBe('pending');expect(net.state.puts).toBe(3);
+
  } finally {
   await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type IN ('managed_pr_merge_reserved','managed_pr_merge_verified')",[f.input.task_id]);
   net.state.merged=false;net.state.putMode='success';net.state.putEntered=null;

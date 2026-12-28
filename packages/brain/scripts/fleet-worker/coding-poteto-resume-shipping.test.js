@@ -34,3 +34,24 @@ it('真实旧启动器意图原文进入内服正式入口，篡改与重复键�
 test('旧 launcher 经许可录证后由同一 run 下一轮生成新候选意图',async()=>{
  await withLegacyRunnerIntent(async ({intent,getHostResult})=>{const candidate=getHostResult().candidate;expect(candidate.evidence.at(-1).command).toBe('native subagent review');expect(Object.keys(candidate.dod_evidence).length).toBeGreaterThan(0);const sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;expect(intent.candidate_sha256).toBe(createHash('sha256').update(JSON.stringify(sort(candidate))).digest('hex'));},{review:true});
 },30000);
+
+it('旧 launcher 重复请求独评时读取完成证明并进入第三轮，录证仅一次',async()=>{
+ await withLegacyRunnerIntent(async({intent,getHostResult,runRoot})=>{
+  const result=getHostResult();
+  expect(intent).toMatchObject({task_id:result.completion.task_id,run_id:result.completion.run_id,head_sha:result.completion.head_sha});
+  expect(intent.candidate_sha256).toBe(result.completion.candidate_sha256);
+  expect(result.reviewWrites).toBe(1);expect(result.completionReads).toBeGreaterThanOrEqual(2);
+  expect(result.modelTurns).toBeGreaterThanOrEqual(3);expect(result.permitReads).toBe(1);expect(JSON.parse(fs.readFileSync(`${runRoot}/model.json`,'utf8')).args.join('\n')).toContain('宿主已核验当前运行候选的独立报告已登记');
+ },{review:true,reviewReplay:true});
+},60000);
+
+it('旧 launcher 只在受保护证明下将旧运行候选重绑至当前运行',async()=>{
+ await withLegacyRunnerIntent(async({intent,getHostResult,job,oldRun})=>{const r=getHostResult();expect(r.rebindWrites).toBe(1);expect(r.oldCandidate.current_run_id).toBe(oldRun);expect(r.candidate).toEqual({...r.oldCandidate,current_run_id:job.run_id});expect(intent.run_id).toBe(job.run_id);},{rebind:'allowed'});
+},30000);
+it.each(['denied','drift'])('旧 launcher 拒绝跨运行重绑 %s 且不启动模型',async mode=>{
+ await withLegacyRunnerIntent(async({getHostResult,runRoot})=>{const r=getHostResult();expect(r.rebindWrites).toBe(0);expect(r.candidate).toEqual(r.oldCandidate);expect(fs.existsSync(`${runRoot}/model.json`)).toBe(false);},{rebind:mode,expectNoIntent:true,timeoutMs:6000});
+},30000);
+
+it('旧 launcher 重绑未评候选后仍申请独评，再由新运行生成意图',async()=>{
+ await withLegacyRunnerIntent(async({intent,getHostResult,job,oldRun})=>{const r=getHostResult();expect(r.rebindWrites).toBe(1);expect(r.reviewWrites).toBe(1);expect(r.oldCandidate.current_run_id).toBe(oldRun);expect(r.oldCandidate.dod_evidence).toEqual({});expect(r.candidate.current_run_id).toBe(job.run_id);expect(r.candidate.evidence[0]).toEqual(r.oldCandidate.evidence[0]);expect(Object.keys(r.candidate.dod_evidence).length).toBeGreaterThan(0);expect(intent.run_id).toBe(job.run_id);},{review:true,rebind:'unreviewed'});
+},30000);
