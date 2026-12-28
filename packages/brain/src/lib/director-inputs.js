@@ -10,6 +10,10 @@ function readGit(root, ...args) {
 function runtimeInputs(ref, git) {
   const { packages } = JSON.parse(git('show', ref + ':package-lock.json'));
   const { overrides, workspaces } = JSON.parse(git('show', ref + ':package.json'));
+  return { overrides, workspaces, inputs: directorDependencies(packages) };
+}
+
+export function directorDependencies(packages) {
   const inputs = new Map();
   function visit(key) {
     if (inputs.has(key)) return;
@@ -34,7 +38,7 @@ function runtimeInputs(ref, git) {
     }
   }
   visit(workspace);
-  return { overrides, workspaces, inputs };
+  return inputs;
 }
 
 export function directorChanged(before, sha, root) {
