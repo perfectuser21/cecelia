@@ -143,7 +143,7 @@ function replay(task) {
 async function reconcileVerifiedMergeInner({
   pool,
   taskId, history, historyGrant = grants[taskId],
-  managedDelivery = false, inspect, legacyCandidate, managedRecovery, freshExit, audit,
+  managedDelivery = false, inspect, legacyCandidate, managedRecovery, freshExit, audit, emitRun,
   verifyDelivery = checkCodingDelivery, verifyDirector, verifyRuntime = verifyDirectorRuntime,
   readIndependent = readIndependentE2E,
   readPr = readCompletionPr,
@@ -260,13 +260,25 @@ async function reconcileVerifiedMergeInner({
   }
   const client = await pool.connect();
   let completed;
+  const runEvents=[];
   try {
     await client.query('BEGIN');
     if (managedDelivery) {
+      const owner=await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended('headed_task_owner:'||$1::text,0)) AS acquired WHERE current_setting('transaction_isolation')='read committed'",[taskId]);
+      if(owner.rows[0]?.acquired!==true)reject('VERIFIED_MERGE_MANAGED_OWNER_BUSY');
       await verifyManagedDelivery(client, initial, { lock: true, snapshot });
       Object.assign(mergeResult, await directorCompletion(initial, observed, mergeResult, verifyDirector,
         { recoverManagedHandoff: true, db: client }));
       if (snapshot.attempt?.retry) await verifyManagedDelivery(client, initial, { lock: true, snapshot });
+      const run=await client.query(`SELECT result,error_message FROM task_runs WHERE task_id=$1 AND run_id=$2
+        AND status='running' AND ended_at IS NULL AND result->'managed_coding_exit'=$3::jsonb FOR UPDATE`,
+        [taskId,initial.payload.current_run_id,JSON.stringify(snapshot.receipt)]);
+      if(run.rowCount!==1||!run.rows[0].result||typeof run.rows[0].result!=='object'||Array.isArray(run.rows[0].result))reject('VERIFIED_MERGE_MANAGED_RUN_MISSING');
+      const {finishRun}=await import('./task-run.js');
+      const ended=await finishRun({taskId,runId:initial.payload.current_run_id,status:'failed',exitCode:snapshot.receipt.exit_code,
+        error:run.rows[0].error_message??'managed_coding_worker_exited',result:{managed_coding_exit:snapshot.receipt}},
+      {pool:client,strict:true,preserveExistingArtifacts:true,emit:async(...args)=>{runEvents.push(args);}});
+      if(!ended.updated)reject('VERIFIED_MERGE_MANAGED_RUN_MISSING');
     }
     let recovery;
     if (historical) {
@@ -326,6 +338,8 @@ async function reconcileVerifiedMergeInner({
   } finally {
     client.release();
   }
+  for(const event of runEvents)try {await (emitRun??(await import('../event-bus.js')).emit)(...event);}
+  catch(error) {console.warn('[verified-merge] run event delivery failed:',error.message);}
   await terminalHook(pool, taskId, 'completed', { sessionId: 'verified-merge-reconciliation' });
   return { status: completed.status, merge_sha: mergeSha, replay: false, receipt };
 }
