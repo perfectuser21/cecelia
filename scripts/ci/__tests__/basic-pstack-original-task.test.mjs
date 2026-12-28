@@ -194,7 +194,7 @@ test('拒绝跨仓、关闭或目标分支错误的候选，验收期间改版�
   }
 });
 
-test('工作流只运行主干核验脚本，权限限定为读仓、读 PR 和写状态，允许人工重核', () => {
+test('本仓 PR 有编号即随 CI 自动核验，只执行主干脚本并保留最小权限和手动重核', () => {
   const file = new URL('../../../.github/workflows/pstack-original-task.yml', import.meta.url);
   const workflow = parse(readFileSync(file, 'utf8'));
   assert.deepEqual(workflow.permissions, { contents: 'read', 'pull-requests': 'read', statuses: 'write' });
@@ -208,10 +208,11 @@ test('工作流只运行主干核验脚本，权限限定为读仓、读 PR 和�
     "github.repository == 'perfectuser21/cecelia' &&",
     "github.ref == 'refs/heads/main' &&",
     "(github.event_name == 'workflow_dispatch' ||",
-    "(vars.PSTACK_ORIGIN_CHECK == 'enabled' &&",
+    "(github.event_name == 'workflow_run' &&",
     "github.event.workflow_run.event == 'pull_request' &&",
     "github.event.workflow_run.path == '.github/workflows/ci.yml' &&",
     "github.event.workflow_run.head_repository.full_name == github.repository &&",
+    "github.event.workflow_run.pull_requests[0].number > 0 &&",
     "github.event.workflow_run.pull_requests[0].base.ref == 'main'))",
   ].join(' '));
   const [checkout, , run] = job.steps;
