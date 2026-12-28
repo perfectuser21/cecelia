@@ -111,10 +111,12 @@ export async function attachManagedDelivery(pool, tasks, { inspect = false } = {
   const { rows } = await pool.query(evidence, [[...targets.keys()]]);
   for (const row of rows) {
     const task = targets.get(row.id);
-    if(row.candidate_matches&&row.open_run&&(row.deferred_count!==row.scoped_deferred_count||(row.lease_status==='absent'&&row.receipt))) {
+    const processState = await observe(pool, row, inspect);
+    if(processState==='exited'&&row.receipt&&row.candidate_matches&&row.open_run
+      &&(row.deferred_count!==row.scoped_deferred_count||row.lease_status==='absent')) {
       row.run_budget_authorized=await hasAuthorizedRunBudget(pool,row.id,row.payload?.current_run_id);
       if(row.lease_status==='absent'&&row.receipt)row.no_lease_resume_authorized=row.run_budget_authorized;
     }
-    task.managed_delivery = describe(row, await observe(pool, row, inspect));
+    task.managed_delivery = describe(row, processState);
   }
 }
