@@ -1,21 +1,19 @@
-/**
- * A6 新口径（Skill 台账投影 PR1a）：
- *  ① ops_skills(openclaw) 名字 ⊆ skill_registry presence=present
- *  ② 带 task_types 的派发绑定行不得 gone/broken
- *  扫描从未成功 → ok+degraded；红时始终 upsert 一条 __skill_ledger_count__ 汇总行
- */
 import { describe, it, expect, vi } from 'vitest';
 import { buildSkillLedgerAssertion, SCAN_STALE_HOURS } from '../skill-ledger-assertion.js';
 
-function pool({ state = { last_ok_at: new Date().toISOString() }, unregistered = [], deadBound = [] } = {}) {
+function pool({ state = { last_ok_at: new Date().toISOString() }, deadBound = [], failWrite = false } = {}) {
   const writes = [];
   return {
     writes,
     query: vi.fn(async (sql, params) => {
       if (sql.includes("key = 'skill_inventory_state'")) return { rows: state ? [{ value_json: state }] : [] };
-      if (sql.includes('FROM ops_skills')) return { rows: unregistered.map((name) => ({ name })) };
+      if (sql.includes('FROM ops_skills')) throw new Error('不应查询已退役的来源');
       if (sql.includes('task_types')) return { rows: deadBound };
-      if (sql.includes('INSERT INTO skill_drift_alerts')) { writes.push(params); return { rows: [] }; }
+      if (sql.includes('INSERT INTO skill_drift_alerts')) {
+        if (failWrite) throw new Error('db down');
+        writes.push(params);
+        return { rows: [] };
+      }
       return { rows: [] };
     }),
   };
@@ -29,40 +27,33 @@ describe('buildSkillLedgerAssertion', () => {
     expect(p.writes).toEqual([]);
   });
 
-  it('两项都干净 → ok', async () => {
-    // 固定时钟与扫描样本同日，避免该正常样本随着真实日期过期。
-    const a = await buildSkillLedgerAssertion(pool({ state: { last_ok_at: '2026-09-30T03:00:00Z' } }), { now: Date.parse('2026-09-30T03:00:00Z') });
+  it('扫描正常且绑定可用时不读退役来源，也不告警', async () => {
+    const p = pool();
+    const a = await buildSkillLedgerAssertion(p);
     expect(a.ok).toBe(true);
     expect(a.degraded).toBeFalsy();
+    expect(a.detail).not.toMatch(/ops_skills|openclaw/i);
+    expect(p.writes).toEqual([]);
   });
 
-  it('① ops_skills 引用了账本里不在的 skill → 红，点名，落汇总行', async () => {
-    const p = pool({ unregistered: ['ghost-skill'] });
-    const a = await buildSkillLedgerAssertion(p);
-    expect(a.ok).toBe(false);
-    expect(a.detail).toMatch(/账实分叉/);
-    expect(a.detail).toContain('ghost-skill');
-    expect(p.writes).toHaveLength(1);
-    expect(p.writes[0][0]).toBe('__skill_ledger_count__');
-  });
-
-  it('② 派发绑定行指向已下线/断链 skill → 红，点名带状态', async () => {
-    const p = pool({ deadBound: [{ name: 'prd-review', presence: 'broken' }] });
+  it('已下线和断链的派发绑定均告警，按同一日期和名称更新汇总行', async () => {
+    const p = pool({ deadBound: [
+      { name: 'prd-review', presence: 'broken' },
+      { name: 'talk', presence: 'gone' },
+    ] });
     const a = await buildSkillLedgerAssertion(p);
     expect(a.ok).toBe(false);
     expect(a.detail).toContain('prd-review(broken)');
+    expect(a.detail).toContain('talk(gone)');
+    expect(p.writes).toHaveLength(1);
+    expect(p.writes[0][0]).toBe('__skill_ledger_count__');
+    expect(p.writes[0][1]).not.toMatch(/ops/);
+    expect(p.writes[0][2]).toBe('派发绑定失效=2');
+    expect(p.query.mock.calls.at(-1)[0]).toMatch(/ON CONFLICT \(skill_name, drift_date\)\s+DO UPDATE/);
   });
 
-  it('skill_drift_alerts 落账失败 → 仍 ok:false，detail 改为「落账失败」且不向外抛错', async () => {
-    const p = pool({ unregistered: ['ghost-skill'] });
-    // mock INSERT 抛错
-    p.query = vi.fn(async (sql, params) => {
-      if (sql.includes("key = 'skill_inventory_state'")) return { rows: [{ value_json: { last_ok_at: new Date().toISOString() } }] };
-      if (sql.includes('FROM ops_skills')) return { rows: [{ name: 'ghost-skill' }] };
-      if (sql.includes('task_types')) return { rows: [] };
-      if (sql.includes('INSERT INTO skill_drift_alerts')) throw new Error('db down');
-      return { rows: [] };
-    });
+  it('skill_drift_alerts 落账失败仍拒绝通过，报告失败且不向外抛错', async () => {
+    const p = pool({ deadBound: [{ name: 'talk', presence: 'gone' }], failWrite: true });
     const a = await buildSkillLedgerAssertion(p);
     expect(a.ok).toBe(false);
     expect(a.detail).not.toContain('已记入');

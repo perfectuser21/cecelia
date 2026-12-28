@@ -204,7 +204,7 @@ export async function buildNightlyAssertions(queryPool) {
     });
   }
 
-  // ── A6: skill 账本一致性（口径见 lib/skill-ledger-assertion.js；PR1a 任务 47def5bb 起比名单不比行数）──
+  // ── A6: skill 账本一致性（扫描时效和派发绑定健康）──
   results.push(await buildSkillLedgerAssertion(queryPool));
 
   // ── A7~A10: 守夜遍历注册表（三面模型 PR③，决策 297ffee5）────────
