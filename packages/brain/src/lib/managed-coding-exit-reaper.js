@@ -1,5 +1,13 @@
 import { reconcileManagedCodingExit } from './managed-coding-exit-reconcile.js';
 import { createPastRunReaper } from './managed-coding-past-runs.js';
+import { currentRunDeferredSql, hasAuthorizedRunBudget } from './managed-delivery-run-budget.js';
+
+const globalBudget = `(SELECT COUNT(*) FROM task_events e WHERE e.task_id=tasks.id
+  AND e.event_type='managed_delivery_deferred') < 10
+  AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=tasks.id
+    AND e.event_type IN ('managed_delivery_rejected','managed_delivery_deferred')
+    AND e.created_at > NOW() - interval '2 minutes')`;
+const scoped = currentRunDeferredSql('e','tasks',"tasks.payload->>'current_run_id'");
 
 export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodingExit, recover, openRecovery, inspect, emit } = {}) {
   const reapPast = createPastRunReaper({ inspect, emit });
@@ -7,7 +15,8 @@ export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodi
   return async pool => {
     await reapPast(pool);
     const { rows } = await pool.query(`
-      SELECT id, claimed_at::text AS claimed_at,
+      SELECT id, claimed_at::text AS claimed_at, payload->>'current_run_id' AS current_run_id,
+        (${globalBudget}) AS global_budget_available,
         EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=tasks.id
           AND r.run_id=tasks.payload->>'current_run_id'
           AND r.result->'managed_coding_exit' IS NOT NULL) AS delivery_pending
@@ -34,16 +43,23 @@ export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodi
         AND claimed_at < NOW() - interval '2 minutes'
         AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=tasks.id
           AND e.event_type='managed_delivery_rejected')
-        AND (SELECT COUNT(*) FROM task_events e WHERE e.task_id=tasks.id
-          AND e.event_type='managed_delivery_deferred') < 10
-        AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=tasks.id
-          AND e.event_type IN ('managed_delivery_rejected','managed_delivery_deferred')
-          AND e.created_at > NOW() - interval '2 minutes')
+        AND ((${globalBudget}) OR (
+          tasks.result->'ship_candidate' IS NOT NULL
+          AND (SELECT count(*) FROM task_events a WHERE a.task_id=tasks.id AND a.event_type='managed_workspace_resume_reserved'
+            AND a.payload#>>'{manifest,new_run_id}'=tasks.payload->>'current_run_id'
+            AND a.payload#>>'{manifest,claimed_by}'=tasks.claimed_by
+            AND a.payload#>>'{manifest,schema_version}' IN ('managed-workspace-resume/v2','managed-workspace-resume/v3'))=1
+          AND (SELECT count(*) FROM task_events e WHERE e.task_id=tasks.id
+            AND e.event_type='managed_delivery_deferred' AND (${scoped})) < 10
+          AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=tasks.id
+            AND e.event_type='managed_delivery_deferred' AND (${scoped}) AND e.created_at>NOW()-interval '2 minutes')
+        ))
         AND ($1::timestamptz IS NULL OR (claimed_at,id) > ($1::timestamptz,$2::uuid))
       ORDER BY claimed_at ASC,id ASC LIMIT 10`, [cursor?.claimed_at ?? null, cursor?.id ?? null]);
     cursor = rows.length === 10 ? rows.at(-1) : null;
     for (const row of rows) {
       try {
+        if(!row.global_budget_available&&!await hasAuthorizedRunBudget(pool,row.id,row.current_run_id))continue;
         if (row.delivery_pending) {
           const resume = recover ?? (await import('./verified-merge-reconciliation.js')).reconcileVerifiedMerge;
           try { await resume({ pool, taskId: row.id, managedDelivery: true }); }

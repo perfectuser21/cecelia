@@ -25,13 +25,25 @@ export async function checkNoLeaseDelivery({pool,f,run,remote,setLive}) {
   task_id:taskId,project_id:task.project_id,merge_sha:merge,director_sha:'7'.repeat(40),head_sha:head,pr_number:remote.number,
   receipt_id:randomUUID(),delivered_at:new Date().toISOString()}]})});
  const {reconcileVerifiedMerge}=await import('../../lib/verified-merge-reconciliation.js');
- const options={readPr:async()=>({...pr,state:'OPEN'}),verifyDelivery,verifyDirector,terminalHook:async()=>{}};
+ const emitted=[];const options={readPr:async()=>({...pr,state:'OPEN'}),verifyDelivery,verifyDirector,terminalHook:async()=>{},emitRun:async(...args)=>emitted.push(args)};
  const {reconcileManagedCodingExit}=await import('../../lib/managed-coding-exit-reconcile.js');setLive(false);
  const original=(await pool.query('SELECT *,claimed_at::text AS claim_epoch FROM tasks WHERE id=$1',[taskId])).rows[0];
+ const artifacts=['fixture://kept',null,{path:'fixture-output'}];
+ await pool.query("UPDATE task_runs SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('artifacts',$3::jsonb) WHERE task_id=$1 AND run_id=$2",[taskId,run,JSON.stringify(artifacts)]);
  const originalRun=(await pool.query('SELECT * FROM task_runs WHERE task_id=$1 AND run_id=$2',[taskId,run])).rows[0];
+ const {rows:[reservation]}=await pool.query("SELECT payload#>>'{manifest,old_run_id}' AS old_run FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved' AND payload#>>'{manifest,new_run_id}'=$2",[taskId,run]);
+ const history=Array.from({length:10},()=>({attempt_id:randomUUID(),claimer:f.input.claimer,claim_epoch:f.input.claim_epoch,run_id:reservation.old_run,head_sha:head}));
+ for(const attempt of history) {
+  await pool.query("INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'managed_delivery_recovery_attempt',$2,now()-interval '5 minutes')",[taskId,attempt]);
+  await pool.query("INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'managed_delivery_deferred',$2,now()-interval '4 minutes')",[taskId,{attempt_id:attempt.attempt_id,code:'VERIFIED_MERGE_GITHUB_PENDING'}]);
+ }
  const fresh=await reconcileManagedCodingExit({pool,taskId},{emit:async()=>{},reconcileMerge:args=>reconcileVerifiedMerge({...args,...options,readPr:async()=>pr})});
- expect(fresh).toMatchObject({status:'released',delivery:{status:'completed'}});
+ expect(fresh,JSON.stringify(fresh)).toMatchObject({status:'released',delivery:{status:'completed'}});
  expect((await pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId])).rows[0]).toMatchObject({status:'completed',result:{handoff:{verdict:'PASS'},director_delivery:{task_id:taskId}}});
+ const endedFresh=(await pool.query('SELECT status,ended_at,result FROM task_runs WHERE task_id=$1 AND run_id=$2',[taskId,run])).rows[0];
+ expect(endedFresh.status).toBe('failed');expect(endedFresh.ended_at).toBeTruthy();expect(endedFresh.result.managed_coding_exit.exit_code).toBe(1);expect(endedFresh.result.artifacts).toEqual(artifacts);
+ expect(emitted).toHaveLength(1);expect(emitted[0][0]).toBe('run.finished');emitted.length=0;
+
  // Reset this isolated fixture to exercise the independent pending-then-retry ordering.
  await pool.query(`UPDATE tasks SET status=$2,result=$3,completed_at=$4,pr_url=$5,pr_status=$6,pr_merged_at=$7,
   claimed_by=$8,claimed_at=$9,payload=$10 WHERE id=$1`,
@@ -55,15 +67,76 @@ export async function checkNoLeaseDelivery({pool,f,run,remote,setLive}) {
  await recordProjectionCommand(pool,{target:'notion',externalId:`delivery-stop-${run}`,entityId:taskId,commandType:'cancel_requested'});
  await expect(reconcileVerifiedMerge({pool,taskId,managedDelivery:true,managedRecovery,...options,readPr:async()=>pr})).rejects.toThrow();
  await pool.query("DELETE FROM projection_commands WHERE entity_id=$1 AND command_type='cancel_requested'",[taskId]);
- const {createCodingMergeGateRouter}=await import('../../routes/coding-merge-gate.js');
- const priorToken=process.env.CECELIA_INTERNAL_TOKEN;process.env.CECELIA_INTERNAL_TOKEN='isolated-test-internal-token';
- let result;try {
-  const router=createCodingMergeGateRouter({pool,reconcileMerge:args=>reconcileVerifiedMerge({...args,...options,readPr:async()=>pr})});
-  const delivery=express();delivery.use(express.json());delivery.use(router);
-  result=await request(delivery).post('/reconcile').set('Authorization','Bearer isolated-test-internal-token').send({task_id:taskId,managed_recovery:managedRecovery});
- } finally {if(priorToken===undefined)delete process.env.CECELIA_INTERNAL_TOKEN;else process.env.CECELIA_INTERNAL_TOKEN=priorToken;}
- expect(result.status,JSON.stringify(result.body)).toBe(200);expect(result.body.status).toBe('completed');
+ const {createManagedCodingExitReaper}=await import('../../lib/managed-coding-exit-reaper.js');
+ const reaper=createManagedCodingExitReaper({recover:args=>reconcileVerifiedMerge({...args,...options,readPr:async()=>pr}),emit:async()=>{}});
+ // 旧运行延期只有唯一预约和唯一结果时才能排除。
+ await pool.query("UPDATE task_events SET payload=jsonb_set(payload,'{claim_epoch}',to_jsonb('2000-01-01T00:00:00Z'::text)) WHERE task_id=$1 AND event_type='managed_delivery_recovery_attempt' AND payload->>'attempt_id'=ANY($2::text[])",[taskId,history.map(x=>x.attempt_id)]);
+ const wrongEpoch=await request(app).get(`/read/${taskId}`);expect(wrongEpoch.body.managed_delivery).toMatchObject({state:'needs_attention',retry_exhausted:true});
+ await reaper(pool);expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+ await pool.query("UPDATE task_events SET payload=jsonb_set(payload,'{claim_epoch}',to_jsonb('invalid'::text)) WHERE task_id=$1 AND event_type='managed_delivery_recovery_attempt' AND payload->>'attempt_id'=ANY($2::text[])",[taskId,history.map(x=>x.attempt_id)]);
+ const invalidEpoch=await request(app).get(`/read/${taskId}`);expect(invalidEpoch.status).toBe(200);expect(invalidEpoch.body.managed_delivery.retry_exhausted).toBe(true);
+ await pool.query("UPDATE task_events SET payload=jsonb_set(payload,'{claim_epoch}',to_jsonb($3::text)) WHERE task_id=$1 AND event_type='managed_delivery_recovery_attempt' AND payload->>'attempt_id'=ANY($2::text[])",[taskId,history.map(x=>x.attempt_id),f.input.claim_epoch]);
+ const oldTiming=(await pool.query('SELECT ended_at FROM task_runs WHERE task_id=$1 AND run_id=$2',[taskId,reservation.old_run])).rows[0].ended_at;
+ await pool.query("UPDATE task_runs SET ended_at=(SELECT started_at+interval '1 second' FROM task_runs WHERE task_id=$1 AND run_id=$3) WHERE task_id=$1 AND run_id=$2",[taskId,reservation.old_run,run]);
+ const wrongTime=await request(app).get(`/read/${taskId}`);expect(wrongTime.body.managed_delivery).toMatchObject({state:'needs_attention',retry_exhausted:true});
+ await reaper(pool);expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+ await pool.query('UPDATE task_runs SET ended_at=$3 WHERE task_id=$1 AND run_id=$2',[taskId,reservation.old_run,oldTiming]);
+ const dupIds=[];for(const attempt of history)dupIds.push((await pool.query("INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'managed_delivery_recovery_attempt',$2,now()-interval '5 minutes') RETURNING id",[taskId,attempt])).rows[0].id);
+ const ambiguous=await request(app).get(`/read/${taskId}`);expect(ambiguous.body.managed_delivery).toMatchObject({state:'needs_attention',retry_exhausted:true});
+ await reaper(pool);expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+ await pool.query('DELETE FROM task_events WHERE id=ANY($1::uuid[])',[dupIds]);
+ const unknownIds=(await pool.query("INSERT INTO task_events(task_id,event_type,payload,created_at) SELECT $1,'managed_delivery_deferred',$2,now()-interval '3 minutes' FROM generate_series(1,9) RETURNING id",[taskId,{code:'UNKNOWN'}])).rows.map(x=>x.id);
+ const unknown=await request(app).get(`/read/${taskId}`);expect(unknown.body.managed_delivery).toMatchObject({state:'needs_attention',retry_exhausted:true});
+ await reaper(pool);expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+ await pool.query('DELETE FROM task_events WHERE id=ANY($1::uuid[])',[unknownIds]);
+ const currentAttempts=Array.from({length:9},()=>({...history[0],attempt_id:randomUUID(),run_id:run})),currentIds=[];
+ for(const attempt of currentAttempts) {
+  currentIds.push((await pool.query("INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'managed_delivery_recovery_attempt',$2,now()-interval '5 minutes') RETURNING id",[taskId,attempt])).rows[0].id);
+  currentIds.push((await pool.query("INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'managed_delivery_deferred',$2,now()-interval '3 minutes') RETURNING id",[taskId,{attempt_id:attempt.attempt_id,code:'DIRECTOR_RESULT_READ_REQUIRED'}])).rows[0].id);
+ }
+ const exhausted=await request(app).get(`/read/${taskId}`);expect(exhausted.body.managed_delivery).toMatchObject({state:'needs_attention',retry_exhausted:true,deferred_count:10});
+ await reaper(pool);expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+ await pool.query('DELETE FROM task_events WHERE id=ANY($1::uuid[])',[currentIds]);
+ const inflight=(await pool.query("INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'managed_delivery_recovery_attempt',$2,now()-interval '5 minutes') RETURNING id",[taskId,{...history[0],attempt_id:randomUUID()}])).rows[0].id;
+ await reaper(pool);expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+ await pool.query('DELETE FROM task_events WHERE id=$1',[inflight]);
+ const baseline=(await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved' AND payload#>>'{manifest,new_run_id}'=$2",[taskId,run])).rows[0];
+ await pool.query("UPDATE task_events SET payload=jsonb_set(payload,'{selection_sha256}',to_jsonb(repeat('0',64))) WHERE id=$1",[baseline.id]);
+ await reaper(pool);expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+ await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[baseline.id,baseline.payload]);
+ const rejected=(await pool.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_delivery_rejected',$2) RETURNING id",[taskId,{code:'VERIFIED_MERGE_GITHUB_MISMATCH'}])).rows[0].id;
+ await reaper(pool);expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+ await pool.query('DELETE FROM task_events WHERE id=$1',[rejected]);
+ // 未提交的真实取消先持共享锁，提交前对其他事务不可见。
+ const stopClient=await pool.connect();
+ try {
+  await stopClient.query('BEGIN');
+  await recordProjectionCommand(stopClient,{target:'notion',externalId:`delivery-race-${run}`,entityId:taskId,commandType:'cancel_requested'});
+  await reaper(pool);expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+  expect((await pool.query('SELECT status FROM task_runs WHERE task_id=$1 AND run_id=$2',[taskId,run])).rows[0].status).toBe('running');
+  await stopClient.query('COMMIT');
+ } finally {await stopClient.query('ROLLBACK').catch(()=>{});stopClient.release();}
+ await expect(reconcileVerifiedMerge({pool,taskId,managedDelivery:true,managedRecovery,...options,readPr:async()=>pr})).rejects.toThrow();
+ expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+ await pool.query("DELETE FROM projection_commands WHERE entity_id=$1 AND command_type='cancel_requested'",[taskId]);
+ await pool.query("UPDATE task_events SET created_at=now()-interval '3 minutes' WHERE task_id=$1 AND event_type='managed_delivery_deferred'",[taskId]);
+ await pool.query("UPDATE task_events SET created_at=now()-interval '4 minutes' WHERE task_id=$1 AND event_type='managed_delivery_recovery_attempt'",[taskId]);
+ await pool.query(`CREATE FUNCTION fail_completion_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status='completed' THEN RAISE EXCEPTION 'fixture rollback'; END IF; RETURN NEW; END $$;
+  CREATE TRIGGER fail_completion_fixture BEFORE UPDATE ON tasks FOR EACH ROW EXECUTE FUNCTION fail_completion_fixture()`);
+ await reaper(pool);
+ expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[taskId])).rows[0].status).toBe('in_progress');
+ const rolledBack=(await pool.query('SELECT status,ended_at FROM task_runs WHERE task_id=$1 AND run_id=$2',[taskId,run])).rows[0];
+ expect(rolledBack).toMatchObject({status:'running',ended_at:null});expect(emitted).toHaveLength(0);
+ await pool.query('DROP TRIGGER fail_completion_fixture ON tasks; DROP FUNCTION fail_completion_fixture()');
+ await pool.query("UPDATE task_events SET created_at=now()-interval '3 minutes' WHERE task_id=$1 AND event_type='managed_delivery_deferred'",[taskId]);
+ await pool.query("UPDATE task_events SET created_at=now()-interval '4 minutes' WHERE task_id=$1 AND event_type='managed_delivery_recovery_attempt'",[taskId]);
+ await reaper(pool);
  const stored=(await pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId])).rows[0];
  expect(stored).toMatchObject({status:'completed',result:{ship_terminal:{merge_sha:merge},handoff:{verdict:'PASS'},director_delivery:{task_id:taskId}}});
+ const ended=(await pool.query('SELECT status,ended_at,result FROM task_runs WHERE task_id=$1 AND run_id=$2',[taskId,run])).rows[0];
+ expect(ended.status).toBe('failed');expect(ended.ended_at).toBeTruthy();expect(ended.result.managed_coding_exit.run_id).toBe(run);expect(ended.result.artifacts).toEqual(artifacts);
+ expect(emitted).toHaveLength(1);expect(emitted[0][0]).toBe('run.finished');
+ expect((await pool.query("SELECT count(*)::int AS n FROM task_events WHERE task_id=$1 AND event_type='managed_delivery_deferred' AND payload->>'attempt_id'=ANY($2::text[])",[taskId,history.map(x=>x.attempt_id)])).rows[0].n).toBe(10);
+
  setLive(true);
 }
