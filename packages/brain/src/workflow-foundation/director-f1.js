@@ -53,7 +53,8 @@ export async function resolveF1Scope(db, request, grant, { projectionRunId = nul
   const { rows: [projection] } = await db.query(`SELECT p.scope_key,p.id AS projection_run_id,p.projection_digest,p.manifest_version_id,
       p.manifest_digest,m.manifest->'capabilities' AS capabilities
     FROM map_projection_runs p
-    JOIN map_manifest_versions m ON m.id=p.manifest_version_id AND m.status='active'
+    JOIN map_manifest_versions m ON m.id=p.manifest_version_id AND m.scope_key='cecelia'
+      AND ${projectionRunId ? "m.status IN ('active','superseded')" : "m.status='active'"}
     WHERE p.scope_key='cecelia' AND ${projectionRunId ? "p.id=$1 AND p.status IN ('active','superseded')" : "p.status='active'"} FOR SHARE OF p,m`,
   projectionRunId ? [projectionRunId] : []);
   if (!Array.isArray(projection?.capabilities)) return null;

@@ -8,7 +8,7 @@ import { expect, vi } from 'vitest';
 import { machineAuthority } from '../../lib/director-machine-authority.js';
 import { createIntakeRepositoryFixture } from '../fixtures/task-intake-db.js';
 
-const decisions = [
+export const decisions = [
   {
     id: '0eaa0f22-0366-44ce-a988-bec854665175',
     author: 'user',
@@ -114,7 +114,7 @@ export async function verifyMachineAuthority(fixture) {
   }
 }
 
-async function exerciseDelivery(db, task, env) {
+export async function exerciseDelivery(db, task, env) {
   const { id: task_id, result: { ship_candidate: c } } = task;
   const version = 'c'.repeat(40);
   const pr = { state: 'MERGED', headRefName: task.payload.branch, baseRefName: 'main', isCrossRepository: false,

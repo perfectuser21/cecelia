@@ -1,12 +1,12 @@
 import { digestMapManifest } from './map-manifest-schema.js';
 import { digestMapProjection, MAP_PROJECTOR_VERSION } from './map-projector.js';
 
-export async function validF1Projection(db, scope, { allowLegacyExact = false } = {}) {
+export async function validF1Projection(db, scope, { allowLegacyExact = false, historical = false } = {}) {
   const { rows: [run] } = await db.query(`SELECT p.scope_key,p.manifest_version_id,p.manifest_digest,
       p.projection_digest,p.projector_version,p.fact_revisions,m.manifest,m.digest AS stored_manifest_digest
     FROM map_projection_runs p JOIN map_manifest_versions m ON m.id=p.manifest_version_id
     WHERE p.id=$1 AND p.scope_key='cecelia' AND p.status IN ('active','superseded')
-      AND m.status='active' FOR SHARE OF p,m`, [scope.projection_run_id]);
+      AND m.scope_key='cecelia' AND ${historical ? "m.status IN ('active','superseded')" : "m.status='active'"} FOR SHARE OF p,m`, [scope.projection_run_id]);
   if (!run || (run.projector_version !== MAP_PROJECTOR_VERSION
       && !(allowLegacyExact && run.projector_version === '2.0.0-brain-bindings')) || run.scope_key !== scope.scope_key
     || run.manifest_version_id !== scope.manifest_version_id || run.manifest_digest !== scope.manifest_digest

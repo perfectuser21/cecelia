@@ -61,15 +61,18 @@ async function currentF1ScopeInternal(db, task, route, identity) {
   if (digest(request) !== p.director_request_hash
     || (p.director_coding_scope?.domain_version === 1 && p.branch !== f1ScopedBranch(request, p.director_coding_scope))) return null;
   const { grant } = await directorCodingAdmission(db, request, process.env, true);
+  return verifiedF1Scope(db, request, grant, p.director_coding_scope);
+}
+
+async function verifiedF1Scope(db, request, grant, frozen) {
   const current = await resolveF1Scope(db, request, grant);
-  const frozen = p.director_coding_scope;
   if (isDeepStrictEqual(current, frozen)) return current && await validF1Projection(db, frozen, { allowLegacyExact:true }) ? frozen : null;
   if (!current || frozen?.domain_version !== 1 || typeof frozen.projection_run_id !== 'string'
     || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(frozen.projection_run_id)) return null;
   const historical = await resolveF1Scope(db, request, grant, { projectionRunId:frozen.projection_run_id });
   if (!isDeepStrictEqual(historical, frozen)) return null;
-  const comparable = ({ projection_run_id: _run, projection_digest: _projection, digest: _scope, ...rest }) => rest;
+  const comparable = ({ projection_run_id: _run, projection_digest: _projection, manifest_version_id: _manifest, manifest_digest: _manifestDigest, digest: _scope, ...rest }) => rest;
   if (!isDeepStrictEqual(comparable(current), comparable(frozen))) return null;
-  if (!await validF1Projection(db, frozen) || !await validF1Projection(db, current)) return null;
+  if (!await validF1Projection(db, frozen, { historical:true }) || !await validF1Projection(db, current)) return null;
   return frozen;
 }

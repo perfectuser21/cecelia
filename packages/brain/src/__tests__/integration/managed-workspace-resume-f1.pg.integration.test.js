@@ -105,6 +105,16 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   Object.assign(emptyReport.workspace_inspection,{clean:true,head:emptyReport.pr.head});empty.input.report=JSON.stringify(emptyReport);
   const emptyRemote={repo:emptyPayload.base_repo,branch:emptyBranch,base:emptyPayload.base_sha,number:7655,url:`https://github.com/${emptyPayload.base_repo}/pull/7655`,
    head:emptyReport.pr.head,main:'6'.repeat(40),merge_base:'6'.repeat(40),files:[{path:'scripts/ci/run-basic-check.mjs',status:'modified'}]};
+  const nextManifest=randomUUID(),nextProjection=randomUUID();
+  const nextCapability={...capability,exact_paths:[...capability.exact_paths,'docs/current/CI_PIPELINE.md']};
+  const nextBody={capabilities:[nextCapability]},nextDigest=digestMapManifest(nextBody);
+  const nextNode={...node,attributes:{...node.attributes,exact_paths:nextCapability.exact_paths}};
+  const nextProjectionDigest=digestMapProjection({scope_key:'cecelia',manifest_digest:nextDigest,fact_revisions:{},projector_version:MAP_PROJECTOR_VERSION,nodes:[nextNode],edges:[]});
+  await pool.query("UPDATE map_manifest_versions SET status='superseded' WHERE id=$1",[manifest]);
+  await pool.query("UPDATE map_projection_runs SET status='superseded' WHERE id=$1",[projection]);
+  await pool.query("INSERT INTO map_manifest_versions VALUES($1,'cecelia','active',$2,$3)",[nextManifest,nextBody,nextDigest]);
+  await pool.query("INSERT INTO map_projection_runs VALUES($1,'cecelia','active',$2,$3,$4,$5,'{}')",[nextProjection,nextProjectionDigest,nextManifest,nextDigest,MAP_PROJECTOR_VERSION]);
+  await pool.query("INSERT INTO map_projection_nodes VALUES($1,$2,'capability','F1','F1','[]',$3)",[nextProjection,nextNode.node_id,nextNode.attributes]);
   const emptyOptions={...empty.options,readPrRemote:async()=>emptyRemote,budget:async()=>({managedCoding:{available:true,max:100,running:0},user:{mode:'individual'}})};
   delete emptyOptions.checkAuthority;delete emptyOptions.projectGate;delete emptyOptions.reserveSeat;
   const {prepareRealIndependentFixture,checkRealIndependentReadiness}=await import('./managed-pr-independent-real-cases.js');
