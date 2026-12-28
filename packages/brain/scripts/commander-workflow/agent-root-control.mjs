@@ -1,3 +1,4 @@
+import {isDeepStrictEqual as equal} from 'node:util';
 import fs from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {Socket} from 'node:net';
@@ -99,17 +100,20 @@ export function openAgentRootControl(rawScope,run,{fd=3,startOf=processStart}={}
         changing=false;
       };
     },
-    async phaseReadback(phase,deadlineMs) {
+    async phaseReadback(phase,deadlineMs,observations) {
       const remaining=deadlineMs-Date.now(),generation=activeGeneration;
-      if(!generation||pendingPhase||!Number.isSafeInteger(remaining)||remaining<=0||
+      if(!generation||!observations?.delivery||!observations.readback||pendingPhase||!Number.isSafeInteger(remaining)||remaining<=0||
          typeof phase!=='string'||!/^[a-z][a-z0-9_-]{0,99}$/.test(phase))
         throw invalid('workflow_agent_root_phase_unavailable');
-      pendingPhase=sendRequest(socket,'phase_readback',{task_id,run_id,generation,phase},Math.min(remaining,15000));
+      pendingPhase=sendRequest(socket,'phase_readback',{task_id,run_id,generation,phase,observations},Math.min(remaining,15000));
       try{
         const {ok,data}=await pendingPhase;
         const object=data?.object;
         if(!ok||generation!==activeGeneration||object?.id!==task_id||object.run_id!==run_id||
-           object.tenant_id!==tenant_id||object.phase!==phase)throw invalid('workflow_agent_root_phase_invalid');
+           object.tenant_id!==tenant_id||object.phase!==phase||
+           ['delivery','readback'].some(role=>data[role]?.actor!==observations[role].thread||
+             data[role]?.at!==observations[role].at||!equal(data[role]?.originals,observations[role].checks))||
+           data.readback?.proof!==observations.readback.proof||data.readback?.query!==observations.readback.query)throw invalid('workflow_agent_root_phase_invalid');
         return data;
       }finally{pendingPhase=undefined;}
     },

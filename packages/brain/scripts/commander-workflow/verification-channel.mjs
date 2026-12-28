@@ -1,3 +1,4 @@
+import {phaseObserver} from './phase-observations.mjs';
 import {randomUUID} from 'node:crypto';
 import {actionIdentity,digest} from '../../src/orchestrator/commander-decision.js';
 
@@ -15,7 +16,15 @@ export function verificationTool(instances,mode){
    ...Object.fromEntries(required.slice(1).map(k=>[k,{type:'string'}]))},required,additionalProperties:false}};
 }
 export function verificationPrompt(instances,mode){
- const instruction=mode==='managed'?'，只传 instance_key。由受管宿主读取原件。':
+ const instruction=mode==='managed'?[
+  '，只传 instance_key。以下核验协议仅用于本次受管核验。',
+  '从冻结 activity-methods.json 读取每个实例的 scope、criteria 和 evidence。交件按 scope 每项一份在本轮 workspace 的 evidence/ 下，使用相对路径、英文文件名和 .json 后缀。保留原始 {outputs,evidence} 交件，不重写原件。',
+  '主线程逐份单独执行 /bin/cat evidence/文件.json 原样读取并核实。仅在有证据时发独立一行消息 PHASE_FACTS {"phase":"实例名","files":["evidence/文件.json"],"verdict":"PASS"}，files 按 scope 原顺序。不可用命令打印代替消息。',
+  '然后用 fork_turns=none 和 after 对应的原 agent_type 派只读独立子线程，task_name 为 实例名_readback。向其完整转达此协议和冻结标准。子线程须逐份再次执行 /bin/cat 并依法独立查询 Skill 指定的真实来源，仅在全部标准满足时通过。',
+  '原生只读查询须为独立成功的工具调用。PG 可用 psql -X -A -t -q -c "SELECT 列 FROM 表 WHERE 已授权范围条件"；受管设备可用 adb -P 已分配端口 -s 已分配串号 shell -T dumpsys 服务名 等只读观察。不得传凭据、拼接命令、用打印或本地文件代替外部读回。若授权要求与此不符或缺少可信输出，停止核验。',
+  '子线程对非空查询输出去两端空白后的 UTF-8 字节计算 query_sha256，按顺序计算每份交件原始字节的 SHA-256。仅将摘要、脱敏依据和结论用 apply_patch 新建到独立的 evidence/报告.json，字段 task_id、run_id、phase、verdict、checks（交件摘要数组）、query_sha256 和 assessment（逐项判据和复核依据）。',
+  '子线程最后以相同 PHASE_FACTS 消息加 proof 字段指向报告相对路径，不能传正文。主线程等该子线程完成再调核验工具。未核实、缺证或冲突一律不得声明 PASS。'
+ ].join('\n'):
   '，只传 instance_key 和受信原单、交件、独立读回、语义复核的指针 order、delivery、readback、review。无语义复核时 review 传空字符串。';
  return '\n必须按顺序执行核验。'+instances.map(i=>'完成 '+i.after+' 后核验 '+i.key).join('，')+
   '。主线程调用 '+name+instruction+'未通过不得继续依赖动作或报告完成。\n';
@@ -84,7 +93,11 @@ export async function verificationSession({plan,run,store,verify,agentRoot,chann
  need(mode===undefined||mode==='file'||managed&&typeof agentRoot?.phaseReadback==='function');
  const identity=key=>actionIdentity(run,'@verification:'+key,{runtime_revision:run.runtime_revision,plan});
  const receipts=new Map(),restoredRefs=new Set();
- let busy=false;
+ let busy=false,observer;
+ function attach(source){
+  observer=phaseObserver({...source,instances});
+  return observer;
+ }
  for(const {key} of instances){
   const row=await store.lookup(identity(key));
   if(!row)break;
@@ -110,7 +123,7 @@ export async function verificationSession({plan,run,store,verify,agentRoot,chann
    }
    need(instances[receipts.size]?.key===key);
    const prior=[...receipts.values()].map(r=>r.refs);
-   const packet=managed?await agentRoot.phaseReadback(key,run.deadline_ms):undefined;
+   const packet=managed?await agentRoot.phaseReadback(key,run.deadline_ms,observer.take(key)):undefined;
    const pointers=managed?packet.object.refs:args;
    const refs=fields.slice(1).map(k=>pointers[k]).filter(Boolean).map(ref=>digest(ref));
    if(managed)await verify();
@@ -125,5 +138,5 @@ export async function verificationSession({plan,run,store,verify,agentRoot,chann
    return receipt;
   }finally{busy=false;}
  }
- return {instances,mode,call,requireComplete(){need(!busy&&receipts.size===instances.length);}};
+ return {instances,mode,call,attach,requireComplete(){need(!busy&&receipts.size===instances.length);}};
 }

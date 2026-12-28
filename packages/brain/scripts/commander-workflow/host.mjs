@@ -64,7 +64,7 @@ export function loadCommanderManifest(filename) {
   const providerDirectory = new URL('../coding-workflow/lib/',import.meta.url);
   const implementationFiles = [
     ...runtimeFiles,
-    ...(profile.verification_plan?['foundation-worker.mjs','foundation-worker-bundle.mjs','foundation-verification-host.mjs','verification-source.mjs']:[]),
+    ...(profile.verification_plan?['phase-observations.mjs','foundation-worker.mjs','foundation-worker-bundle.mjs','foundation-verification-host.mjs','verification-source.mjs']:[]),
     ...(profile.workflow_agent === undefined && !apiActivity ? [] : [...nativeLaunchFiles,'native-action.mjs']),
     ...(apiActivity ? ['agents-activity-worker.mjs','activity-owner-channel.mjs','../../src/orchestrator/commander-agents.js'] : []),
     ...fs.readdirSync(providerDirectory).filter(p => p.endsWith('.mjs')).map(p => '../coding-workflow/lib/'+p),

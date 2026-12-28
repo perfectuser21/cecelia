@@ -50,7 +50,7 @@ async function scenario(t,agentRoot){
  };
  const run={task_id:launch.taskId,run_id:launch.runId,deadline_ms:launch.deadlineMs,
   runtime_revision:'b'.repeat(64),definition_sha256:'c'.repeat(64),input:launch.input};
- const plan={instances:[{key:'final',after:'work'}],binding_sha256:'a'.repeat(64)};
+ const plan={instances:[{key:'final',after:'work',scope:['work']}],binding_sha256:'a'.repeat(64)};
  if(agentRoot)plan.mode='managed';
  const recover=()=>verificationSession({plan,run,store,verify:async()=>{},channel,agentRoot});
  launch.verification=await recover();
@@ -78,10 +78,41 @@ test('越权线程、原件正文、缺证和无调用均不得以正常退出�
  }
 });
 
+function phaseMessages(launch,variant=''){
+ return `
+ const child='e4b1aa61-d2bd-4027-9c3a-eceeb8a6e3fc',cwd=process.cwd();
+ const hash=value=>require('node:crypto').createHash('sha256').update(value).digest('hex');
+ const variant=${JSON.stringify(variant)},files=['evidence/one.json'],proof='evidence/proof.json';
+ const data=JSON.stringify({outputs:{sample:'private-test-data'},evidence:[]});
+ fs.mkdirSync('evidence');fs.writeFileSync(files[0],data);
+ const event=(threadId,item)=>notify('item/completed',{threadId,turnId,item});
+ function cmd(threadId,id,command,aggregatedOutput){
+  const item={type:'commandExecution',id,cwd,command};
+  notify('item/started',{threadId,turnId,item});
+  event(threadId,{...item,status:'completed',exitCode:0,aggregatedOutput});
+ }
+ const facts={phase:'final',files,verdict:'PASS'};
+ cmd(threadId,'read1','/bin/cat '+files[0],data);
+ event(threadId,{type:'agentMessage',id:'parent',text:'PHASE_FACTS '+JSON.stringify(facts)});
+ event(threadId,{type:'subAgentActivity',id:'bind',kind:'started',agentPath:'/root/final_readback',agentThreadId:child});
+ if(variant!=='missing-read')cmd(child,'read2','/bin/cat '+files[0],data);
+ cmd(child,'query',variant==='print'?'echo sample':'psql -X -A -t -q -c "SELECT value FROM facts WHERE id=42"','sample');
+ fs.writeFileSync(proof,JSON.stringify({task_id:'${launch.taskId}',run_id:'${launch.runId}',phase:'final',verdict:'PASS',
+  checks:[hash(data)],query_sha256:hash(variant==='different'?'other':'sample'),assessment:'对照独立读回核实该项。'}));
+ event(child,{type:'fileChange',id:'proof',status:'completed',changes:[{kind:{type:'add'},path:proof}]});
+ event(child,{type:'agentMessage',id:'checker',text:'PHASE_FACTS '+JSON.stringify({...facts,proof})});
+ if(variant!=='unfinished')notify('turn/completed',{threadId:child,turn:{id:turnId,status:'completed'}});
+ `;
+}
+
 test('受管工具只接受实例名，主线程及动作账均不持有私有原件，恢复不重复调用',async t=>{
  let reads=0;
  const {instance_key,...refs}=args;
- const {launch,recover,saved}=await scenario(t,{async phaseReadback(key,deadline){
+ const {launch,recover,saved}=await scenario(t,{async phaseReadback(key,deadline,observations){
+  assert.notEqual(observations.delivery.thread,observations.readback.thread);
+  assert.deepEqual(observations.delivery.checks,observations.readback.checks);
+  assert.match(observations.readback.query,/^[a-f0-9]{64}$/);
+  assert.match(observations.readback.proof,/^[a-f0-9]{64}$/);
   assert.equal(key,instance_key);
   assert.equal(deadline,launch.deadlineMs);
   reads++;
@@ -90,13 +121,14 @@ test('受管工具只接受实例名，主线程及动作账均不持有私有�
  await assert.rejects(launch.verification.call(args),/verification_required/);
  await assert.rejects(launch.verification.call({instance_key,packet:{}}),/verification_required/);
  assert.equal(reads,0);
- const native=nativeFixture(request({instance_key}));
+ const native=nativeFixture(phaseMessages(launch)+request({instance_key}));
  assert.equal((await runCodexWorkflowParent(launch,native)).exit_code,0);
  const log=fs.readFileSync(path.join(native.invocations[0].options.cwd,'requests.jsonl'),'utf8');
  const tool=log.trim().split('\n').map(line=>JSON.parse(line)).find(x=>x.method==='thread/start').params.dynamicTools[0];
  assert.deepEqual(Object.keys(tool.inputSchema.properties),['instance_key']);
  assert.deepEqual(tool.inputSchema.required,['instance_key']);
  assert.doesNotMatch(log+JSON.stringify([...saved.values()]),/private-upstream|order-ref/);
+ assert.doesNotMatch(fs.readFileSync(path.join(launch.runDir,'workflow-agent/native.jsonl'),'utf8'),/private-test-data|SELECT value/);
  assert.equal([...saved.values()][0].result.refs.length,3);
  assert.equal((await (await recover()).call({instance_key})).verdict,'PASS');
  assert.equal(reads,1);
@@ -107,6 +139,15 @@ test('受管工具只接受实例名，主线程及动作账均不持有私有�
 test('受管宿主未授权或缺少读回时不允许结单',async t=>{
  await assert.rejects(scenario(t,{}),/verification_required/);
  const {launch,saved}=await scenario(t,{async phaseReadback(){throw Error('denied');}});
- await assert.rejects(runCodexWorkflowParent(launch,nativeFixture(request({instance_key:'final'}))),/verification_required/);
+ await assert.rejects(runCodexWorkflowParent(launch,nativeFixture(phaseMessages(launch)+request({instance_key:'final'}))),/verification_required/);
  assert.equal(saved.size,0);
+});
+
+test('打印假查询、查询摘要不符、未重读交件或未完成的子线程均不能取证',async t=>{
+ for(const variant of ['print','different','missing-read','unfinished']){
+  let calls=0;
+  const {launch}=await scenario(t,{async phaseReadback(){calls++;}});
+  await assert.rejects(runCodexWorkflowParent(launch,nativeFixture(phaseMessages(launch,variant)+request({instance_key:'final'}))),/verification_required/);
+  assert.equal(calls,0);
+ }
 });

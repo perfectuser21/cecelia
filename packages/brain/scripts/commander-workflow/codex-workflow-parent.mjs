@@ -203,7 +203,11 @@ async function execute(config) {
       tools.check();
       record({type:'thread.recovering',thread_id:threadId});
     }
+    const observer=config.verification?.mode==='managed'?config.verification.attach({
+      workspace:options.cwd,taskId:config.taskId,runId:config.runId,resources:config.resources,
+    }):undefined;
     const completed=await startServer(config,{threadId,onThread,receive(message){
+      observer?.observe(threadId,message);
       const session=observeSession(sessions,threadId,config.activityKeys,message);
       if(session&&session.thread_id!==message.params.threadId)
         config.report?.({action:'start',id:session.activity_id});
@@ -212,7 +216,12 @@ async function execute(config) {
         record({type:'activity.progress',thread_id:threadId,...progress});
         config.report?.(progress);
       }
-      record(receiptEvent(message));
+      const event=receiptEvent(message);
+      if(observer&&event?.item?.type==='command_execution'){
+        delete event.item.aggregated_output;
+        delete event.item.command;
+      }
+      record(event);
       if(session)record({type:'session.snapshot',thread_id:threadId,session});
     },consume(chunk,isError){
       logBytes+=chunk.length;
@@ -427,7 +436,7 @@ export async function runCodexWorkflowParent({
       }
       onActivityProgress(event);
     }:undefined;
-    const agent_sessions=await execute({verification,checkpoint,registerServer,verifyFrozen,activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
+    const agent_sessions=await execute({verification,resources:projectedResources,checkpoint,registerServer,verifyFrozen,activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
       '-c','skills.include_instructions=false','-c','tool_output_token_limit=1536','--enable','multi_agent_v2',
       ...(progress?activityProgressMcpArgs(activityKeys):[]),
       'app-server','--listen','stdio://'],taskId,runId,
