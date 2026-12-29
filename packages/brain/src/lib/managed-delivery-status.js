@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { binding, identityFields } from './managed-coding-exit-identity.js';
 import { ACTIVE_CLAIM_SQL, MANAGED_CONFLICT_SQL, MANAGED_DELIVERY_RETRY_LIMIT,
   OPEN_RECOVERY_SQL } from './managed-delivery-recovery.js';
@@ -56,21 +58,43 @@ async function observe(pool, row, inspect) {
     return null;
   }
   if (!inspect || !row.open_run) return null;
-  try {
-    const { inspectManagedCodingRun } = await import('../execution-directory/coding-worker.js');
-    const live = await inspectManagedCodingRun({ pool, ...identity, statusProbe: true });
-    return live?.schema_version === 'fleet-coding-inspect/v1' && matches(live) ? live.status : null;
-  } catch {
-    return null;
+  const backoff = [75, 150, 300];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (attempt) {
+        await delay(backoff[attempt - 1]);
+        if (!await unchanged()) return null;
+      }
+      const { inspectManagedCodingRun } = await import('../execution-directory/coding-worker.js');
+      const live = await inspectManagedCodingRun({ pool, ...identity, statusProbe: true });
+      if (live?.schema_version !== 'fleet-coding-inspect/v1' || !matches(live)) return null;
+      if (attempt && !await unchanged()) return null;
+      return live.status;
+    } catch (error) {
+      if (error?.message !== 'execution_machine_busy' || attempt >= backoff.length
+        || authorityBlocked(row)) return null;
+    }
   }
+
+  async function unchanged() {
+    const { rows } = await pool.query(evidence, [[row.id]]);
+    if (rows.length !== 1) return false;
+    if (isDeepStrictEqual(row, rows[0])) return true;
+    Object.assign(row, rows[0]);
+    return false;
+  }
+}
+
+function authorityBlocked(row) {
+  return row.stopped || row.other_run || row.callback_pending || row.lease_conflict
+    || ['expired', 'released', 'conflict'].includes(row.lease_status);
 }
 
 function describe(row, processState) {
   const { lease_valid, lease_status } = row;
   const deferred_count=row.run_budget_authorized?row.scoped_deferred_count:row.deferred_count;
   const reason=row.run_budget_authorized?row.scoped_reason:row.reason;
-  const blocked = row.stopped || row.other_run || row.callback_pending || row.lease_conflict || ['expired', 'released', 'conflict'].includes(lease_status);
-  const execution_authority = { state: blocked ? 'blocked'
+  const execution_authority = { state: authorityBlocked(row) ? 'blocked'
     : processState === 'running' && row.open_run ? 'observed_running' : 'unconfirmed',
     run_id: row.payload?.current_run_id ?? null, claimer: row.claimed_by, claim_epoch: row.claimed_at };
 
