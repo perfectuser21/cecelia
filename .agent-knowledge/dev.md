@@ -1,6 +1,6 @@
 # Cecelia 开发工具
 
-编程从团队 `/dev` 进入，沿用 Brain 原单和固定版 P-Stack。创建工作树前由原负责人核对任务与开放 PR。PR 跟进和合并分别按 Babysit 和 Shipping 执行。
+编程与交付见[团队 /dev 入口](../docs/current/DEV_PIPELINE.md)。下表列出仓库工具及其回归。
 
 | 能力 | 归属 | 验证 |
 |---|---|---|

@@ -28,7 +28,6 @@ changelog:
 Cecelia Monorepo
 ├── packages/
 │   ├── brain/       Node.js 决策引擎（端口 5221）
-│   ├── engine/      开发工作流引擎（Hooks + Skills + DevGate）
 │   ├── workflows/   Agent 协议 + Workflow Skills（54 个）
 │   ├── quality/     QA 基础设施
 │   └── config/      共享配置
@@ -127,29 +126,6 @@ Brain (port 5221)
 
 ---
 
-## 3. packages/engine — 开发工作流引擎
-
-**版本 SSOT**：`packages/engine/package.json`（当前 12.46.0）
-
-```
-packages/engine/
-├── hooks/                    Git Hook 脚本
-│   ├── branch-protect.sh     分支保护（核心 gate）
-│   ├── stop-dev.sh           /dev 停止点续跑逻辑
-│   ├── bash-guard.sh         Bash 语法检查
-│   └── credential-guard.sh   凭据泄露防护
-├── skills/dev/               /dev 工作流定义（v3.4.1）
-│   ├── SKILL.md
-│   └── steps/                00~11 共 12 个步骤
-├── scripts/devgate/          旧检查脚本（已退役）
-└── features/feature-registry.yml  Feature 注册表 SSOT
-```
-
-**Engine 版本同步（5 个文件必须同时更新）**：
-`package.json` / `package-lock.json` / `VERSION` / `.hook-core-version` / `regression-contract.yaml`
-
----
-
 ## 4. apps/ — 前端应用层
 
 | 目录 | 职责 | 端口 |
@@ -189,33 +165,6 @@ packages/engine/
 
 ---
 
-## 8. 数据流
-
-```
-Brain Tick（每 2min）
-    ↓
-planner.js 选取任务
-    ↓
-cecelia-bridge → cecelia-run → claude -p "/dev --task-id <id>"
-    ↓
-/dev 工作流（12 步，见 DEV_PIPELINE.md）
-    ↓
-POST /api/brain/execution-callback
-    ↓
-更新任务状态 → 下个 tick 继续
-```
-
----
-
-## 9. 快捷链接（Symlinks）
-
-| 快捷 | 指向 |
-|------|------|
-| `hooks/` | `packages/engine/hooks/` |
-| `skills/` | `packages/engine/skills/` |
-
----
-
 ## 10. 发布核验
 
 合并后查主 CI 的 `brain-deploy` 作业与目标 SHA 回执。历史部署路径和演习记录不能证明当前版本已上线。
@@ -232,7 +181,7 @@ POST /api/brain/execution-callback
 |---|---|---|---|---|
 | 1 | 认知 | 系统有什么、谁连谁 | 照相层四表(api/db_schema/test/graph_edges)+事件扳机(rescan-if-changed)+五查询(/api/brain/graph)+账龄哨兵 | ✅ 2026-07-18 闭合(PR#4082/4085/4087/4092) |
 | 2 | 意图 | 要交付什么成果 | 成果地图(journeys/steps.promise/journey_features/golden_path)+判定点/决策表+锚点(回填进行中) | ✅ 机制在;锚点增量中(刀C) |
-| 3 | 生产 | 意图→代码 | /dev 三路径 + harness skill-relay(planner→GAN→generator) | ✅ 成熟(2026-07-18 B② 全自动实证) |
+| 3 | 生产 | 意图→代码 | 旧开发流程 | 已退役，现行入口见 [团队 /dev](DEV_PIPELINE.md) |
 | 4 | 质检 | 证明做对 | 合同层(GAN rubric/格式硬检)+代码层(TDD 闸/不可变校验/island-gate/重跑闸)+验收层(evaluator 真跑/judge 权威) | ✅ 密 |
 | 5 | 生存 | 执行体死了有人收 | harness-orphan-guard(callback 一致性闸+定时兜底,只收 generator_done 前的裸孤儿)+harness-relay-watchdog(PR 态收口:MERGED→finalize/OPEN绿→静等/红→重点火)+zombie-reaper+主仓哨兵 | ✅ 2026-07-19 守卫补链刀闭合(收权分界:开 PR 前归闸,开 PR 后归 watchdog) |
 | 6 | 交付 | 合并→安全上线 | Gate3 自动部署+staging 放行+版本 bump 闸+部署自检 | ✅ 2026-07-15 根治 |

@@ -1,6 +1,6 @@
 # Architecture: Harness Pipeline 编排层去 LangGraph 化（Superpowers 接力化）
 
-> 状态：主理人已 review 通过（2026-07-04），进入拆Task/注册Brain（Mode 2 Phase 4/5）。
+> 2026-07-04 的历史设计，旧编排已退役。现行开发见 [团队 /dev](../DEV_PIPELINE.md)。
 > 2026-07-04 增补：Superpowers 6.x（subagent-driven-development v6.0.0 重写版）零件移植清单（§2.5）+ 决策 D6-D10 + 业界对照结论（§六）。
 > 来源：2026-07-03/04夜间diagnostic对话（cecelia-harness-debug + systematic-debugging定位4个具体bug并修复#3514/#3515/#3521/#3522后，主理人对整体编排架构提出质疑，逐轮讨论收敛出本方案）。
 
@@ -43,7 +43,7 @@ Orchestrator（独立进程，替代原LangGraph图，负责编排一整条sprin
 Subagent（每个阶段一个，互相独立，isolate context）
   ├─ Planner subagent：写PRD
   ├─ GAN-Proposer / GAN-Reviewer subagent：循环直到收敛（复用/dev现有GAN模式，最多N轮）
-  ├─ Generator subagent：TDD实现（复用engine-worktree/finishing-a-development-branch）
+  ├─ Generator subagent：TDD实现
   ├─ Evaluator subagent：真跑E2E
   └─ Judge subagent：独立裁判复核（复用现有DeepSeek裁判逻辑 harness-judge.js，逻辑不变，只是调用方从LangGraph节点变成orchestrator调用）
 ```

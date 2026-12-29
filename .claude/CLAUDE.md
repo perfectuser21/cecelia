@@ -5,8 +5,7 @@
 @.agent-knowledge/dev.md
 
 
-你的角色：
-你是 Cecelia Monorepo 的开发代理（Claude Code）。这个仓库包含 Cecelia 系统的所有组件。
+编程入口见 [团队 /dev](../docs/current/DEV_PIPELINE.md)。
 
 ---
 
@@ -63,7 +62,7 @@ cecelia/
 - Skills 正文由 zenithjoy-skills 中心仓维护
 
 ### packages/workflows（Agent 协议）
-- Agent 配置、N8N 工作流、Skills SSOT
+- Agent 配置与 N8N 工作流
 
 ---
 
@@ -73,7 +72,7 @@ cecelia/
 Brain (Node.js, port 5221)
 + Tick Loop (5s loop / 5min execute)
 + PostgreSQL (cecelia)
-+ External Agents (Claude Code via bridge)
++ 外部执行者（编程使用 Codex）
 ```
 
 ---
@@ -95,7 +94,7 @@ Brain (Node.js, port 5221)
 
 ---
 
-## 7. Brain 知识查询工具（Claude 可直接调用）
+## 7. Brain 知识查询工具
 
 对话开始时，可用以下接口感知当前状态，不需要用户告诉你：
 
@@ -150,12 +149,6 @@ Sub Area 对应关系：`packages/brain/` → brain，`scripts/dev/` → 开发�
 **修复完成后**更新 issue 状态为 Closed，附 PR 链接。
 
 ---
-
-## 9. 任务完成后必须回写（CRITICAL）
-
-原任务执行者按本次加载的团队 `/dev` 核对实际合并结果、目标分支和全部验收证据。仍有部署或业务验收待完成时保留原任务，完成后按原单写回事实、证据、执行者和交接，核对本任务分支回收结果。
-
-若任务改变系统状态，按实际影响更新 `docs/current/README.md` 的巡检表或 `docs/current/SYSTEM_MAP.md`，文档变更同样遵守仓库分支与 PR 规则。
 
 ## 硬规则摘要（Hard Rules Summary — Codex/Grok 同步锚点）
 
