@@ -49,7 +49,7 @@ curl -X POST localhost:5221/api/brain/tick
 | 开发工具 | `scripts/dev/` | 写入守卫、worktree 与回归 | → [开发工具说明](.agent-knowledge/dev.md) |
 | CI 与发布 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | [必需检查、按需验证与发布回读](docs/current/CI_PIPELINE.md) |
 | Apps | `apps/dashboard/` | React 前端界面 port 5211 | — |
-| Skills | `~/.claude/skills/` | 外部能力库 | — |
+| 团队技能 | [.skills-source.json](.skills-source.json) | 固定发行 | [编程入口](docs/current/DEV_PIPELINE.md) |
 
 ---
 

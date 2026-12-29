@@ -41,8 +41,8 @@ const SKILLS_SUMMARY = `## Cecelia 能力地图
 - crystallize → 西安 M4（Codex）
 - explore / talk / research / data → 香港（MiniMax + N8N）
 
-**核心 Skills（63个）**
-- 开发类: /dev（统一开发流程）| /review | /audit | /code-review | /architect
+**核心 Skills**
+- 开发类: 团队 /dev 读取固定版 P-Stack，按原单授权执行
 - 规划类: /plan | /decomp | /strategy-session | /explore | /research
 - 发布类: /douyin-publisher | /kuaishou-publisher | /wechat-publisher | /xiaohongshu-publisher | /weibo-publisher | /zhihu-publisher | /toutiao-publisher
 - 工具类: /knowledge | /brain-register | /janitor | /nas | /chrome`;

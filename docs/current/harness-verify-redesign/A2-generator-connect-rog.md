@@ -1,7 +1,7 @@
 # A2：Generator 开发时连真机 rog 自验
 
 > harness 验证模型重构 · 子方案 A2
-> 只做设计，不改代码。目标读者：后续执行本方案的 /dev。
+> 旧 Harness 的历史设计。现行开发见 [团队 /dev](../DEV_PIPELINE.md)。
 
 ---
 
@@ -128,7 +128,7 @@
 - [ ] 分流：`env_blocked` 不计入 3 轮 `BEHAVIOR_FAIL`，退避重试后标 `[ENV_BLOCKED]` push；真跑不过才 `BEHAVIOR_FAIL`。
 - [ ] 断言死规则：只认 `reply_in_chat ...DELIVERED`，读不到即失败，`env_blocked` 禁当 PASS。
 - [ ] [BEHAVIOR] 回归：造一个 `target_environment=windows_wechat` 的最小 sprint，跑通"generator 侧 rog 自验读到 DELIVERED → PASS"，并造一个"飘机 → env_blocked 不冤枉代码"的用例。
-- [ ] SKILL 版本 bump + changelog（harness-generator 走 skill-creator→PR，不走 /dev、不 `[CONFIG]`、不 bump engine 版本；见 skills-architecture SSOT 规则）。
+- [ ] SKILL 版本 bump + changelog。
 
 ---
 

@@ -49,6 +49,8 @@ describe('buildSelfAwarenessContext()', () => {
 
     expect(ctx).toContain('Cecelia 能力地图');
     expect(ctx).toContain('/dev');
+    expect(ctx).toContain('P-Stack');
+    expect(ctx).not.toContain('/architect');
     expect(ctx).toContain('/douyin-publisher');
   });
 

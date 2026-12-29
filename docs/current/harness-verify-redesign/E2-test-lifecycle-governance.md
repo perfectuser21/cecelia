@@ -170,7 +170,7 @@ Brain 的角色是**发现 + 标记 + 建议**，把"该不该真删"这一刀�
 
 ## 风险与注意
 
-- **DB migration = 核心任务**：`311` 改的是 1037 行的生产表，必须本机 `/dev`、禁派 Codex。生产迁移需 `hk-vps` + `mmv` 两台各自独立 postgres 都跑（见全局规则），本机 + 生产分别执行。migration 严格 additive + `IF NOT EXISTS`，不动存量列、不删数据。
+- 迁移 `311` 只允许增量变更，使用 `IF NOT EXISTS`，不动存量列、不删数据。
 - **绝不误删有效 test**：这是本设计第一红线。
   - 只有 `file_missing`（文件本就不在磁盘）才允许自动收敛，且删的是 registry 行不是文件——零证据损失。
   - `feature_deleted` 永远只告警 + 建议，删文件走 `/dev` + 人确认；bug-fix regression test 必须永久留 CI 的规则对"删 test"同样生效。
