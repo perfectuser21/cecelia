@@ -149,7 +149,7 @@ function shippingFixture(options = {}) {
 }
 
 describe('Workspace 受管同候选交付', () => {
-  it('直接消费 engine-ship 的独立验证报告和 DoD，无需第二份回执', async () => {
+  it('直接消费已登记的独立验证报告和 DoD，无需第二份回执', async () => {
     const f = shippingFixture({ ordinary: true });
     expect(await f.job(f.pool)).toMatchObject({ evaluated: 1, completed: 1 });
     expect(f.task.shipping_authority).toMatchObject({ verifier: 'independent-reviewer', head, base });

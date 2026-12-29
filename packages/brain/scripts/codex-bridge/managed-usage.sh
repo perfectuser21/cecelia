@@ -354,13 +354,10 @@ NODE
 }
 register_resume_candidate() {
     [[ "${MANAGED_CECELIA_RESUME:-}" == true ]] || return 0
-    local repo number head work report artifact pr current guard skill helper uncertain deadline remaining digest main
+    local repo number head work artifact pr current guard uncertain=0 deadline remaining digest main patch
     repo=$(jq -er '.repo' <<< "$MANAGED_RESUME_PR") || return 1
     number=$(jq -er '.pr_number' <<< "$MANAGED_RESUME_PR") || return 1
     head=$(jq -er '.head_sha' <<< "$MANAGED_RESUME_PR") || return 1
-    skill="${WORKTREE_BASE%/}/.managed-skills/.claude/skills/engine-ship/SKILL.md"
-    helper="${skill%/SKILL.md}/scripts/record-candidate.py"
-    [[ -f "$skill" && ! -L "$skill" && -f "$helper" && ! -L "$helper" ]] || return 1
     TASK_SNAPSHOT=$(read_task) || return 1
     require_runner_binding
     guard=$(curl -fsS --max-time 120 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}/managed-pr-candidate-capability?run_id=${BOUND_RUN}") || return 1
@@ -408,14 +405,18 @@ PYGH
     work=$(cd "$SCRIPT_DIR/../../../.." && cd .. && pwd -P) || return 1
     [[ "${work##*/}" == "$BOUND_RUN" ]] || return 1
     work=$(umask 077; mktemp -d "$work/.candidate-observation.XXXXXXXX") || return 1
-    artifact="$work/pr.json"; report="$work/facts.json"
+    artifact="$work/pr.json"
     jq -cS '{number,url,state,headRefName,headRefOid,isCrossRepository,baseRefOid}' <<< "$pr" > "$artifact" || return 1
-    jq -n --arg path "$artifact" --arg repo "$repo" --arg head "$head" --arg n "$number" \
-      '{facts:[("已只读核对同仓 PR #"+$n+" 的当前 HEAD "+$head)],evidence:[{path:$path,command:("gh pr view "+$n+" --repo "+$repo+" --json number,url,state,headRefName,headRefOid,isCrossRepository,baseRefOid"),result:"OBSERVED"}],dod_evidence:{}}' > "$report" || return 1
     digest=$(node -e 'const f=require("fs"),c=require("crypto");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$artifact") || return 1
     main=$(jq -er '.pr.main' <<< "$current") || return 1
-    uncertain=0
-    (cd "$PROJECT_ROOT" && env -i PATH="$PATH" HOME="$HOME" GH_TOKEN="${GH_TOKEN:-}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 python3 "$helper" --loaded-skill "$skill" --task-id "$TASK_ID" --repo "$repo" --pr "$number" --head "$head" --actor "$BOUND_OWNER" --facts-file "$report" --dev-mode "$DEV_MODE_FILE" --brain-url "$BRAIN_API_URL") || uncertain=1
+    patch=$(jq -n --argjson t "$MANAGED_RESUME_PR" --arg path "$artifact" --arg sha "$digest" --arg n "$number" '
+      {result:{ship_candidate:{schema_version:1,stage:"candidate",task_id:$t.task_id,current_run_id:$t.run_id,
+        actor:$t.claimed_by,repo:$t.repo,branch:$t.branch,pr_number:$t.pr_number,pr_url:$t.pr_url,head_sha:$t.head_sha,
+        pr_state:"OPEN",merged:false,recorded_at:(now|todateiso8601),dod_evidence:{},
+        facts:[("已只读核对同仓 PR #"+$n+" 的当前 HEAD "+$t.head_sha)],
+        evidence:[{path:$path,sha256:$sha,command:("gh pr view "+$n+" --repo "+$t.repo+" --json number,url,state,headRefName,headRefOid,isCrossRepository,baseRefOid"),result:"OBSERVED"}]}}}') || return 1
+    curl -fsS --max-time 5 -X PATCH -H 'Content-Type: application/json' --data-binary "$patch" \
+      "$BRAIN_API_URL/api/brain/tasks/$TASK_ID" >/dev/null || uncertain=1
     deadline=$((SECONDS+120))
     while (( SECONDS < deadline )); do
       remaining=$((deadline-SECONDS)); (( remaining > 10 )) && remaining=10
@@ -452,7 +453,6 @@ if [[ "${1:-}" == --workspace-restore ]]; then
     restore_managed_workspace
     return $?
 fi
-
 if [[ "$RETRY_COUNT" == 1 ]]; then
     USAGE_FILE="$(dirname "$CODEX_MANAGED_ARGS_FILE")/usage.json"
     USAGE_BATCHES=""

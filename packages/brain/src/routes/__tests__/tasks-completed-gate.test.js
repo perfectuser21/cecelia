@@ -58,7 +58,7 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
   // 消失=死了"，requeueTask 完整重新派发——产出多个重复 PR（dc69c8df 任务实测复现
   // 4106→4108→4112 三个几乎相同实现）。修法：拒绝的同时把任务转 blocked（task-updater.js
   // 现成的 blockTask，liveness probe 只扫 in_progress，不会再碰到它），PR 真正合并后
-  // 由 engine-pr-watchdog 的终态 PATCH 重新尝试，此时 pr_merged_at 有值，Rule2 放行。
+  // 由原单的终态 PATCH 重新尝试，此时 pr_merged_at 有值，Rule2 放行。
 
   it('Rule1拒绝(422)时应把任务转blocked，避免liveness probe误判死亡重跑', async () => {
     mockQuery.mockResolvedValueOnce({

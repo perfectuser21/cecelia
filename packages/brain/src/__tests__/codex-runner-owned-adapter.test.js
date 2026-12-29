@@ -121,7 +121,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
         expect(prompt).not.toMatch(/PrepPRD|coding_pathway_prep_prd|toonflow_follow_up/i);
         expect(prompt).toContain('Poteto Mode');
         expect(prompt).toContain('dispatcher');
-        expect(prompt).not.toMatch(/按原版 PLAY 核实|用 engine-ship 将|scripts\/watch-pr|重要规则/);
+        expect(prompt).not.toMatch(/按原版 PLAY 核实|engine-(?:ship|pr-watchdog|worktree)|scripts\/watch-pr|重要规则/);
         expect(prompt).toMatch(/coding_pathway_selection\.actor.*原样.*claimed_by/);
         expect(prompt).toMatch(/不得.*codex:<current_run_id>/);
         expect(prompt).toMatch(/不一致.*停止写入/);

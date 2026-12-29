@@ -16,8 +16,7 @@ it('将固定发行的完整技能资源校验复制到隔离副本，并拒绝�
   const files = {
     '.claude/skills/dev/SKILL.md': 'fixed dev',
     '.claude/skills/dev/scripts/watch-pr': 'fixed watcher',
-    '.claude/skills/engine-ship/scripts/record-candidate.py': 'fixed candidate',
-    '.claude/skills/engine-ship/scripts/candidate_retry.py': 'fixed retry',
+    '.claude/skills/dev/pstack.lock.json': 'fixed revision',
   };
   const hashes = {};
   for (const [name, content] of Object.entries(files)) {
