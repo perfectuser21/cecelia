@@ -41,7 +41,16 @@ export async function checkInitialExit(ctx, rejected, watch) {
  expect((await exit()).status).toBe('unconfirmed');
  await pool.query("UPDATE tasks SET payload=payload-'owner_hold' WHERE id=$1",[id]);
  const reaper=createManagedCodingExitReaper({openRecovery,recover:async()=>{throw Error('unexpected merge')}});
- await reaper(pool);
+ if(rejected)await reaper(pool);
+ else {
+  const {reconcileManagedCodingExit}=await import('../../lib/managed-coding-exit-reconcile.js');
+  await pool.query("UPDATE task_runs SET result=NULL WHERE task_id=$1",[id]);
+  await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type='managed_coding_exit_reconciled'",[id]);
+  let mergeAttempts=0;
+  await reconcileManagedCodingExit({pool,taskId:id},{inspect:options.inspect,openRecovery,
+    reconcileMerge:async()=>{mergeAttempts++;},emit:async()=>{}});
+  expect(mergeAttempts).toBe(0);
+ }
  expect((await read()).status).toBe('blocked');
  expect((await read()).result.ship_candidate).toEqual(candidate);
  expect(f.calls()).toBe(0);
