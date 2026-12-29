@@ -110,12 +110,12 @@ test.each([[false,'observed'],[true,'unavailable']])('宿主看护仅使用固�
  expect((await fixture(c=>{initial(c);c.adapter=true;c.wrongHome=wrongHome;})).status).toBe(status);
 });
 
-test('接续独验绑定真实子线程、当前主线与许可要求',()=>{
+test.each(['medium','high','xhigh'])('接续独验绑定真实子线程、当前主线与许可要求 %s',effort=>{
  const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'review-prompt-'));
  try{
   const prompt=execFileSync('bash',['-euc','source ./coding-skill.sh; prepare_managed_pr_observation; echo "$MANAGED_PR_OBSERVATION_PROMPT"'],
    {encoding:'utf8',cwd:path.dirname(new URL(import.meta.url).pathname)+'/..',env:{PATH:process.env.PATH,SCRIPT_DIR:'.',
-    TASK_ID:id,BOUND_RUN:run,WORKTREE_BASE:root,MANAGED_CECELIA_RESUME:'true',CODEX_MODEL:'gpt-6.1-terra',CODEX_REASONING_EFFORT:'medium'}});
-  for(const word of ['spawn_agent','model=gpt-6.1-terra','reasoning_effort=medium','fork_turns=none','turn_context','request_attach_review','独验报告','当前主线'])expect(prompt).toContain(word);
+    TASK_ID:id,BOUND_RUN:run,WORKTREE_BASE:root,MANAGED_CECELIA_RESUME:'true',CODEX_MODEL:'gpt-6.1-terra',CODEX_REASONING_EFFORT:effort}});
+  for(const word of ['spawn_agent','model=gpt-6.1-terra','reasoning_effort='+effort+'、','fork_turns=none','turn_context','request_attach_review','独验报告','当前主线'])expect(prompt).toContain(word);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
