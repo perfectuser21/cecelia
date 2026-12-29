@@ -1,13 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import { identityFields, launchIdentity } from './managed-coding-exit-identity.js';
 
-// 只向项目读取投影固定状态，回执、运行身份和退出码不离开 Brain。
+// 仅投影核验后的退出字段，原始回执和运行身份留在 Brain。
 export async function verifiedDirectorManagedExit(pool, task, projectId) {
   if (!projectId || task.project_id !== projectId || task.status !== 'blocked'
     || task.task_type !== 'codex_dev' || task.executor_kind !== 'external-worker'
     || task.blocked_reason !== 'managed_coding_worker_exited') return null;
   const {rows} = await pool.query(`SELECT t.id,t.project_id,t.status,t.task_type,t.executor_kind,t.claimed_by,
-    t.claimed_at::text AS claimed_at,t.payload,t.blocked_reason,
+    t.claimed_at::text AS claimed_at,t.payload,t.blocked_reason,t.result->'ship_candidate' AS candidate,
     r.run_id,r.status AS run_status,r.started_at,r.ended_at,r.error_message,
     r.context->'coding_launch' AS coding_launch,r.result->'managed_coding_exit' AS receipt,
     r.result->'exit_code' AS run_exit_code,
@@ -33,5 +33,11 @@ export async function verifiedDirectorManagedExit(pool, task, projectId) {
     || !isDeepStrictEqual(receipt.exit_code,row.run_exit_code)
     || !(receipt.signal === null || /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal ?? ''))
     || !Number.isFinite(Date.parse(receipt.observed_at)) || Date.parse(receipt.observed_at) > Date.now()) return null;
-  return {state:'verified_exited'};
+  if (!isDeepStrictEqual(row.candidate ?? null, task.result?.ship_candidate ?? null)) return null;
+  return {
+    state: 'verified_exited',
+    exit_code: receipt.exit_code,
+    signal: receipt.signal,
+    candidate_registered: row.candidate != null,
+  };
 }

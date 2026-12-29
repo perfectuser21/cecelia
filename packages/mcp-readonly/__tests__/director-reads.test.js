@@ -458,3 +458,32 @@ it.each([
   task.mockResolvedValueOnce({...row,status:'blocked',task_type:'codex_dev',blocked_reason:'managed_coding_worker_exited',...patch});
   expect((await call('get_task_result',ref)).task.reason).toBe('reason_unavailable');
 });
+
+it.each([
+  [false, 1, null, 'candidate_missing', 'verify_candidate_registration', ['ship_candidate']],
+  [true, 143, 'SIGTERM', 'candidate_review_required', 'review_execution_evidence', []],
+])('已核实退出仅公开安全字段并按候选登记状态 %s 指引恢复', async (
+  candidate_registered, exit_code, signal, recovery, next_step, evidence_missing,
+) => {
+  const { task, call } = fixture();
+  task.mockResolvedValueOnce({ ...row, status: 'blocked', task_type: 'codex_dev',
+    blocked_reason: 'managed_coding_worker_exited',
+    managed_coding_exit: { state: 'verified_exited', exit_code, signal, candidate_registered, stderr: '机密' } });
+  const data = await call('get_task_result', ref);
+  expect(data.task.diagnostic).toEqual({
+    stage: 'worker_execution', exit_code, signal, recovery, next_step, evidence_missing,
+  });
+  expect(JSON.stringify(data)).not.toContain('机密');
+});
+
+it.each([{ exit_code: 0 }, { exit_code: '1' }, { signal: 'SIGSECRET' }, { candidate_registered: 'false' }])(
+  '退出字段异常时保持旧版诊断 %j', async patch => {
+    const { task, call } = fixture();
+    task.mockResolvedValueOnce({ ...row, status: 'blocked', task_type: 'codex_dev',
+      blocked_reason: 'managed_coding_worker_exited',
+      managed_coding_exit: { state: 'verified_exited', exit_code: 1, signal: null, candidate_registered: false, ...patch } });
+    expect((await call('get_task_result', ref)).task.diagnostic).toEqual({
+      stage: 'worker_execution', next_step: 'review_execution_evidence', evidence_missing: [],
+    });
+  },
+);

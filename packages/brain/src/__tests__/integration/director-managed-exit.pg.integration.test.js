@@ -35,7 +35,7 @@ afterAll(async()=>{await pool?.end();await admin.query(`DROP SCHEMA IF EXISTS "$
 it('真实项目入口仅在原运行、退出回执和审计事件一致时展示固定状态',async()=>{
   const read=()=>tools.get_task_result.run({project_id:project,task_id:id});
   const result=await read();
-  expect(result.task).toMatchObject({reason:'managed_coding_worker_exited',diagnostic:{next_step:'review_execution_evidence'}});
+  expect(result.task).toMatchObject({reason:'managed_coding_worker_exited',diagnostic:{exit_code:1,signal:null,recovery:'candidate_missing',evidence_missing:['ship_candidate'],next_step:'verify_candidate_registration'}});
   expect(JSON.stringify(result)).not.toContain('机密');
   const server=new McpServer({name:'director-test',version:'1'}), client=new Client({name:'test',version:'1'});
   registerManagement(server,{get_task_result:tools.get_task_result});
@@ -44,7 +44,7 @@ it('真实项目入口仅在原运行、退出回执和审计事件一致时展�
     const response=await client.callTool({name:'get_task_result',arguments:{project_id:project,task_id:id}});
     expect(response.isError).not.toBe(true);
     const data=JSON.parse(response.content[0].text);
-    expect(data.task.reason).toBe('managed_coding_worker_exited');
+    expect(data.task.diagnostic).toMatchObject({exit_code:1,recovery:'candidate_missing'});
     expect(JSON.stringify(response)).not.toContain('机密');
   } finally {await client.close();await server.close();}
   const racing={query:async(sql,args)=>{const result=await pool.query(sql,args);
