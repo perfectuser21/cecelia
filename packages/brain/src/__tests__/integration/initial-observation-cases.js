@@ -75,4 +75,3 @@ export async function checkInitialExit(ctx, rejected, watch) {
   expect(await active()).toBe('1');
  }
 }
-

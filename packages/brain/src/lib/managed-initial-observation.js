@@ -60,4 +60,3 @@ export async function verifyInitialArchive(db,task,report,updates) {
   ||!isDeepStrictEqual(archive.candidate,c)||archive.rejection!==await observationAttempt(db,task))fail();
  return archive;
 }
-
