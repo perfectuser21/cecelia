@@ -44,11 +44,25 @@ export async function checkInitialExit(ctx, rejected) {
  expect((await read()).status).toBe('blocked');
  expect((await read()).result.ship_candidate).toEqual(candidate);
  expect(f.calls()).toBe(0);
+ const eventsBefore=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_initial_pr_archived'",[id]);
+ expect(eventsBefore.rows.map(r=>r.payload.candidate)).toEqual([candidate]);
+ await pool.query("UPDATE task_events SET payload=jsonb_set(payload,'{route_id}',to_jsonb('wrong'::text)) WHERE task_id=$1 AND event_type='managed_initial_pr_archived'",[id]);
+ await expect(activateManagedWorkspaceResume({pool,input},options)).rejects.toThrow();
+ expect(f.calls()).toBe(0);
+ await pool.query("UPDATE task_events SET payload=$2 WHERE task_id=$1 AND event_type='managed_initial_pr_archived'",[id,eventsBefore.rows[0].payload]);
  const verdict=await activateManagedWorkspaceResume({pool,input},options);
  expect(f.calls()).toBe(1);
  expect((await read()).result.ship_candidate).toBeUndefined();
  const events=await pool.query("SELECT * FROM task_events WHERE task_id=$1 AND event_type='managed_delivery_rejected'",[id]);
  expect(events.rowCount).toBe(rejected?1:0);
  expect(verdict).toBeTruthy();
+ if(rejected) {
+  const {relevantRejectionSql}=await import('../../lib/managed-delivery-run-budget.js');
+  const active=async()=> (await pool.query(`SELECT count(*) AS n FROM task_events e JOIN tasks t ON t.id=e.task_id
+    WHERE t.id=$1 AND ${relevantRejectionSql('e','t')}`,[id])).rows[0].n;
+  expect(await active()).toBe('0');
+  await pool.query("UPDATE task_events SET payload=payload-'initial_candidate_sha256' WHERE task_id=$1 AND event_type='managed_workspace_resume_reserved'",[id]);
+  expect(await active()).toBe('1');
+ }
 }
 

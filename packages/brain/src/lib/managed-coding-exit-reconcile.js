@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { binding, identityFields, load } from './managed-coding-exit-identity.js';
 
 export async function reconcileManagedCodingExit({ pool, taskId }, {
-  inspect, finishRun, emit, transaction, reconcileMerge,
+  inspect, finishRun, emit, transaction, reconcileMerge, openRecovery,
 } = {}) {
   const task = await load(pool, taskId);
   const identity = binding(task, { allowCandidate: true });
@@ -64,6 +64,11 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
   if (result.status === 'released' && task.payload?.director_request === true) {
     const reconcile = reconcileMerge ?? (await import('./verified-merge-reconciliation.js')).reconcileVerifiedMerge;
     try {
+      const {initialObservation}=await import('./managed-initial-observation.js');
+      if(initialObservation(task)){
+        const recover=openRecovery??(await import('./managed-coding-open-pr-recovery.js')).recoverOpenPrCandidateExit;
+        return {...result,delivery:await recover({pool,taskId})};
+      }
       const delivery = await reconcile({ pool, taskId, managedDelivery: true, freshExit });
       return { ...result, delivery };
     } catch (error) {

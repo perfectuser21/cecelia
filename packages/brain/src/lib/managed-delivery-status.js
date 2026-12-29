@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { binding, identityFields } from './managed-coding-exit-identity.js';
 import { ACTIVE_CLAIM_SQL, MANAGED_CONFLICT_SQL, MANAGED_DELIVERY_RETRY_LIMIT,
   OPEN_RECOVERY_SQL } from './managed-delivery-recovery.js';
-import { currentRunDeferredSql, hasAuthorizedRunBudget } from './managed-delivery-run-budget.js';
+import { relevantRejectionSql, currentRunDeferredSql, hasAuthorizedRunBudget } from './managed-delivery-run-budget.js';
 
 const scoped = currentRunDeferredSql('e','t',"t.payload->>'current_run_id'");
 
@@ -32,10 +32,11 @@ const evidence = `
     SELECT count(*) FILTER (WHERE event_type='managed_delivery_deferred')::int AS deferred_count,
       count(*) FILTER (WHERE event_type='managed_delivery_deferred' AND (${scoped}))::int AS scoped_deferred_count,
       bool_or(event_type='managed_delivery_rejected') AS rejected,
+      bool_or(${relevantRejectionSql('e','t')}) AS scoped_rejected,
       (array_agg(payload->>'code' ORDER BY event_type='managed_delivery_rejected' DESC, created_at DESC)
         FILTER (WHERE event_type IN ('managed_delivery_deferred','managed_delivery_rejected')))[1] AS reason,
       (array_agg(payload->>'code' ORDER BY event_type='managed_delivery_rejected' DESC, created_at DESC)
-        FILTER (WHERE event_type='managed_delivery_rejected' OR (event_type='managed_delivery_deferred' AND (${scoped}))))[1] AS scoped_reason,
+        FILTER (WHERE ${relevantRejectionSql('e','t')} OR (event_type='managed_delivery_deferred' AND (${scoped}))))[1] AS scoped_reason,
       bool_or(${OPEN_RECOVERY_SQL}) AS pending_attempt
     FROM task_events e WHERE task_id=t.id AND event_type IN
       ('managed_delivery_deferred','managed_delivery_rejected','managed_delivery_recovery_attempt')
@@ -114,7 +115,7 @@ function describe(row, processState) {
   if (!row.candidate_matches) {
     return result('needs_attention', 'CANDIDATE_UNCONFIRMED', '核对原认领、运行和交付候选');
   }
-  if (row.rejected) return result('needs_attention', reason ?? 'DELIVERY_REJECTED',
+  if (row.run_budget_authorized ? row.scoped_rejected : row.rejected) return result('needs_attention', reason ?? 'DELIVERY_REJECTED',
     '由原负责人核对候选、合并状态及必需检查');
   if (retry_exhausted) return result('needs_attention', reason ?? 'RETRY_LIMIT',
     '验收次数已用尽，核实原单交付证据及授权');
@@ -137,7 +138,7 @@ export async function attachManagedDelivery(pool, tasks, { inspect = false } = {
     const task = targets.get(row.id);
     const processState = await observe(pool, row, inspect);
     if(processState==='exited'&&row.receipt&&row.candidate_matches&&row.open_run
-      &&(row.deferred_count!==row.scoped_deferred_count||row.lease_status==='absent')) {
+      &&(row.rejected!==row.scoped_rejected||row.deferred_count!==row.scoped_deferred_count||row.lease_status==='absent')) {
       row.run_budget_authorized=await hasAuthorizedRunBudget(pool,row.id,row.payload?.current_run_id);
       if(row.lease_status==='absent'&&row.receipt)row.no_lease_resume_authorized=row.run_budget_authorized;
     }
