@@ -36,7 +36,7 @@ touch_signal_files() {
     local wt_path="$1"
     [[ -d "$wt_path" ]] || return 0
     # touch .dev-mode* 和 .dev-lock* 文件更新 mtime
-    find "$wt_path" -maxdepth 1 \( -name '.dev-mode*' -o -name '.dev-lock*' \) -exec touch {} \; 2>/dev/null || true
+    find "$wt_path" -maxdepth 1 \( -name '.dev-mode*' -o -name '.dev-lock*' \) -exec touch -c {} \; 2>/dev/null || true
 }
 
 echo "[heartbeat-guardian] 启动，light_file=${LIGHT_FILE}" >&2
@@ -59,10 +59,10 @@ while true; do
     CONSECUTIVE_MISS=0
 
     # touch light file 本身
-    touch "$LIGHT_FILE" 2>/dev/null || true
+    touch -c "$LIGHT_FILE" 2>/dev/null || true
 
     # 解析 worktree_path 并 touch 信号文件
-    wt_path="$(get_worktree_path "$LIGHT_FILE")"
+    wt_path="$(get_worktree_path "$LIGHT_FILE")" || continue
     if [[ -n "$wt_path" && -d "$wt_path" ]]; then
         touch_signal_files "$wt_path"
         echo "[heartbeat-guardian] 续期 mtime: ${wt_path}" >&2
