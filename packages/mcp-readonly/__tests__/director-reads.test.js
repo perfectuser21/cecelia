@@ -20,6 +20,26 @@ function fixture() {
   return { get, project, task, call };
 }
 
+it('自动化拒绝保留直接调用的既有错误文本和分类代码', async () => {
+  const { task, call } = fixture();
+  const sha = 'a'.repeat(40);
+  const merge = { head_sha: sha, merge_sha: sha, pr_number: 42 };
+  const candidate = { schema_version: 1, stage: 'candidate', task_id, actor: 'owner',
+    repo: 'perfectuser21/cecelia', pr_number: 42, pr_state: 'OPEN', merged: false,
+    pr_url: 'https://github.com/perfectuser21/cecelia/pull/42', head_sha: sha };
+  const base = { ...row, payload: {}, result: { ship_candidate: candidate },
+    director_merge: { ...merge, automation_allowed: true } };
+  for (const [item, automation, code] of [
+    [{ ...base, payload: { director_request: true } }, merge, 'AUTOMATION_POLICY_RESTRICTED'],
+    [{ ...base, director_merge: merge }, merge, 'AUTOMATION_NOT_AUTHORIZED'],
+    [base, { ...merge, pr_number: 43 }, 'CANDIDATE_MISMATCH'],
+  ]) {
+    task.mockResolvedValueOnce(item);
+    await expect(call('get_task_result', { ...ref, automation: { ...automation, director_sha: sha } }))
+      .rejects.toMatchObject({ message: '无法按指定候选自动读取', code });
+  }
+});
+
 it('按项目授权后分页，不泄漏负载或其他部门记录', async () => {
   const { call, project, get } = fixture();
   get.mockResolvedValueOnce([row, row]);
