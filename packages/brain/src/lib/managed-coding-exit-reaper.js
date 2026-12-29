@@ -1,7 +1,11 @@
 import { reconcileManagedCodingExit } from './managed-coding-exit-reconcile.js';
 import { createPastRunReaper } from './managed-coding-past-runs.js';
-import { currentRunDeferredSql, hasAuthorizedRunBudget } from './managed-delivery-run-budget.js';
+import { relevantRejectionSql, currentRunDeferredSql, hasAuthorizedRunBudget } from './managed-delivery-run-budget.js';
 
+const initial = `(tasks.payload#>>'{director_coding_scope,resolver}'='director-cecelia-f1-v1'
+ AND tasks.payload#>>'{director_coding_scope,status}'='frozen'
+ AND tasks.result#>>'{ship_candidate,evidence,0,result}'='OBSERVED'
+ AND NOT EXISTS(SELECT 1 FROM task_events x WHERE x.task_id=tasks.id AND x.event_type='managed_workspace_resume_reserved'))`;
 const globalBudget = `(SELECT COUNT(*) FROM task_events e WHERE e.task_id=tasks.id
   AND e.event_type='managed_delivery_deferred') < 10
   AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=tasks.id
@@ -15,7 +19,8 @@ export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodi
   return async pool => {
     await reapPast(pool);
     const { rows } = await pool.query(`
-      SELECT id, claimed_at::text AS claimed_at, payload->>'current_run_id' AS current_run_id,
+      SELECT id, EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=tasks.id
+          AND e.event_type='managed_delivery_rejected') AS has_rejection, ${initial} AS first_observation, claimed_at::text AS claimed_at, payload->>'current_run_id' AS current_run_id,
         (${globalBudget}) AS global_budget_available,
         EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=tasks.id
           AND r.run_id=tasks.payload->>'current_run_id'
@@ -42,7 +47,7 @@ export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodi
         )
         AND claimed_at < NOW() - interval '2 minutes'
         AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=tasks.id
-          AND e.event_type='managed_delivery_rejected')
+          AND ${relevantRejectionSql('e','tasks')} AND NOT COALESCE((${initial} AND e.payload->>'code'='VERIFIED_MERGE_EVIDENCE_INVALID'),false))
         AND ((${globalBudget}) OR (
           tasks.result->'ship_candidate' IS NOT NULL
           AND (SELECT count(*) FROM task_events a WHERE a.task_id=tasks.id AND a.event_type='managed_workspace_resume_reserved'
@@ -59,8 +64,13 @@ export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodi
     cursor = rows.length === 10 ? rows.at(-1) : null;
     for (const row of rows) {
       try {
-        if(!row.global_budget_available&&!await hasAuthorizedRunBudget(pool,row.id,row.current_run_id))continue;
+        if((!row.global_budget_available||(row.has_rejection&&!row.first_observation))&&!await hasAuthorizedRunBudget(pool,row.id,row.current_run_id))continue;
         if (row.delivery_pending) {
+          if(row.first_observation){
+            const recoverFirst=openRecovery??(await import('./managed-coding-open-pr-recovery.js')).recoverOpenPrCandidateExit;
+            await recoverFirst({pool,taskId:row.id});
+            continue;
+          }
           const resume = recover ?? (await import('./verified-merge-reconciliation.js')).reconcileVerifiedMerge;
           try { await resume({ pool, taskId: row.id, managedDelivery: true }); }
           catch(error) {

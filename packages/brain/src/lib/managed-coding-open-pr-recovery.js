@@ -1,3 +1,5 @@
+import { initialObservation, verifyInitialExit } from './managed-initial-observation.js';
+import { readManagedPrResumeGithub } from './managed-pr-resume-github.js';
 import { isDeepStrictEqual } from 'node:util';
 import { binding, identityFields } from './managed-coding-exit-identity.js';
 import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js';
@@ -11,7 +13,7 @@ import { transaction as defaultTransaction } from '../execution-directory/store.
 const absent=()=>({status:'unconfirmed'});
 const uuid=value=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value??'');
 async function snapshot(db,taskId,lock=false) {
- const {rows}=await db.query(`SELECT t.id,t.task_type,t.status,t.executor_kind,t.claimed_by,t.claimed_at::text AS claimed_at,
+ const {rows}=await db.query(`SELECT t.id,t.project_id,t.task_type,t.status,t.executor_kind,t.claimed_by,t.claimed_at::text AS claimed_at,
    t.payload,t.result,t.pr_url,t.blocked_reason,t.blocked_at,t.blocked_until,
    r.context->'coding_launch' AS coding_launch,r.result->'managed_coding_exit' AS receipt,r.result AS run_result,
    ${workspaceInspectLaunchSql('t','r',"(r.context->'coding_launch')")} AS workspace_resume_inspect
@@ -41,7 +43,7 @@ function samePr(pr,candidate,branch) {
  return pr?.url===candidate.pr_url&&pr.state==='OPEN'&&pr.headRefOid===candidate.head_sha
   &&pr.headRefName===branch&&pr.baseRefName==='main'&&pr.isCrossRepository===false&&!pr.mergeCommit&&!pr.mergedAt;
 }
-async function currentSafety(db,task,identity) {
+async function currentSafety(db,task,identity,initial) {
  const {rows}=await db.query(`SELECT 1 FROM tasks t WHERE t.id=$1 AND t.status='in_progress'
   AND t.claimed_by=$2 AND t.claimed_at=$3::timestamptz AND t.payload->>'current_run_id'=$4
   AND t.blocked_reason IS NULL AND t.blocked_at IS NULL AND t.blocked_until IS NULL
@@ -58,15 +60,15 @@ async function currentSafety(db,task,identity) {
     AND NOT EXISTS(SELECT 1 FROM task_events outcome WHERE outcome.task_id=u.task_id
       AND outcome.event_type IN ('managed_pr_update_verified','managed_pr_update_rejected') AND outcome.payload->>'action_id'=u.payload->>'action_id'))
   AND EXISTS(SELECT 1 FROM task_events x WHERE x.task_id=t.id AND x.event_type='managed_coding_exit_reconciled' AND x.payload=$5::jsonb)
-  AND EXISTS(SELECT 1 FROM task_events d JOIN task_events a ON a.task_id=d.task_id AND a.event_type='managed_delivery_recovery_attempt'
+  AND ($6::boolean OR EXISTS(SELECT 1 FROM task_events d JOIN task_events a ON a.task_id=d.task_id AND a.event_type='managed_delivery_recovery_attempt'
     AND a.payload->>'attempt_id'=d.payload->>'attempt_id' WHERE d.task_id=t.id AND d.event_type='managed_delivery_deferred'
     AND d.payload->>'code'='VERIFIED_MERGE_GITHUB_PENDING' AND a.payload->>'run_id'=$4
     AND a.payload->>'claimer'=$2 AND (a.payload->>'claim_epoch')::timestamptz=$3::timestamptz
-    AND a.payload->>'head_sha'=t.result#>>'{ship_candidate,head_sha}')`,[task.id,task.claimed_by,task.claimed_at,identity.run_id,task.receipt]);
+    AND a.payload->>'head_sha'=t.result#>>'{ship_candidate,head_sha}'))`,[task.id,task.claimed_by,task.claimed_at,identity.run_id,task.receipt,initial]);
  return rows.length===1;
 }
 
-export async function recoverOpenPrCandidateExit({pool,taskId,expected},{inspect=inspectManagedCodingRun,readPr=readCompletionPr,emit,transaction=defaultTransaction}={}) {
+export async function recoverOpenPrCandidateExit({pool,taskId,expected},{inspect=inspectManagedCodingRun,readPr=readCompletionPr,readRemote=readManagedPrResumeGithub,emit,transaction=defaultTransaction}={}) {
  if(!uuid(taskId))return absent();
  try {
   const first=await snapshot(pool,taskId),identity=binding(first,{allowCandidate:true});
@@ -85,6 +87,8 @@ export async function recoverOpenPrCandidateExit({pool,taskId,expected},{inspect
   const prUrl=`https://github.com/perfectuser21/cecelia/pull/${first.result.ship_candidate.pr_number}`;
   const before=await readPr(prUrl);
   if(!samePr(before,first.result.ship_candidate,identity.branch))return absent();
+  const initial=initialObservation(first);
+  const remote=initial?await readRemote(initial):null;
   const events=[];
   const result=await transaction(pool,async db=>{
    const gate=await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('headed_task_owner:'||$1::text,0)) AS acquired WHERE current_setting('transaction_isolation')='read committed'",[taskId]);
@@ -95,18 +99,22 @@ export async function recoverOpenPrCandidateExit({pool,taskId,expected},{inspect
    const prLock=await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('managed_pr_update:'||$1::text,0)) AS acquired",
     [`${identity.repo}:${current.result.ship_candidate.pr_number}`]);
    if(prLock.rows[0]?.acquired!==true)return absent();
-   if(!await currentSafety(db,current,identity))return absent();
+   if(!await currentSafety(db,current,identity,Boolean(initial)))return absent();
+   let capability;
+   if(initial) capability=await verifyInitialExit(db,current,remote,readRemote);
+   else {
    const manifest=await readManagedWorkspaceResumeReservation(db,taskId,identity.run_id);
    if(!manifest||!['managed-workspace-resume/v2','managed-workspace-resume/v3'].includes(manifest.schema_version)
     ||manifest.claimed_by!==current.claimed_by)return absent();
-   const capability=await readManagedPrCandidateCapability(db,taskId,identity.run_id);
+   capability=await readManagedPrCandidateCapability(db,taskId,identity.run_id);
    if(!capability?.candidate||capability.candidate.head_sha!==current.result.ship_candidate.head_sha
     ||capability.candidate.pr_url!==current.result.ship_candidate.pr_url)return absent();
+   }
    const [latest,signed]=await Promise.all([readPr(prUrl),inspect({pool:db,...identity})]);
    if(!samePr(latest,current.result.ship_candidate,identity.branch)||!isDeepStrictEqual(before,latest)
     ||signed?.schema_version!=='fleet-coding-inspect/v1'||signed.status!=='exited'
     ||!identityFields.every(key=>signed[key]===identity[key])||signed.exit_code!==receipt.exit_code
-    ||(signed.signal??null)!==current.receipt.signal||!await currentSafety(db,current,identity))return absent();
+    ||(signed.signal??null)!==current.receipt.signal||!await currentSafety(db,current,identity,Boolean(initial)))return absent();
    const finished=await finishRun({runId:identity.run_id,status:'failed',exitCode:receipt.exit_code,
     artifacts:current.run_result?.artifacts,error:'managed_coding_worker_exited',result:{managed_coding_exit:current.receipt}},
    {pool:db,strict:true,emit:async(...args)=>events.push(args)});
@@ -121,6 +129,9 @@ export async function recoverOpenPrCandidateExit({pool,taskId,expected},{inspect
     pr_number:capability.candidate.pr_number,pr_url:capability.candidate.pr_url,head_sha:capability.candidate.head_sha,
     candidate_sha256:capability.candidate.candidate_sha256,exit_code:receipt.exit_code};
    await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_open_pr_exit_blocked',$2)",[taskId,event]);
+   if(initial)await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_initial_pr_archived',$2)",
+    [taskId,{...event,schema_version:'managed-initial-pr-archive/v1',candidate:current.result.ship_candidate,
+     rejection:capability.rejection,route_id:current.payload.routing_receipt_id,remote}]);
    return {status:'blocked',event};
   });
   if(result.status==='blocked')for(const args of events) {
@@ -158,7 +169,7 @@ export async function readOpenPrExitHistory(pool,taskId) {
    AND (r.result#>>'{managed_coding_exit,claimed_at}')::timestamptz=(e.payload->>'claim_epoch')::timestamptz
    AND r.result->'exit_code'=e.payload->'exit_code'
    AND EXISTS(SELECT 1 FROM task_events x WHERE x.task_id=e.task_id AND x.event_type='managed_coding_exit_reconciled' AND x.payload=r.result->'managed_coding_exit')
-   AND EXISTS(SELECT 1 FROM task_events x WHERE x.task_id=e.task_id AND x.event_type='managed_pr_candidate_recorded'
+   AND EXISTS(SELECT 1 FROM task_events x WHERE x.task_id=e.task_id AND x.event_type IN ('managed_pr_candidate_recorded','managed_initial_pr_archived')
     AND x.payload->>'run_id'=r.run_id AND x.payload->>'candidate_sha256'=e.payload->>'candidate_sha256'
     AND (x.payload->>'claim_epoch')::timestamptz=(e.payload->>'claim_epoch')::timestamptz)
    ORDER BY e.created_at,e.id`,[taskId]);

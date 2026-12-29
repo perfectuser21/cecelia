@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { binding, identityFields, load } from './managed-coding-exit-identity.js';
 
 export async function reconcileManagedCodingExit({ pool, taskId }, {
-  inspect, finishRun, emit, transaction, reconcileMerge,
+  inspect, finishRun, emit, transaction, reconcileMerge, openRecovery,
 } = {}) {
   const task = await load(pool, taskId);
   const identity = binding(task, { allowCandidate: true });
@@ -24,7 +24,7 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
     const gate = await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('headed_task_owner:' || $1::text,0)) AS acquired WHERE current_setting('transaction_isolation')='read committed'", [taskId]);
     if (gate.rows[0]?.acquired !== true) return { status: 'conflict' };
     const current = await load(db, taskId, true);
-    if (!current || !isDeepStrictEqual(binding(current, { allowCandidate: true }), identity)
+    if (!current || current.project_id !== task.project_id || !isDeepStrictEqual(binding(current, { allowCandidate: true }), identity)
       || current.claimed_by !== task.claimed_by || current.claimed_at !== task.claimed_at
       || !isDeepStrictEqual(current.payload, task.payload)
       || !isDeepStrictEqual(current.result, task.result)) return { status: 'changed' };
@@ -64,6 +64,11 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
   if (result.status === 'released' && task.payload?.director_request === true) {
     const reconcile = reconcileMerge ?? (await import('./verified-merge-reconciliation.js')).reconcileVerifiedMerge;
     try {
+      const {initialObservation}=await import('./managed-initial-observation.js');
+      if(initialObservation(task)){
+        const recover=openRecovery??(await import('./managed-coding-open-pr-recovery.js')).recoverOpenPrCandidateExit;
+        return {...result,delivery:await recover({pool,taskId})};
+      }
       const delivery = await reconcile({ pool, taskId, managedDelivery: true, freshExit });
       return { ...result, delivery };
     } catch (error) {

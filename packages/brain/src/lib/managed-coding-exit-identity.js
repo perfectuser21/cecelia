@@ -22,7 +22,7 @@ export function launchIdentity(task, runId, launch, {allowWorkspaceInspect=false
 
 export async function load(pool, taskId, lock = false) {
   const { rows } = await pool.query(`
-    SELECT t.id,t.task_type,t.status,t.executor_kind,t.claimed_by,t.claimed_at::text AS claimed_at,
+    SELECT t.id,t.project_id,t.task_type,t.status,t.executor_kind,t.claimed_by,t.claimed_at::text AS claimed_at,
       t.payload,t.result,r.result->'artifacts' AS artifacts,r.context->'coding_launch' AS coding_launch,
       ${workspaceInspectLaunchSql('t','r',"(r.context->'coding_launch')")} AS workspace_resume_inspect
     FROM tasks t JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'

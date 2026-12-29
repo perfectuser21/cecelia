@@ -35,11 +35,10 @@ function approved(input) {
  return {intent,report};
 }
 
-async function verifyOperatorReview(db,input,intent,review) {
- const {rows}=await db.query("SELECT result->'ship_candidate' AS candidate FROM tasks WHERE id=$1",[input.task_id]);
- const candidate=rows[0]?.candidate;
- if(rows.length!==1||!Array.isArray(candidate?.evidence)||!candidate.evidence.some(item=>item?.sha256===review.report_sha256
-  &&item.verifier===review.verifier&&item.head_sha===intent.head_sha&&item.base_sha===intent.main_sha&&item.result===review.verdict))fail();
+async function verifyOperatorReview(db,input,intent,review,options) {
+ const {readManagedPrReviewCompletion}=await import('./managed-pr-review.js');
+ const completed=await readManagedPrReviewCompletion(db,input.task_id,input.run_id,{...options,mergeReview:review});
+ if(!completed||completed.candidate_sha256!==intent.candidate_sha256||completed.report_sha256!==review.report_sha256)fail();
 }
 
 export async function lockManagedPrOriginal(db,input) {
@@ -112,7 +111,7 @@ export async function mergeManagedPr({pool,input},options={}) {
    const actionId=previous.rows[0].payload.action_id,status=await readManagedPrMergeStatus(db,{taskId:input.task_id,actionId});
    await db.query('COMMIT');return status;}
   const first=await ready(db,input.task_id,input.run_id,readinessOptions);if(!matches(intent,first))fail();
-  await verifyOperatorReview(db,input,intent,report.independent_review);
+  await verifyOperatorReview(db,input,intent,report.independent_review,readinessOptions);
   const reservation={schema_version:'managed-pr-merge-reserved/v1',action_id:randomUUID(),task_id:input.task_id,run_id:input.run_id,
    claimed_by:input.claimer,claim_epoch:input.claim_epoch,authority_id:input.authority_id,authority_actor:input.authority_claimer,
    authority_epoch:input.authority_epoch,head_sha:intent.head_sha,main_sha:intent.main_sha,request_sha256:requestHash,
@@ -122,7 +121,7 @@ export async function mergeManagedPr({pool,input},options={}) {
   await db.query('BEGIN');await acquire();
   const latest=await ready(db,input.task_id,input.run_id,readinessOptions);
   if(!matches(intent,latest)||!isDeepStrictEqual(first.required_checks,latest.required_checks))fail();
-  await verifyOperatorReview(db,input,intent,report.independent_review);
+  await verifyOperatorReview(db,input,intent,report.independent_review,readinessOptions);
   await acquire(); // Recheck both leases and stop immediately before the one-shot request.
   let merged;try {merged=await submit({repo:intent.repo,pr:intent.pr_number,head:intent.head_sha},githubOptions);}
   catch {await db.query('ROLLBACK');return {status:'pending',action_id:reservation.action_id};}

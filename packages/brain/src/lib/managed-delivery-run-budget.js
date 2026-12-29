@@ -43,3 +43,27 @@ export async function hasAuthorizedRunBudget(db,taskId,runId) {
   return ['managed-workspace-resume/v2','managed-workspace-resume/v3'].includes(manifest?.schema_version);
  } catch {return false;}
 }
+
+// 仅首轮观察归档与独立接续预约共同指向的同一拒绝可以按历史处理。
+export function relevantRejectionSql(e,t) {
+ return `(${e}.event_type='managed_delivery_rejected' AND NOT COALESCE((
+  ${e}.payload->>'code'='VERIFIED_MERGE_EVIDENCE_INVALID'
+  AND NOT (${currentRunDeferredSql(e,t,`${t}.payload->>'current_run_id'`)})
+  AND 1=(SELECT count(*) FROM task_events archive
+    JOIN task_events activation ON activation.task_id=archive.task_id AND activation.event_type='managed_workspace_resume_reserved'
+    JOIN task_events attempted ON attempted.task_id=archive.task_id AND attempted.event_type='managed_delivery_recovery_attempt'
+    WHERE archive.task_id=${e}.task_id AND archive.event_type='managed_initial_pr_archived'
+     AND archive.payload->>'schema_version'='managed-initial-pr-archive/v1'
+     AND archive.payload->>'rejection'=${e}.payload->>'attempt_id'
+     AND archive.payload->>'claimed_by'=${t}.claimed_by
+     AND archive.payload->>'route_id'=${t}.payload->>'routing_receipt_id'
+     AND attempted.payload->>'attempt_id'=archive.payload->>'rejection'
+     AND attempted.payload->>'run_id'=archive.payload->>'run_id'
+     AND attempted.payload->>'head_sha'=archive.payload->>'head_sha'
+     AND activation.payload->>'initial_candidate_sha256'=archive.payload->>'candidate_sha256'
+     AND activation.payload#>>'{manifest,schema_version}'='managed-workspace-resume/v2'
+     AND activation.payload#>>'{manifest,old_run_id}'=archive.payload->>'run_id'
+     AND activation.payload#>>'{manifest,old_checkout_head}'=archive.payload->>'head_sha'
+     AND activation.payload#>>'{manifest,pr,url}'=archive.payload->>'pr_url')
+ ),false))`;
+}
