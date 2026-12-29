@@ -24,7 +24,7 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
     const gate = await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('headed_task_owner:' || $1::text,0)) AS acquired WHERE current_setting('transaction_isolation')='read committed'", [taskId]);
     if (gate.rows[0]?.acquired !== true) return { status: 'conflict' };
     const current = await load(db, taskId, true);
-    if (!current || !isDeepStrictEqual(binding(current, { allowCandidate: true }), identity)
+    if (!current || current.project_id !== task.project_id || !isDeepStrictEqual(binding(current, { allowCandidate: true }), identity)
       || current.claimed_by !== task.claimed_by || current.claimed_at !== task.claimed_at
       || !isDeepStrictEqual(current.payload, task.payload)
       || !isDeepStrictEqual(current.result, task.result)) return { status: 'changed' };
