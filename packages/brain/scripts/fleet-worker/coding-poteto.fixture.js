@@ -50,6 +50,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
   let scopeAuthority = true, scopedAuthority = null;
   let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: claimOwner };
   let binding = { base_repo: job.repo, branch: job.branch };
+  if (hostReview) Object.assign(binding, { model: 'gpt-6.1-terra', reasoning_effort: 'medium' });
   const brain = createServer((req,res)=>{
     if(brainHandler)return brainHandler(req,res);
     if(hostShipping&&req.method==='PATCH'){let body='';req.on('data',x=>body+=x);return req.on('end',()=>{
