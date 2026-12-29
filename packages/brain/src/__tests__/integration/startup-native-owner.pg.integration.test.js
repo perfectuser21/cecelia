@@ -25,7 +25,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   fixture = await taskLeaseFixture();
   pool = fixture.pool;
-  await pool.query(`ALTER TABLE tasks ADD COLUMN created_at timestamptz DEFAULT now(), ADD COLUMN project_id uuid;
+  await pool.query(`ALTER TABLE tasks ADD COLUMN created_at timestamptz DEFAULT now();
     CREATE TABLE work_routing_receipts(id uuid, task_id uuid, source text, source_id text)`);
   database.query.mockImplementation(pool.query.bind(pool));
   database.connect.mockImplementation(pool.connect.bind(pool));
