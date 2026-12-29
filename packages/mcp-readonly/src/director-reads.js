@@ -88,6 +88,7 @@ const verifiedExitFields = z.object({
   signal: z.enum(['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGILL', 'SIGTRAP', 'SIGABRT', 'SIGBUS', 'SIGFPE',
     'SIGKILL', 'SIGUSR1', 'SIGSEGV', 'SIGUSR2', 'SIGPIPE', 'SIGALRM', 'SIGTERM', 'SIGXCPU', 'SIGXFSZ']).nullable(),
   candidate_registered: z.boolean(),
+  pr_resume_scope: z.enum(['frozen_f1', 'not_frozen', 'unavailable']).optional().catch(undefined),
 });
 
 function blockedDiagnostic(row) {
@@ -102,6 +103,7 @@ function blockedDiagnostic(row) {
       ...(exit.success && {
         exit_code: exit.data.exit_code, signal: exit.data.signal,
         recovery: missing ? 'candidate_missing' : 'candidate_review_required',
+        ...(missing && exit.data.pr_resume_scope && { pr_resume_scope: exit.data.pr_resume_scope }),
       }),
     } };
   }

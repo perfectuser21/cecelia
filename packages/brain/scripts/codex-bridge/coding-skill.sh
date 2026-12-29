@@ -453,14 +453,8 @@ prepare_f1_scope_policy() {
             export TMPDIR="${WORKTREE_BASE%/}/.scope-tmp"
             if [[ ! -d "$TMPDIR" ]]; then mkdir -m 700 "$TMPDIR" || return 1; fi
             [[ ! -L "$TMPDIR" && "$(cd "$TMPDIR" && pwd -P)" == "$TMPDIR" ]] || return 1
-            if ! prepare_managed_pstack_source; then
-                echo "coding_pstack_source_unavailable" >&2
-                return 1
-            fi
-            if ! prepare_managed_skill_mirror; then
-                echo "coding_skill_mirror_unavailable" >&2
-                return 1
-            fi
+            prepare_managed_pstack_source || { echo "coding_pstack_source_unavailable" >&2; return 1; }
+            prepare_managed_skill_mirror || { echo "coding_skill_mirror_unavailable" >&2; return 1; }
             DEV_SKILL_PATH="${WORKTREE_BASE%/}/.managed-skills/.claude/skills/dev/SKILL.md"
             shell_path=''
             for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash /usr/bin/bash /bin/bash; do
@@ -481,6 +475,17 @@ coding_task_scope_context() {
         if [[ -n "$BOUND_RUN" ]] && jq -e '.payload.base_repo == "perfectuser21/cecelia" or .payload.base_repo == "https://github.com/perfectuser21/cecelia"' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
             echo '固定原稿镜像只读，使用 PATH 中的新版 bash，外层系统 /bin/bash 不使用 heredoc。使用 HOME="$PSTACK_HOME" bash <dev目录>/scripts/read-poteto-play.sh 读取固定模式和剧本；仅此命令更换 HOME，Git 与 PR 命令沿用原 HOME。'
             echo '/deslop 原稿位于 cursor-team-kit/skills/deslop/SKILL.md；使用 GIT_NO_LAZY_FETCH=1 git -C "$PSTACK_HOME/.local/share/pstack-upstream-20261108" show "<固定版本>:cursor-team-kit/skills/deslop/SKILL.md"。'
+            local project route
+            if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && project=$(jq -er 'select(.payload.director_request == true) | .project_id | strings | select(test("^[a-f0-9-]{36}$"))' <<< "$TASK_SNAPSHOT"); then
+                printf '调查同项目退出时只读 GET $BRAIN_API_URL/api/brain/tasks/<被查任务ID>?director_project=%s 的 managed_coding_exit。不得索取或转传内部密钥。gh 报错记录 TLS 或 HTTP 类别，勿仅凭 auth status 判断令牌失效。\n' "$project"
+                if [[ "${MANAGED_CECELIA_RESUME:-}" != true ]] && jq -e '.status == "in_progress" and .result.ship_candidate == null' <<< "$TASK_SNAPSHOT" >/dev/null; then
+                    route="/api/brain/tasks/$TASK_ID/managed-pr-observation?run_id=$BOUND_RUN"
+                    printf '受管 Director 原单首次登记候选需要 ship_candidate。登记 PLAY 并开 PR 后，在写入 pr_url 前 GET $BRAIN_API_URL%s，保存原始响应至 TMPDIR 内独立文件。\n' "$route"
+                    echo '先核对服务端 OPEN 观察与原单、运行、claimed_by、仓库、分支、基线、PR 和本地 HEAD 一致，git status --porcelain 为空且执行权仍有效。缺证、越域或冲突即停。'
+                    echo '仅在尚无候选时用以下 jq 过滤器生成原单 PATCH 请求体并读回确认。--arg path 传原件绝对路径，--arg sha 传原件 SHA256。观察不授予写域、恢复、重派或合并权限，不得代签。按原剧本另行独立核验，凭实证补齐验收项、终态和交接。'
+                    printf '{result:{ship_candidate:{schema_version:1,stage:"candidate",task_id,current_run_id:.run_id,actor,repo,branch,pr_number,pr_url,head_sha,pr_state,merged:false,recorded_at:(now|todateiso8601),facts:["Brain 核验开放 PR"],evidence:[{path:$path,sha256:$sha,command:"GET %s",result:"OBSERVED"}],dod_evidence:{}}}}\n' "$route"
+                fi
+            fi
         fi
         if jq -e '.payload.director_coding_scope.domain_version == 1' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
             echo '本单使用服务端冻结的受限写域。只可变更下列精确文件或目录内的文件；公共版本声明不在本单写域。若任务需要域外变更，停止并报告范围不足。'

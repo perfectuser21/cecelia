@@ -148,6 +148,17 @@ it('受管原运行只读核实唯一开放候选，拒绝跨运行、身份变�
   expect(response.status).toBe(200);
   expect(response.body).toEqual({task_id:id,run_id:run,actor:input.claimer,repo,branch:identity.branch,
     pr_number:42,pr_url:pr.html_url,head_sha:head,base_sha:base,pr_state:'OPEN'});
+  expect(response.headers['cache-control']).toBe('no-store');
+  fetchFn.mockRejectedValueOnce(Error('private-fixture-secret'));
+  const denied=await read(run);
+  expect(denied.status).toBe(409);
+  expect(denied.body).toEqual({error:'managed_pr_observation_unconfirmed'});
+  state.running=false;
+  expect((await read(run)).status).toBe(409);
+  state.running=true;
+  pr.base.sha='e'.repeat(40);
+  expect((await read(run)).status).toBe(409);
+  pr.base.sha=base;
   pr.head.repo.full_name='other/fork';
   expect((await read(run)).status).toBe(409);
   pr.head.repo.full_name=repo;

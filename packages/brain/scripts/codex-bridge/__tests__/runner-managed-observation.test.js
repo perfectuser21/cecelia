@@ -24,6 +24,9 @@ function prompt({ payload, result, env } = {}) {
 it('受管原单可经 Brain 只读核验 PR，给出的 jq 仅生成观察证据', () => {
   const output = prompt();
   expect(output).toContain(route);
+  expect(output).toContain('首次登记候选');
+  expect(output).toContain('独立核验');
+  expect(output).toContain('交接');
   expect(output).toContain('git status --porcelain');
   expect(output).toContain('不得代签');
   expect(output).not.toContain('private-fixture-value');
