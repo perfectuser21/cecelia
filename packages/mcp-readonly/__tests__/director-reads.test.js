@@ -459,30 +459,39 @@ it.each([
   expect((await call('get_task_result',ref)).task.reason).toBe('reason_unavailable');
 });
 
+function readExit(fields) {
+  const { task, call } = fixture();
+  task.mockResolvedValueOnce({ ...row, status: 'blocked', task_type: 'codex_dev',
+    blocked_reason: 'managed_coding_worker_exited',
+    managed_coding_exit: { state: 'verified_exited', exit_code: 1, signal: null, candidate_registered: false, ...fields } });
+  return call('get_task_result', ref);
+}
+
 it.each([
   [false, 1, null, 'candidate_missing', 'verify_candidate_registration', ['ship_candidate']],
   [true, 143, 'SIGTERM', 'candidate_review_required', 'review_execution_evidence', []],
 ])('已核实退出仅公开安全字段并按候选登记状态 %s 指引恢复', async (
   candidate_registered, exit_code, signal, recovery, next_step, evidence_missing,
 ) => {
-  const { task, call } = fixture();
-  task.mockResolvedValueOnce({ ...row, status: 'blocked', task_type: 'codex_dev',
-    blocked_reason: 'managed_coding_worker_exited',
-    managed_coding_exit: { state: 'verified_exited', exit_code, signal, candidate_registered, stderr: '机密' } });
-  const data = await call('get_task_result', ref);
+  const data = await readExit({ exit_code, signal, candidate_registered, stderr: '机密' });
   expect(data.task.diagnostic).toEqual({
     stage: 'worker_execution', exit_code, signal, recovery, next_step, evidence_missing,
   });
   expect(JSON.stringify(data)).not.toContain('机密');
 });
 
+it.each([
+  [false, 'not_frozen', 'not_frozen'], [false, 'frozen_f1', 'frozen_f1'], [false, 'unavailable', 'unavailable'],
+  [true, 'frozen_f1', undefined], [false, '机密', undefined],
+])('仅在缺候选时投影固定范围预检值 %s %s', async (candidate_registered, pr_resume_scope, expected) => {
+  const { diagnostic } = (await readExit({ candidate_registered, pr_resume_scope })).task;
+  expect(diagnostic.exit_code).toBe(1);
+  expect(diagnostic.pr_resume_scope).toBe(expected);
+});
+
 it.each([{ exit_code: 0 }, { exit_code: '1' }, { signal: 'SIGSECRET' }, { candidate_registered: 'false' }])(
   '退出字段异常时保持旧版诊断 %j', async patch => {
-    const { task, call } = fixture();
-    task.mockResolvedValueOnce({ ...row, status: 'blocked', task_type: 'codex_dev',
-      blocked_reason: 'managed_coding_worker_exited',
-      managed_coding_exit: { state: 'verified_exited', exit_code: 1, signal: null, candidate_registered: false, ...patch } });
-    expect((await call('get_task_result', ref)).task.diagnostic).toEqual({
+    expect((await readExit(patch)).task.diagnostic).toEqual({
       stage: 'worker_execution', next_step: 'review_execution_evidence', evidence_missing: [],
     });
   },

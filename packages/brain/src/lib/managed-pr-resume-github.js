@@ -32,7 +32,7 @@ async function validateTrees(repo,head,files,read) {
   }
  }
 }
-async function snapshot({repo,branch,base,scope},read) {
+async function openPull({repo,branch},read) {
  const owner=repo.split('/')[0];
  const [refResult,mainResult,pulls]=await Promise.all([
   read(`repos/${repo}/git/ref/heads/${branch}`),read(`repos/${repo}/branches/main`),
@@ -47,6 +47,10 @@ async function snapshot({repo,branch,base,scope},read) {
   ||pr.html_url!==`https://github.com/${repo}/pull/${pr.number}`||pr.head?.ref!==branch||pr.head?.sha!==head
   ||pr.head?.repo?.full_name!==repo||pr.base?.ref!=='main'||typeof pr.base?.sha!=='string'||!sha.test(pr.base.sha)||pr.base?.repo?.full_name!==repo
   ||!Number.isSafeInteger(pr.changed_files)||pr.changed_files<1||pr.changed_files>=3000)fail();
+ return {head,main,pr};
+}
+async function snapshot({repo,branch,base,scope},read) {
+ const {head,main,pr}=await openPull({repo,branch},read);
  const [headAncestor,mainAncestor,comparison,fileRows,prBaseAncestor]=await Promise.all([
   read(`repos/${repo}/compare/${base}...${head}`),read(`repos/${repo}/compare/${base}...${main}`),
   read(`repos/${repo}/compare/${main}...${head}`),pages(read,`repos/${repo}/pulls/${pr.number}/files?`,30),
@@ -72,12 +76,12 @@ export async function verifyManagedPrResumeGithub(input,read,{includePrBase=fals
  const first=await snapshot(input,read),second=await snapshot(input,read);if(!isDeepStrictEqual(first,second))fail();
  const {pr_base_sha,...result}=first;return includePrBase?{...result,pr_base_sha}:result;
 }
-export async function readManagedPrResumeGithub(input,options={}) {
+async function githubReader(options) {
  if((process.env.NODE_ENV==='test'||process.env.VITEST||process.env.NODE_TEST_CONTEXT)&&(!options.tokenFn||!options.fetchFn))fail();
  const {tokenFn,fetchFn=globalThis.fetch}=options;
  const resolveToken=tokenFn??(await import('../github-credentials.js')).resolveGitHubToken;
  const token=await resolveToken();if(!token)fail();
- return verifyManagedPrResumeGithub(input,async endpoint=>{
+ return async endpoint=>{
   const target=new URL(`https://api.github.com/${endpoint}`);
   const response=await fetchFn(target,{method:'GET',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token}`}});
   if(!response.ok)fail();const link=response.headers?.get('link');let next=false;
@@ -87,5 +91,24 @@ export async function readManagedPrResumeGithub(input,options={}) {
    if(entry) {const nextUrl=new URL(entry[1]),expected=new URL(target);expected.searchParams.set('page',String(Number(target.searchParams.get('page'))+1));if(nextUrl.href!==expected.href)fail();next=true;}
   }
   return {data:await response.json(),next};
- },{includePrBase:options.includePrBase===true});
+ };
+}
+export async function readManagedPrResumeGithub(input,options={}) {
+ return verifyManagedPrResumeGithub(input,await githubReader(options),{includePrBase:options.includePrBase===true});
+}
+
+// 串行原运行只能读取 PR 身份。此结果不含文件、恢复清单或写入许可。
+export async function observeSerialPull({repo,branch,base},options={}) {
+ if(repo!=='perfectuser21/cecelia'||!/^cp-[A-Za-z0-9._-]{1,120}$/.test(branch)||!sha.test(base))fail();
+ const read=await githubReader(options);
+ const observe=async()=>{
+  const {head,main,pr}=await openPull({repo,branch},read);
+  if(main!==base||pr.base.sha!==base||head===base)fail();
+  return {number:pr.number,url:pr.html_url,head};
+ };
+ const first=await observe();
+ const {data}=await read(`repos/${repo}/compare/${base}...${first.head}`);
+ if(data?.base_commit?.sha!==base||data.merge_base_commit?.sha!==base||data.status!=='ahead'
+   ||!isDeepStrictEqual(first,await observe()))fail();
+ return first;
 }
