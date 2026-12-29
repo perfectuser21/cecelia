@@ -6,6 +6,10 @@ const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const receiptId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const sha = /^[a-f0-9]{40}$/;
 const fields = ['mode', 'project-id', 'task-id', 'pr-number', 'head-sha', 'merge-sha', 'director-sha'];
+const safeErrors = { AUTOMATION_NOT_AUTHORIZED: '未获自动读取授权。',
+  AUTOMATION_POLICY_RESTRICTED: '任务策略限制自动读取。',
+  CANDIDATE_MISMATCH: '指定候选与已授权候选不匹配。',
+  DIRECTOR_VERSION_MISMATCH: 'Director 运行版本不匹配。' };
 
 function readTarget(args) {
   const options = Object.fromEntries(fields.map(name => [name, { type: 'string', multiple: true }]));
@@ -26,6 +30,16 @@ function matches(actual, expected) {
 
 function receipt(rpc, { project_id, task_id, automation }) {
   const content = rpc?.result?.content;
+  if (rpc?.jsonrpc === '2.0' && rpc.id === 1 && !('error' in rpc) && rpc.result?.isError === true &&
+      Array.isArray(content) && content.length === 1 && content[0]?.type === 'text') {
+    let code;
+    try { code = JSON.parse(content[0].text)?.code; } catch { /* 统一处理未知响应 */ }
+    if (typeof code === 'string' && Object.hasOwn(safeErrors, code)) {
+      const error = new Error(safeErrors[code]);
+      error.code = code;
+      throw error;
+    }
+  }
   if (rpc?.jsonrpc !== '2.0' || rpc.id !== 1 || 'error' in rpc || rpc.result?.isError ||
       !Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text') {
     throw new Error('无有效 MCP 结果');
@@ -57,7 +71,12 @@ export async function readDirectorResult(argv, env = process.env, request = fetc
     });
     if (response.status !== 200) throw new Error('读取失败');
     return receipt(await response.json(), target);
-  } catch {
+  } catch (error) {
+    if (typeof error?.code === 'string' && Object.hasOwn(safeErrors, error.code)) {
+      const safe = new Error(safeErrors[error.code]);
+      safe.code = error.code;
+      throw safe;
+    }
     throw new Error('无法核实授权读取，请检查访问权限、候选和实际部署版本');
   }
 }
@@ -65,9 +84,10 @@ export async function readDirectorResult(argv, env = process.env, request = fetc
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     process.stdout.write(JSON.stringify(await readDirectorResult(process.argv.slice(2))) + '\n');
-  } catch {
-    process.stderr.write('未取得授权自动化投递回执。需提供 DIRECTOR_MCP_URL、DIRECTOR_ACCESS_SESSION 和参数 ' +
-      '--mode authorized_automation --project-id UUID --task-id UUID --pr-number N --head-sha SHA --merge-sha SHA --director-sha SHA\n');
+  } catch (error) {
+    const message = typeof error?.code === 'string' && Object.hasOwn(safeErrors, error.code)
+      ? `${error.code}: ${safeErrors[error.code]}` : '无法核实授权读取，请检查访问权限、候选和实际部署版本。';
+    process.stderr.write('未取得授权自动化投递回执。' + message + '\n');
     process.exitCode = 1;
   }
 }

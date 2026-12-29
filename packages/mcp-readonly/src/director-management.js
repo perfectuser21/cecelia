@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { commerceReads, isCommerce } from './director-commerce.js';
 import { z } from 'zod';
 import { projectTools } from './director-projects.js';
-import { readTools } from './director-reads.js';
+import { DirectorReadError, readTools } from './director-reads.js';
 import { writeTools } from './director-writes.js';
 
 const uuid = z.string().uuid();
@@ -83,7 +83,15 @@ export function registerManagement(server, registry) {
       try {
         const result = await run(inputSchema.parse(args));
         return { content: [{ type: 'text', text: JSON.stringify(result) }] };
-      } catch {
+      } catch (error) {
+        const messages = { AUTOMATION_NOT_AUTHORIZED: '未获自动读取授权。',
+          AUTOMATION_POLICY_RESTRICTED: '任务策略限制自动读取。',
+          CANDIDATE_MISMATCH: '指定候选与已授权候选不匹配。',
+          DIRECTOR_VERSION_MISMATCH: 'Director 运行版本不匹配。' };
+        if (!write && name === 'get_task_result' && error instanceof DirectorReadError &&
+            Object.hasOwn(messages, error.code)) {
+          return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: error.code, message: messages[error.code] }) }] };
+        }
         const text = write ? '未确认操作结果，请先回查项目或任务，不要自动重试。' : '无法读取，请核对归属和 Brain 状态。';
         return { isError: true, content: [{ type: 'text', text }] };
       }
