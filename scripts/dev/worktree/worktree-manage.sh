@@ -405,7 +405,7 @@ main() {
             echo ""
             echo "用法:"
             echo "  worktree-manage.sh create <task-name>         创建新 worktree"
-            echo "  worktree-manage.sh init-or-check <task-name>  确保在 worktree（engine-worktree skill 入口）"
+            echo "  worktree-manage.sh init-or-check <task-name>  确保在 worktree"
             echo "  worktree-manage.sh list                       列出所有 worktree"
             echo "  worktree-manage.sh remove <branch>            移除指定 worktree"
             echo "  worktree-manage.sh cleanup                    清理已合并的 worktree"

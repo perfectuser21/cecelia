@@ -249,7 +249,7 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
   catch{console.error('managed_shipping_unconfirmed');process.exitCode=1;}
 }
 
-export async function attachManagedReview({output,root,api,taskId,runId,owner,trusted,waitBudgetMs=600000,pollMs=5000}) {
+export async function attachManagedReview({output,api,taskId,runId,owner,trusted,waitBudgetMs=600000,pollMs=5000}) {
   const sha=/^[a-f0-9]{64}$/,oid=/^[a-f0-9]{40}$/,uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   const fail=()=>{throw Error('managed_review_unconfirmed');};let fd,request;
   try{fd=fs.openSync(output,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);const st=fs.fstatSync(fd);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||st.size>1024)fail();const raw=fs.readFileSync(fd,'utf8');request=JSON.parse(raw);let compact='',quoted=false,escaped=false;for(const ch of raw){if(quoted){compact+=ch;if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')quoted=false;}else if(ch==='"'){quoted=true;compact+=ch;}else if(!/\s/.test(ch))compact+=ch;}if(compact!==JSON.stringify(request))fail();}
@@ -307,30 +307,33 @@ export async function attachManagedReview({output,root,api,taskId,runId,owner,tr
       ||typeof permit.expires_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(permit.expires_at)||!Number.isFinite(Date.parse(permit.expires_at))||Date.parse(permit.expires_at)<=Date.now()||permit.model!=='gpt-6.1-terra'||permit.effort!=='medium'||typeof permit.verifier!=='string'||!permit.verifier.trim()||permit.verifier===owner||!['PASS','PASS+NOTES'].includes(permit.verdict)
       ||!Array.isArray(permit.criteria)||!permit.criteria.length||new Set(permit.criteria).size!==permit.criteria.length||!permit.criteria.every(x=>initial.result?.coding_pathway_selection?.acceptance?.includes(x)))fail();
     const current=await read(capUrl);if(JSON.stringify(canonicalObservation(current))!==JSON.stringify(canonicalObservation(cap))||hash((await taskRead()).result?.ship_candidate)!==old.candidate_sha256)fail();
-    // The fixed recorder compares report base with GitHub's PR base; never rewrite a stale base.
     if(old.pr_base_sha!==request.base)fail();
     const report=path.join(runDirectory,`.managed-pr-review-${permit.report_sha256}.txt`);let reportFd,bytes;
     try{reportFd=fs.openSync(report,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);const st=fs.fstatSync(reportFd);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||(st.mode&0o777)!==0o400||st.size>1048576)fail();bytes=fs.readFileSync(reportFd);if(createHash('sha256').update(bytes).digest('hex')!==permit.report_sha256)fail();}
     finally{if(reportFd!==undefined)fs.closeSync(reportFd);}
-    const skill=path.join(root,'.managed-skills/.claude/skills/engine-ship/SKILL.md'),helper=path.join(path.dirname(skill),'scripts/record-candidate.py');
-    if(fs.realpathSync(skill)!==skill||fs.realpathSync(helper)!==helper)fail();
-    const staging=fs.mkdtempSync(path.join(runDirectory,'.managed-review-facts-')),facts=path.join(staging,'facts.json');
-    const data={facts:['native subagent review'],evidence:[{path:report,sha256:permit.report_sha256,command:'native subagent review',result:permit.verdict,verifier:permit.verifier,head_sha:request.head,base_sha:request.base}],dod_evidence:Object.fromEntries(permit.criteria.map(x=>[x,permit.report_sha256]))};
-    let result;
-    try{fs.writeFileSync(facts,JSON.stringify(data)+'\n',{flag:'wx',mode:0o600});if(Date.parse(permit.expires_at)<=Date.now())fail();recording=true;result=await boundedReadProcess('python3',[helper,'--loaded-skill',skill,'--task-id',taskId,'--repo',request.repo,'--pr',String(request.pr),'--head',request.head,'--actor',owner,'--facts-file',facts,'--dev-mode',path.join(process.env.CODEX_PROJECT_ROOT,`.dev-mode.${trusted.branch}`),'--brain-url',api],{timeout:Math.min(120000,remaining()),signal:controller.signal,cwd:process.env.CODEX_PROJECT_ROOT});}
-    finally{fs.rmSync(staging,{recursive:true,force:true});}
+    const command='native subagent review';
+    const evidence={path:report,sha256:permit.report_sha256,command,result:permit.verdict,verifier:permit.verifier,head_sha:request.head,base_sha:request.base};
+    if(!Array.isArray(candidate.facts)||!Array.isArray(candidate.evidence)||Date.parse(permit.expires_at)<=Date.now())fail();
+    const updated={...candidate,recorded_at:new Date().toISOString(),
+      facts:candidate.facts.includes(command)?candidate.facts:[...candidate.facts,command],evidence:[...candidate.evidence,evidence],
+      dod_evidence:{...candidate.dod_evidence,...Object.fromEntries(permit.criteria.map(x=>[x,permit.report_sha256]))}};
+    if(!Object.entries(candidate.dod_evidence??{}).every(([key,value])=>updated.dod_evidence[key]===value))fail();
+    recording=true;
+    let response;
+    try {
+      response=await fetch(`${api}/api/brain/tasks/${taskId}`,{method:'PATCH',headers:{'content-type':'application/json'},
+        body:JSON.stringify({result:{ship_candidate:updated}}),redirect:'error',
+        signal:AbortSignal.any([controller.signal,AbortSignal.timeout(Math.min(120000,remaining()))])});
+    } catch { /* 回执丢失时只读确认，不重发。 */ }
+    if(response?.status>=400&&response.status<500)fail();
     if(controller.signal.aborted)fail();
     while(Date.now()<deadline&&!controller.signal.aborted){const next=await taskRead(),c=next.result?.ship_candidate;
       if(c&&hash(c)!==old.candidate_sha256){const proof=await read(capUrl),p=proof?.candidate;
         if(proof?.schema_version!=='managed-candidate-patch/v1'||proof.task_id!==taskId||proof.run_id!==runId||proof.claimed_by!==owner||proof.claim_epoch!==trusted.claim_epoch||p?.repo!==request.repo||p.branch!==trusted.branch||p.pr_number!==request.pr||p.pr_url!==trusted.pr_url||p.head_sha!==request.head||p.main_sha!==request.base||p.pr_base_sha!==old.pr_base_sha||p.candidate_sha256!==hash(c)
-          ||Object.keys(candidate).some(k=>!['facts','evidence','dod_evidence','recorded_at'].includes(k)&&JSON.stringify(canonicalObservation(candidate[k]))!==JSON.stringify(canonicalObservation(c[k])))
-          ||Object.keys(c).some(k=>!Object.hasOwn(candidate,k))||!Array.isArray(candidate.evidence)||!Array.isArray(c.evidence)||c.evidence.length!==candidate.evidence.length+1||!candidate.evidence.every((x,i)=>JSON.stringify(canonicalObservation(x))===JSON.stringify(canonicalObservation(c.evidence[i])))
-          ||!Array.isArray(candidate.facts)||!Array.isArray(c.facts)||JSON.stringify(c.facts)!==JSON.stringify(candidate.facts.includes('native subagent review')?candidate.facts:[...candidate.facts,'native subagent review'])
-          ||Object.keys(c.dod_evidence??{}).some(k=>!Object.hasOwn(candidate.dod_evidence??{},k)&&!permit.criteria.includes(k))||!Object.entries(candidate.dod_evidence??{}).every(([k,v])=>c.dod_evidence?.[k]===v)||JSON.stringify(canonicalObservation(c.evidence.at(-1)))!==JSON.stringify(canonicalObservation(data.evidence[0]))
-          ||!permit.criteria.every(x=>c.dod_evidence?.[x]===permit.report_sha256))fail();
+          ||p.candidate_sha256!==hash(updated))fail();
         if(hash((await taskRead()).result?.ship_candidate)!==p.candidate_sha256)fail();let checkFd;try{checkFd=fs.openSync(report,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);const st=fs.fstatSync(checkFd);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||(st.mode&0o777)!==0o400||st.size>1048576||createHash('sha256').update(fs.readFileSync(checkFd)).digest('hex')!==permit.report_sha256)fail();}finally{if(checkFd!==undefined)fs.closeSync(checkFd);}
         return {status:'review_attached',candidate_sha256:p.candidate_sha256};}
-      if(result.code===0)fail();await new Promise(resolve=>setTimeout(resolve,Math.min(pollMs,Math.max(0,deadline-Date.now()))));
+      if(response?.ok)fail();await new Promise(resolve=>setTimeout(resolve,Math.min(pollMs,Math.max(0,deadline-Date.now()))));
     }
     fail();
   } finally {if(monitor)clearInterval(monitor);controller.abort();}

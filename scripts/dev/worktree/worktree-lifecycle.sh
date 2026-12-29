@@ -141,7 +141,7 @@ _resolve_claude_session_id() {
     echo ""
 }
 
-# cmd_init_or_check — engine-worktree skill 调用入口
+# cmd_init_or_check — 已有工作树的归属检查
 # 已在 worktree → 补齐 .dev-lock；在主仓库 → 调 cmd_create
 cmd_init_or_check() {
     local task_name="${1:-}"
@@ -186,7 +186,7 @@ cmd_init_or_check() {
     current_branch=$(git rev-parse --abbrev-ref HEAD)
     if [[ "$git_dir" == *"worktrees"* ]]; then
         [[ ! "$current_branch" =~ ^cp- ]] && { echo "❌ 分支名不符合 cp-* 格式"; exit 1; }
-        echo "✅ engine-worktree 自检通过（已在 worktree）"
+        echo "✅ 工作树归属检查通过（已在 worktree）"
     else
         echo "✅ worktree 已创建（见上方路径）。脚本无法 cd 调用方进程——请调用方 cd 进该 worktree 后再继续。" >&2
     fi

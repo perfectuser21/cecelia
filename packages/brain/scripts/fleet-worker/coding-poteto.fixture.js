@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ const authModule = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
 const workspaceLock = '.claude/skills/.skills-source.json';
 const toonflowLock = '.claude/skills/skillsSource.json';
 const sum = bytes => createHash('sha256').update(bytes).digest('hex');
-export const fixtureSkill = 'fixed ship receipt\n';
+export const fixtureSkill = 'fixed dev instructions\n';
 const fixtureLoader = `
 import json, pathlib, subprocess, sys
 root, workspace = map(pathlib.Path, sys.argv[1:])
@@ -32,7 +32,7 @@ target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes((root / entry['source']).read_bytes())
 `;
 
-export async function fixture(run, { workspace = false, toonflow = false, registered = null, scoped = false, realRunner = false, hostShipping = false, hostReview = false, hostReviewReplay = false, hostRebind = null, jobOverrides = {}, claimOwner = 'brain-tick-7', scopeOverride, brainHandler, realSkillRoot, gitFixture } = {}) {
+export async function fixture(run, { workspace = false, toonflow = false, registered = null, scoped = false, realRunner = false, hostShipping = false, hostReview = false, hostReviewReplay = false, hostRebind = null, jobOverrides = {}, claimOwner = 'brain-tick-7', scopeOverride, brainHandler, gitFixture } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-production-launcher-')));
   const release = join(root,'release'), repo = join(root,'implementation'), worktrees = join(root,'worktrees');
   const account = join(root,'auth'), skills = join(root,'skills'), home = join(root,'home'), config = join(root,'authority');
@@ -120,11 +120,9 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
       files['scripts/ensure-skills-source.sh'] += `printf '%s' '${pstackLock}' > "$1/.claude/skills/dev/pstack.lock.json"\n`;
       const payloads = {'.claude/skills/dev/SKILL.md':'固定开发方法\n', '.claude/skills/dev/pstack.lock.json':pstackLock};
       if(hostShipping){
-        const recorder=`import sys,json,urllib.request,hashlib\na=dict(zip(sys.argv[1::2],sys.argv[2::2]));f=json.load(open(a['--facts-file']));f['evidence'][0]['sha256']=hashlib.sha256(open(f['evidence'][0]['path'],'rb').read()).hexdigest();p=json.load(open('${hostPr}'));c={'schema_version':1,'stage':'candidate','task_id':a['--task-id'],'current_run_id':'${job.run_id}','actor':a['--actor'],'repo':a['--repo'],'branch':p['branch'],'pr_number':p['number'],'pr_url':p['url'],'head_sha':a['--head'],'pr_state':'OPEN','merged':False,'recorded_at':'initial','facts':f['facts'],'dod_evidence':{},'evidence':f['evidence']};\nif f['dod_evidence']:\n old=json.load(urllib.request.urlopen(a['--brain-url']+'/api/brain/tasks/'+a['--task-id']))['result']['ship_candidate']; c={**old,'recorded_at':'updated','facts':old['facts']+f['facts'],'evidence':old['evidence']+f['evidence'],'dod_evidence':f['dod_evidence']}\nr=urllib.request.Request(a['--brain-url']+'/api/brain/tasks/'+a['--task-id'],data=json.dumps({'result':{'ship_candidate':c}}).encode(),headers={'Content-Type':'application/json'},method='PATCH');urllib.request.urlopen(r).read()\n`;
         const watcher=`#!${process.execPath}\nconst fs=require('fs'),p=JSON.parse(fs.readFileSync(${JSON.stringify(hostPr)})),merged=fs.existsSync(${JSON.stringify(hostMerged)}),context={owner:'perfectuser21',repo:'cecelia',number:p.number};let out;if(process.argv.includes('--status-only'))out={kind:'STATUS',rows:[merged?{kind:'merged',context,facts:{headRefOid:p.head,baseRefName:'main'}}:{kind:'open',context,facts:{headRefOid:p.head,mergeable:'MERGEABLE',isDraft:false},ci:{kind:'ci-clean'},threads:[]}]};else out={kind:'READY',scope:{kind:'single',pr:{kind:'ready-pr',context,proof:{mergeability:'clear',threads:[],ci:{kind:'ci-clean'},gate:{state:'OPEN',draft:'not-draft'}}}}};console.log(JSON.stringify(out));\n`;
-        Object.assign(payloads,{'.claude/skills/engine-ship/SKILL.md':'fixture', '.claude/skills/engine-ship/scripts/record-candidate.py':recorder,'.claude/skills/dev/scripts/watch-pr':watcher});
-        if(realSkillRoot){for(const key of Object.keys(payloads))if(key.startsWith('.claude/skills/engine-ship/'))delete payloads[key];const walk=(folder,prefix)=>{for(const entry of readdirSync(folder,{withFileTypes:true})){const file=join(folder,entry.name),name=prefix+'/'+entry.name;if(entry.isDirectory())walk(file,name);else if(entry.isFile())payloads[name]=readFileSync(file,'utf8');else throw Error('unsafe fixture skill entry');}};walk(join(realSkillRoot,'engine-ship'),'.claude/skills/engine-ship');}
-        for(const [name,data] of Object.entries(payloads).filter(([name])=>name.includes('engine-ship')||name.endsWith('watch-pr'))){const encoded=Buffer.from(data).toString('base64');files['scripts/ensure-skills-source.sh']+=`mkdir -p "$(dirname "$1/${name}")"; python3 -c 'import base64,sys;open(sys.argv[1],"wb").write(base64.b64decode(sys.argv[2]))' "$1/${name}" '${encoded}'\n`;}
+        Object.assign(payloads,{'.claude/skills/dev/scripts/watch-pr':watcher});
+        for(const [name,data] of Object.entries(payloads).filter(([name])=>name.endsWith('watch-pr'))){const encoded=Buffer.from(data).toString('base64');files['scripts/ensure-skills-source.sh']+=`mkdir -p "$(dirname "$1/${name}")"; python3 -c 'import base64,sys;open(sys.argv[1],"wb").write(base64.b64decode(sys.argv[2]))' "$1/${name}" '${encoded}'\n`;}
         files['scripts/ensure-skills-source.sh']+='chmod 755 "$1/.claude/skills/dev/scripts/watch-pr"\n';
       }
       git(skills,['init','-q','-b','main']); mkdirSync(join(skills,'distribution'));
@@ -143,7 +141,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
         exact_paths:['scripts/ci/__tests__/basic-workflow.test.mjs','scripts/ci/__tests__/basic-concurrency.test.mjs'],path_prefixes:['scripts/ci/__tests__/director-ci/'],...scopeOverride};
       binding = {...binding,director_request_id:scopedAuthority.request_id,director_coding_scope:scopedAuthority,depends_on:[]};
     }
-    const skillFiles = ['dev/SKILL.md', 'engine-ship/SKILL.md', 'engine-pr-watchdog/SKILL.md'];
+    const skillFiles = ['dev/SKILL.md'];
     let toonflowPin;
     if (toonflow || registered) {
       const writeSkillSource = (checkout, profile, marker) => {
@@ -216,12 +214,12 @@ else:
     if (workspace) {
       git(skills,['init','-q','-b','main']);
       mkdirSync(join(skills,'distribution'));
-      mkdirSync(join(skills,'engine-ship'));
+      mkdirSync(join(skills,'dev'));
       writeFileSync(join(skills,'distribution','skills_source.py'), fixtureLoader);
       writeFileSync(join(skills,'distribution','catalog.json'), JSON.stringify({version: 1, profiles:{coding:{files:[
-        { path:'engine-ship/SKILL.md', source:'engine-ship/SKILL.md', mode:'100644', sha256:sum(fixtureSkill) },
+        { path:'dev/SKILL.md', source:'dev/SKILL.md', mode:'100644', sha256:sum(fixtureSkill) },
       ]}}}));
-      writeFileSync(join(skills,'engine-ship','SKILL.md'), fixtureSkill);
+      writeFileSync(join(skills,'dev','SKILL.md'), fixtureSkill);
       writeFileSync(join(skills,'unrelated-private.md'), 'must not become readable to the model');
       git(skills,['add','.']);
       git(skills,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','-qm','pinned skills']);
@@ -341,8 +339,8 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
         git(family, ['clone', '-q', '--no-local', source, old]);
         const checkout = join(family, 'staged');
         git(family, ['clone', '-q', '--no-local', old, checkout]);
-        const selectedFile = 'engine-ship/SKILL.md';
-        const skill = 'newly pinned product ship receipt';
+        const selectedFile = 'dev/SKILL.md';
+        const skill = 'newly pinned product dev instructions';
         writeFileSync(join(checkout, selectedFile), skill);
         const catalogPath = join(checkout, 'distribution/catalog.json');
         const catalog = JSON.parse(readFileSync(catalogPath));

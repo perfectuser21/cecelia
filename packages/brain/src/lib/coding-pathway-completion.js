@@ -7,7 +7,7 @@ import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
 import { QA_STAGE_SEAL, readIndependentE2E, validNoChangeReadback } from './poteto-independent-e2e.js';
 import { investigationRevision } from './coding-investigation-contract.js';
-import { isPotetoPlaybook } from './poteto-playbooks.js';
+import { isPotetoPlaybook, nativeDelivery, nativeMutationError } from './poteto-playbooks.js';
 const revision = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
 const play = /^[a-z][a-z0-9-]{0,63}$/;
@@ -236,8 +236,7 @@ export function readTaskCodingSelection(task, { allowReleasedClaim = false } = {
   return allowReleasedClaim && task.claimed_by == null && RELAY_TERMINAL_STATUSES.includes(task.status) ? selection : null;
 }
 function validEvidence(evidence) {
-  return hasText(evidence?.ref)
-    && typeof evidence.sha256 === 'string' && digest.test(evidence.sha256);
+  return hasText(evidence?.ref) && typeof evidence.sha256 === 'string' && digest.test(evidence.sha256);
 }
 
 function matchesSelection(task, proof, selection, readback = false) {
@@ -247,7 +246,6 @@ function matchesSelection(task, proof, selection, readback = false) {
     && Boolean(task.id) && proof?.task_id === task.id
     && proof.playbook === selection.playbook && proof.source_revision === selection.source_revision;
 }
-
 function matchesCandidate(task, proof, actor) {
   const candidate = task.result?.ship_candidate;
   return candidate?.task_id === task.id && candidate?.stage === 'candidate'
@@ -255,19 +253,16 @@ function matchesCandidate(task, proof, actor) {
     && hasText(proof.pr_url) && proof.pr_url === candidate.pr_url
     && hasText(proof.actor) && proof.actor === actor && proof.actor === candidate.actor && Array.isArray(candidate.evidence);
 }
-
 function matchesArtifact(item, candidate) {
   return candidate.evidence.some(artifact => artifact?.path === item.ref
     && typeof artifact.sha256 === 'string' && artifact.sha256.toLowerCase() === item.sha256);
 }
-
 function coversFrozenAcceptance(task, proof) {
   const selection = readTaskCodingSelection(task);
   return matchesSelection(task, proof, selection) && proof.verdict === 'pass' && Array.isArray(proof.evidence)
     && proof.evidence.length === selection.acceptance.length
     && proof.evidence.every((item, index) => validEvidence(item) && item.criterion === selection.acceptance[index]);
 }
-
 function isEarlierCandidateHead(task, candidate, proof) {
   return proof?.task_id === task.id && proof.pr_url === candidate.pr_url && proof.actor === candidate.actor
     && typeof proof.head_sha === 'string' && revision.test(proof.head_sha) && proof.head_sha !== candidate.head_sha;
@@ -277,7 +272,6 @@ export function hasEarlierCodingPathwayVerification(task, candidate) {
   const proof = task.result?.[verificationKey];
   return isEarlierCandidateHead(task, candidate, proof) && coversFrozenAcceptance(task, proof);
 }
-
 function validFullVerification(task, selection = readTaskCodingSelection(task), readback = false) {
   const { [verificationKey]: proof, [selectionKey]: frozen, ship_candidate: candidate, [stageKey]: stage } = task.result ?? {};
   if (!matchesSelection(task, proof, selection, readback) || proof.verdict !== 'pass' || !Array.isArray(proof.evidence)
@@ -291,6 +285,9 @@ function validFullVerification(task, selection = readTaskCodingSelection(task), 
   return matchesCandidate(task, proof, selection.actor) && proof.evidence.every(item => matchesArtifact(item, candidate));
 }
 
+export function readNativeDelivery(task) {
+  return nativeDelivery(task, readTaskCodingSelection(task, {allowReleasedClaim:true}));
+}
 export function hasCompleteCodingPathwayEvidence(task) {
   if (usesShippingEvidence(task.result)) return readShippingEvidence(task)?.pending_criteria.length === 0;
   return validFullVerification(task);
@@ -310,7 +307,6 @@ function validStageVerification(task, selection = readTaskCodingSelection(task))
   return isDeepStrictEqual(criteria, accepted) && isDeepStrictEqual(proof.pending_criteria, pending)
     && proof.evidence.every(item => validEvidence(item) && posix.isAbsolute(item.ref) && matchesArtifact(item, candidate));
 }
-
 function preservesStageEvidence(previous, next) {
   const identity = ['task_id', 'actor', 'playbook', 'source_revision', 'pr_url'];
   if (!identity.every(key => previous[key] === next[key]) || !Array.isArray(previous.evidence)
@@ -318,7 +314,6 @@ function preservesStageEvidence(previous, next) {
   const evidence = new Map(next.evidence.map(item => [item.criterion, item]));
   return previous.evidence.every(item => isDeepStrictEqual(item, evidence.get(item?.criterion)));
 }
-
 export function codingPathwayCandidateVerification(task) {
   const selection = readTaskCodingSelection(task);
   if (validFullVerification(task, selection)) return task.result[verificationKey];
@@ -342,6 +337,8 @@ export function codingPathwayReadbackTerminalStatus(task, taskId) {
 
 export function assessCodingCompletion(task, status, { readback = false, durablePostMerge = false, terminal } = {}) {
   if (requiresDirectorRead(task) && (status !== 'completed' || !usesShippingEvidence(task.result))) return {code:'DIRECTOR_PR_REQUIRED',error:'读取合同需要合并证据'};
+  const native = readNativeDelivery(task);
+  if (native && status === 'completed') return native;
   const selection = readTaskCodingSelection(task, { allowReleasedClaim: readback });
   if (!selection) {
     return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '开发任务完成前须在原单登记 Poteto PLAY、版本和验收标准' };
@@ -383,7 +380,7 @@ export function codingPathwayMutationError(task, patch, status) {
 
   if (task.payload?.delivery_scope === 'pr_only' && Object.hasOwn(patch, 'ship_terminal'))
     return {code:'SHIP_TERMINAL_RESERVED', error:'仅交 PR 的回执由 Brain 读回 GitHub 后记录'};
-  const reserved = managedCiRecoveryMutationError(patch);
+  const reserved = managedCiRecoveryMutationError(patch) ?? nativeMutationError(task,patch,status);
   if (reserved) return reserved;
   const old = task.result ?? {};
   if ((old.director_delivery || old.director_runtime || old.verified_merge_reconciliation?.direct) && ['handoff','ship_terminal'].some(key => Object.hasOwn(patch,key) && !isDeepStrictEqual(patch[key],old[key]))) return {code:'DIRECTOR_DELIVERY_IMMUTABLE',error:'已验收的交付回执不可修改'};
@@ -468,6 +465,8 @@ export function requiresIndependentReview(task) {
 
 export function independentBase(task) {
   if (usesShippingEvidence(task.result)) return readShippingEvidence(task)?.base;
+  const native = readNativeDelivery(task);
+  if (native) return native.base;
   const proof = task.result?.independent_e2e;
   if (task.task_type !== 'dev' || !managedRepositories.supportsOrdinaryManagedCoding(proof?.repo)) return task.payload?.base_sha;
   return task.result?.[QA_STAGE_SEAL]?.base ?? proof.comparisons?.[0]?.base?.revision ?? proof.base?.revision ?? proof.base;

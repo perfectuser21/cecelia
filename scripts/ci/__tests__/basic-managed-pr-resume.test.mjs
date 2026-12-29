@@ -176,7 +176,7 @@ function assertNativeDelivery(prompt) {
   assert.doesNotMatch(prompt, /autonomous-run|autopilot-full|沿用已登记的 PLAY|从缺失证据继续|OPEN 时修复|合并后读回目标分支和约定结果再结单/);
   assert.match(prompt, /coding_pathway_selection/);
   assert.doesNotMatch(prompt, /双版实测|独立评审|不得代验/);
-  assert.doesNotMatch(prompt, /Babysit drive|scripts\/watch-pr|用 engine-ship 将/);
+  assert.doesNotMatch(prompt, /Babysit drive|scripts\/watch-pr|engine-(?:ship|pr-watchdog|worktree)/);
   assert.doesNotMatch(prompt, /ship_candidate\.evidence|dod_evidence/);
 }
 

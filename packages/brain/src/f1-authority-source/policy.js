@@ -26,6 +26,7 @@ export const F1_POLICY_PATHS = Object.freeze([
   'packages/brain/src/workflow-authoring/fixed-git-source.js',
   'packages/brain/scripts/sync-steps-from-workspace.mjs',
   'packages/brain/src/lib/coding-pathway-completion.js',
+  'packages/brain/src/lib/poteto-playbooks.js',
   'packages/brain/src/lib/task-type-registry.js',
 ]);
 export const F1_SUPPORT_PATHS = Object.freeze([

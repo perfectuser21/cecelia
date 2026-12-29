@@ -7,14 +7,14 @@ const task={
   id:'0ff14eb1-c75d-4dfb-8f90-6d173a149ff0',task_type:'dev',executor_kind:'headed-session',claimed_by:'owner',status:'in_progress',
   payload:{repo:'cecelia',branch:'cp-demo',base_sha:base,work_kind:'coding_mutation',headed_manual:'true',
     routing_receipt_id:'70e4dc66-7577-428d-979e-00650e9f7316'},pr_url:url,
-  result:{actor:'owner',facts:['运行基线和候选'],head_sha:head,evidence:[
+  result:{pr_url:url,actor:'owner',facts:['运行基线和候选'],head_sha:head,evidence:[
     {verifier:'reviewer',base_sha:base,head_sha:head,path:url+'#issuecomment-123',command:'npm test',result:'PASS'}]},
 };
 const pr={url,baseRefName:'main',headRefName:'cp-demo',isCrossRepository:false,state:'MERGED',headRefOid:head,
   baseRefOid:base,mergeCommit:{oid:merge},mergedAt:'2026-12-28T00:00:00Z'};
 const read=async args=>args[0]==='pr'?[{bucket:'pass'}]:args[1].includes('/compare/')?{status:'identical',ancestor:merge}:{base};
 const run=(input=task,data=pr)=>verifyTaskCompletionPr(input,{},{
-  readPr:async()=>data,verifyDelivery:(t,p,_,b)=>checkCodingDelivery(t,p,read,b)});
+  verifyDirector:async()=>null,readPr:async()=>data,verifyDelivery:(t,p,_,b)=>checkCodingDelivery(t,p,read,b)});
 describe('P-Stack 原生交付记录',()=>{
   it('无二次评分表，按真实 PR 对应的提交和基线读回',async()=>{
     expect(await run()).toMatchObject({url,headSha:head,mergedAt:pr.mergedAt});

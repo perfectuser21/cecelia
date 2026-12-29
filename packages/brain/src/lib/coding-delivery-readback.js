@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { independentBase } from './coding-pathway-completion.js';
+import { independentBase, readNativeDelivery } from './coding-pathway-completion.js';
 import managed from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 
 const run = promisify(execFile);
@@ -28,12 +28,13 @@ export function checksPass(checks) {
 }
 
 export async function checkCodingDelivery(task, pr, read = readGitHub, verifiedBase = independentBase(task)) {
-  const repo = task.payload?.base_repo ?? task.result?.ship_candidate?.repo;
+  const native = readNativeDelivery(task);
+  const repo = native?.repo ?? task.payload?.base_repo ?? task.result?.ship_candidate?.repo;
   if (!managed.FULL_REPO.test(repo ?? '')) return 'pr_identity_mismatch';
   const branch = managed.codingBaseBranch(repo)
     ?? await read(['api', `repos/${repo}`, '--jq', '.default_branch | @json']);
   if (!managed.validBaseBranch(branch)) return 'pr_upstream_unavailable';
-  const head = task.result?.ship_candidate?.head_sha ?? task.result?.coding_pathway_verification?.head_sha;
+  const head = native?.head_sha ?? task.result?.ship_candidate?.head_sha ?? task.result?.coding_pathway_verification?.head_sha;
   const merge = pr.mergeCommit?.oid;
   if (!pr.baseRefName || !pr.headRefName || typeof pr.isCrossRepository !== 'boolean'
     || !sha.test(merge ?? '') || !sha.test(pr.headRefOid ?? '')) return 'pr_upstream_unavailable';

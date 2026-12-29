@@ -276,7 +276,7 @@ describe('正式 Poteto Launcher',()=>{
     }, {scoped});
   });
   registeredProductCases(fixture, launchPoteto);
-  it('Toonflow 正式 Shell 首轮使用产品锁的 dev、ship 和 Watchdog，子 shell 能验证隔离源', async () => {
+  it('Toonflow 正式 Shell 首轮使用产品锁的 dev，子 shell 能验证隔离源', async () => {
     await fixture(async ({requestFile,options,repo,worktrees,modelOutput,skills,skillFiles}) => {
       const prepareProduct = () => ({ root:worktrees, repository:repo });
       expect(await launchPoteto(requestFile,{...options,prepareProduct})).toBe(0);
@@ -457,7 +457,7 @@ describe('正式 Poteto Launcher',()=>{
         expect(args.find(arg => arg.startsWith('permissions='))).toContain(`${JSON.stringify(skills)}="deny"`);
         expect(args.find(arg => arg.startsWith('permissions='))).toContain(`${JSON.stringify(adapter)}="read"`);
         expect(bootstrapStatus).toBe(0);
-        expect(readFileSync(join(cwd, '.claude/skills/engine-ship/SKILL.md'), 'utf8')).toBe(fixtureSkill);
+        expect(readFileSync(join(cwd, '.claude/skills/dev/SKILL.md'), 'utf8')).toBe(fixtureSkill);
         expect(existsSync(join(skillsSource, 'unrelated-private.md'))).toBe(false);
         expect(existsSync(join(skillsSource, '.git/objects/info/alternates'))).toBe(false);
         expect(readFileSync(join(skillsSource, '.git/HEAD'), 'utf8').trim()).toBe(skillsRevision);

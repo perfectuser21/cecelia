@@ -12,9 +12,9 @@ const receiptKeys = ['code','exit_code','repo','pr','head','base','development_r
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-function headedTask(task) {
+export function headedTask(task) {
   const {payload} = task;
-  return task.task_type === 'dev' && task.executor_kind === 'headed-session'
+  return Boolean(payload) && task.task_type === 'dev' && task.executor_kind === 'headed-session'
     && payload.work_kind === 'coding_mutation' && payload.headed_manual === 'true'
     && payload.current_run_id == null && (payload.mode == null || payload.mode === 'headed')
     && typeof payload.routing_receipt_id === 'string' && uuid.test(payload.routing_receipt_id);

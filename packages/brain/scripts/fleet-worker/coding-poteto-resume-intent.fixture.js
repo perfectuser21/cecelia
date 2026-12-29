@@ -9,7 +9,7 @@ import {fixture} from './coding-poteto.fixture.js';
 const git=(repo,...args)=>execFileSync('/usr/bin/git',['-C',repo,...args],{encoding:'utf8'}).trim();
 
 // Runs the fixed launcher against a local Git transport and isolated Brain/GitHub protocol fixture.
-export async function withLegacyRunnerIntent(consume,{review=false,reviewReplay=false,rebind=null,expectNoIntent=false,jobOverrides={},claimOwner='brain-tick-7',claimEpoch='2026-12-27T00:00:00.000Z',scopeOverride,brainHandler,realSkillRoot,gitFixture,prepare,onStarted,onStop,timeoutMs=20000}={}) {
+export async function withLegacyRunnerIntent(consume,{review=false,reviewReplay=false,rebind=null,expectNoIntent=false,jobOverrides={},claimOwner='brain-tick-7',claimEpoch='2026-12-27T00:00:00.000Z',scopeOverride,brainHandler,gitFixture,prepare,onStarted,onStop,timeoutMs=20000}={}) {
  let captured;
  await fixture(async ({requestFile,release,options,modelOutput,worktrees,job,getBinding,setWorkspaceResume,setWorkspaceShipping,getHostResult,setHostStop})=>{
   const filename=join(dirname(fileURLToPath(import.meta.url)),'coding-poteto.cjs'),legacy=new Module(filename);legacy.filename=filename;legacy.paths=Module._nodeModulePaths(dirname(filename));
@@ -33,6 +33,6 @@ export async function withLegacyRunnerIntent(consume,{review=false,reviewReplay=
    captured=await consume({bytes,intent,intentSha256,job,head,main,base,claimEpoch,oldRun,old,scope,reservation,taskSnapshot,runRoot,requestFile,getHostResult});
   } finally {if(onStop)await onStop();else setHostStop();const code=await pending;assert.equal(code,1);}
   const result=getHostResult(),log=fs.readFileSync(join(runRoot,'runner.log'),'utf8');assert(fs.existsSync(modelOutput));assert.equal(result.merged,false);assert.equal(result.calls,0);if(!brainHandler){if(review||rebind)assert(Object.keys(result.candidate.dod_evidence).length>0);else assert.deepEqual(result.candidate.dod_evidence,{});assert(log.includes('coding_delivery_unconfirmed'));}assert.equal(git(old,'rev-parse','HEAD'),head);
- },{scoped:true,hostShipping:true,hostReview:review,hostReviewReplay:reviewReplay,hostRebind:rebind,jobOverrides,claimOwner,scopeOverride,brainHandler,realSkillRoot,gitFixture});
+ },{scoped:true,hostShipping:true,hostReview:review,hostReviewReplay:reviewReplay,hostRebind:rebind,jobOverrides,claimOwner,scopeOverride,brainHandler,gitFixture});
  return captured;
 }

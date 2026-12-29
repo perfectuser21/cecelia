@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { headedTask } from './shipping-evidence.js';
 import { createRequire } from 'node:module';
 
 const { current, previous } = createRequire(import.meta.url)('./pstack-releases.json');
@@ -10,4 +12,53 @@ export function pinnedRelease(revision) {
 
 export function isPotetoPlaybook(name) {
   return name === 'figure-it-out' || (typeof name === 'string' && Object.hasOwn(current.playbooks, name));
+}
+
+const repositories = ['cecelia','zenithjoy-workspace','zenithjoy-skills'];
+const priorDelivery = [
+  'ship_candidate','ship_terminal','coding_pathway_verification','coding_pathway_stage_verification',
+  'qa_stage_seal','independent_e2e','coding_pathway_qa_failure','workspace_protected_delivery_failure',
+];
+const text = value => typeof value === 'string' && Boolean(value.trim());
+const sha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+
+function ordinaryHeadedTask(task) {
+  const {payload, result} = task;
+  return headedTask(task) && repositories.includes(payload.repo)
+    && (payload.director_request == null || payload.director_request === false) && payload.director_read_policy == null
+    && (payload.registered_coding == null || payload.registered_coding === false)
+    && !payload.map_scope?.includes?.('toonflow_managed_coding')
+    && !priorDelivery.some(key => Object.hasOwn(result ?? {}, key));
+}
+
+// 独立核验与实跑记录留在原单。GitHub 的分支和实际合并状态由完成入口读取。
+export function nativeDelivery(task, selection) {
+  const {payload, result} = task;
+  if (!ordinaryHeadedTask(task) || !result || !['in_progress','completed'].includes(task.status)) return null;
+  const {actor, head_sha, facts, evidence, pr_url} = result;
+  const repo = 'perfectuser21/' + payload.repo;
+  const prefix = `https://github.com/${repo}/pull/`;
+  if (!text(actor) || (actor !== task.claimed_by && !(task.status === 'completed' && task.claimed_by == null))
+    || (Object.hasOwn(result,'coding_pathway_selection') && selection?.actor !== actor)
+    || (payload.base_repo != null && payload.base_repo !== repo)
+    || (task.pr_url != null && task.pr_url !== pr_url)
+    || !text(pr_url) || !pr_url.startsWith(prefix) || !/^[1-9][0-9]*$/.test(pr_url.slice(prefix.length))
+    || !sha(head_sha) || !sha(payload.base_sha) || head_sha === payload.base_sha
+    || !Array.isArray(facts) || !facts.length || !facts.every(text) || !Array.isArray(evidence)) return null;
+
+  const report = evidence.find(item => text(item?.verifier) && item.verifier.trim() !== actor.trim()
+    && item.head_sha === head_sha && sha(item.base_sha) && item.base_sha !== head_sha
+    && text(item.path) && text(item.command) && ['PASS','PASS+NOTES'].includes(item.result));
+  return report ? {actor, repo, pr_url, head_sha, verifier:report.verifier, base:report.base_sha} : null;
+}
+
+export function nativeMutationError(task, patch, status) {
+  if (!ordinaryHeadedTask(task)) return null;
+  const changed = key => Object.hasOwn(patch,key) && !isDeepStrictEqual(task.result?.[key],patch[key]);
+  if ((status === 'completed' || task.status === 'completed')
+    && ['actor','facts','evidence','head_sha','pr_url',...priorDelivery].some(changed))
+    return {code:'CODING_PATHWAY_COMPLETION_RESULT_IMMUTABLE',error:'完成时不可替换原单的执行者或验证记录'};
+  if (changed('actor') && (!text(task.claimed_by) || patch.actor !== task.claimed_by))
+    return {code:'CODING_PATHWAY_ACTOR_MISMATCH',error:'原单记录须与原执行者一致'};
+  return null;
 }
