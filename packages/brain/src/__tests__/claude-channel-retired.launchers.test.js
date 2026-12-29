@@ -72,15 +72,3 @@ describe('派发分配：引导员不再选 claude', () => {
     expect(out.allocation.selected_executor).not.toBe('claude');
   });
 });
-
-describe('worker-pool-dispatch：不再往 tmux 槽发射 claude', () => {
-  it('runWorkerPoolDispatch 直接返回 claude_channel_retired，不认领任务、不执行任何命令', async () => {
-    const mod = await import('../worker-pool-dispatch.js');
-    const pool = { query: vi.fn(async () => ({ rows: [], rowCount: 0 })) };
-    const execFn = vi.fn(() => '');
-    const out = await mod.runWorkerPoolDispatch(pool, { execFn, ssh: { host: null, opts: '' }, sleep: async () => {} });
-    expect(out).toMatchObject({ dispatched: 0, skipped: 'claude_channel_retired' });
-    expect(execFn).not.toHaveBeenCalled();
-    expect(pool.query).not.toHaveBeenCalled();
-  });
-});

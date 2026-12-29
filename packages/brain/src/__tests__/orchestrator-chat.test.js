@@ -582,6 +582,8 @@ describe('orchestrator-chat', () => {
       expect(block).toContain('create_task');
       expect(block).toContain('dev');
       expect(block).toContain('review');
+      expect(block).not.toContain('给 Claude Code 执行');
+      expect(block).toContain('P-Stack');
     });
 
     it('文件不存在时静默返回空字符串', async () => {

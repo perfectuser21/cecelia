@@ -11,7 +11,7 @@ import { dispatchCodingLaunch } from './execution-directory/coding-worker.js';
 import { isQueuedToonflowCandidate } from './lib/toonflow-queued-base.js';
 import { reserveClaimedCodingRun, TOONFLOW_CLAIM_UNCONFIRMED } from './lib/toonflow-dispatch-claim.js';
 /**
- * Cecelia Executor - Trigger headless Claude Code execution
+ * Cecelia Executor - 任务派发与执行状态跟踪
  *
  * v2: Process-level tracking to prevent runaway dispatch.
  * - Tracks child PIDs in memory (activeProcesses Map)
@@ -1235,66 +1235,6 @@ function getProviderForTask(task) {
 }
 
 /**
- * Get credentials file for a task (universal, works for all providers).
- * 从 active profile 的 model_map 读取 credentials 字段（新），或 minimax_credentials（旧，向后兼容）。
- * 默认返回 null（cecelia-run 使用 provider 默认账户）。
- */
-function getCredentialsForTask(task) {
-  const taskType = task.task_type || 'dev';
-  const profile = getActiveProfile();
-  const profileMap = profile?.config?.executor?.model_map;
-  return profileMap?.[taskType]?.credentials || profileMap?.[taskType]?.minimax_credentials || null;
-}
-
-/**
- * 生成 Claude Code --settings prompt-based stop hook JSON。
- * @param {string|null} goalCondition
- * @returns {string|null} JSON 字符串；goalCondition 为空时返回 null
- */
-function buildGoalSettings(goalCondition) {
-  if (!goalCondition) return null;
-  return JSON.stringify({
-    hooks: {
-      Stop: [{
-        hooks: [{
-          type: 'prompt',
-          prompt: `Has the following goal been achieved based on the conversation? Goal: ${goalCondition}\n\nAnswer YES only if you can confirm from the conversation that the goal is met. Answer NO otherwise.`,
-          model: 'claude-haiku-4-5-20251001'
-        }]
-      }]
-    }
-  });
-}
-
-/**
- * 获取特定 task_type 需要注入的额外环境变量。
- * 这些变量会通过 cecelia-bridge → cecelia-run → claude 进程传递，
- * 让 Engine Hook 能识别当前运行的 skill 类型并做相应限制。
- *
- * @param {string} taskType - 任务类型
- * @returns {Object} - key-value 形式的额外环境变量，空对象表示无需注入
- */
-function getExtraEnvForTaskType(taskType) {
-  if (taskType === 'code_review') {
-    // SKILL_CONTEXT=code_review 让 Engine PreToolUse Hook
-    // 拦截对非 docs/reviews/ 路径的 Write/Edit 操作，
-    // 确保 code-review agent 只能写报告文件，不能修改代码
-    return { SKILL_CONTEXT: 'code_review' };
-  }
-  return {};
-}
-
-/**
- * 检查 task_type 与任务标题的匹配合理性
- * warning 级别，不阻塞执行，仅记录到 console.warn
- *
- * @param {object} task - 任务对象，包含 task_type 和 title
- */
-function checkTaskTypeMatch(_task) {
-  // 此函数保留接口，检查逻辑已移除
-}
-
-/**
  * 查询 OKR 拆解的时间上下文（KR 剩余天数、已有 Projects 进度）。
  *
  * @param {string} krId - KR ID
@@ -1453,15 +1393,14 @@ function _assembleRetryContext(failureCount, body) {
 }
 
 /**
- * 构建系统背景块，注入到所有 Claude Code dispatch prompt 头部。
- * 让被召唤的 Claude Code 知道自己在 Cecelia 系统中的角色。
+ * 为默认派发提示词提供系统背景。
  * @returns {string}
  */
 function buildSystemContextBlock() {
   return `## 你的角色（Cecelia 系统背景）
 你是 Cecelia 自主运行平台的执行手，由 Brain（localhost:5221）调度。
 - 任务完成后 Brain 会自动收到回调，无需你主动通知
-- 所有代码变更必须走 /dev 流程（worktree → PR → CI → 合并）
+- 编程通过团队 /dev 读取固定版 P-Stack，交付范围以原单授权为准
 - Brain 端口：5221 | Dashboard：5211 | 美国 Mac mini：38.23.47.81
 
 `;
@@ -3306,14 +3245,10 @@ export {
   setBillingPause,
   getBillingPause,
   clearBillingPause,
-  // v9: Task type matching validation
-  checkTaskTypeMatch,
   // v10: Provider routing
   getProviderForTask,
   // v11: Unified model routing
   getModelForTask,
-  // v12: Multi-account credentials
-  getCredentialsForTask,
   MODELS,
   MODEL_MAP,
   FIXED_PROVIDER,
@@ -3327,10 +3262,6 @@ export {
   _resetCpuSampler,
   _resetResourceHistory,
   SAFETY_MARGIN,
-  // v13: code-review env isolation
-  getExtraEnvForTaskType,
-  // v18: goal-based stop hook
-  buildGoalSettings,
   // v14: Input validation for shell commands
   assertSafeId,
   assertSafePid,
