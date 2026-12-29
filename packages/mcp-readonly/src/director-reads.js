@@ -76,11 +76,26 @@ const deliveryProtocolConflicts = [
   ['protocol_incompatible_no_pr', 'protocol_blocker', 'CODING_PATHWAY_VERIFICATION_INVALID'],
 ];
 
+const verifiedExitFields = z.object({
+  exit_code: z.int().min(1).max(255),
+  signal: z.enum(['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGILL', 'SIGTRAP', 'SIGABRT', 'SIGBUS', 'SIGFPE',
+    'SIGKILL', 'SIGUSR1', 'SIGSEGV', 'SIGUSR2', 'SIGPIPE', 'SIGALRM', 'SIGTERM', 'SIGXCPU', 'SIGXFSZ']).nullable(),
+  candidate_registered: z.boolean(),
+});
+
 function blockedDiagnostic(row) {
   if (row.status === 'blocked' && row.task_type === 'codex_dev'
     && row.blocked_reason === 'managed_coding_worker_exited' && row.managed_coding_exit?.state === 'verified_exited') {
+    const exit = verifiedExitFields.safeParse(row.managed_coding_exit);
+    const missing = exit.success && !exit.data.candidate_registered;
     return { reason: 'managed_coding_worker_exited', diagnostic: {
-      stage: 'worker_execution', next_step: 'review_execution_evidence', evidence_missing: [],
+      stage: 'worker_execution',
+      next_step: missing ? 'verify_candidate_registration' : 'review_execution_evidence',
+      evidence_missing: missing ? ['ship_candidate'] : [],
+      ...(exit.success && {
+        exit_code: exit.data.exit_code, signal: exit.data.signal,
+        recovery: missing ? 'candidate_missing' : 'candidate_review_required',
+      }),
     } };
   }
   const matched = deliveryProtocolConflicts.some(([reason, receipt, code]) =>
