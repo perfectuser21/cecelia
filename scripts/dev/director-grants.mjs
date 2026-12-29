@@ -171,6 +171,26 @@ export function directorGrants({ it, expect, vi, enable, rpc, call, list, replie
     await rpc(read(), null).expect(401);
     expect((await rpc(read({ read: true }))).body.result.isError).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
+    for (const [task, code] of [
+      [{ ...merged, director_merge: merge }, 'AUTOMATION_NOT_AUTHORIZED'],
+      [{ ...merged, payload: { director_read_policy: 'original_workspace' } }, 'AUTOMATION_POLICY_RESTRICTED'],
+      [{ ...merged, payload: { director_request: true } }, 'AUTOMATION_POLICY_RESTRICTED'],
+    ]) {
+      replies(parent, task);
+      const result = (await rpc(read())).body.result;
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text).code).toBe(code);
+    }
+    replies(parent, merged);
+    const wrongCandidate = (await rpc(read({ pr_number: 7423 }))).body.result;
+    expect(JSON.parse(wrongCandidate.content[0].text).code).toBe('CANDIDATE_MISMATCH');
+    replies(parent, merged);
+    const wrongVersion = (await rpc(read({ director_sha: candidate.head_sha }))).body.result;
+    expect(JSON.parse(wrongVersion.content[0].text).code).toBe('DIRECTOR_VERSION_MISMATCH');
+    expect(output.mock.calls.filter(([line]) => String(line).startsWith('director.delivery '))).toHaveLength(0);
+    replies(parent, merged);
+    const ordinary = await invoke('get_task_result', ref);
+    expect(ordinary.result.merge).toEqual(merge);
     for (const task of [{ ...merged, director_merge: merge },
       { ...merged, director_merge: merge, payload: { automation_allowed: true } },
       { ...merged, payload: { director_request: true } },
@@ -202,6 +222,7 @@ export function directorGrants({ it, expect, vi, enable, rpc, call, list, replie
     expect(receipt.receipt_id).not.toBe(answer.receipt_id);
     const events = output.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('director.delivery '));
     expect(events.map(line => JSON.parse(line.slice('director.delivery '.length)))).toEqual([
+      { ...ref, ...ordinary.delivery, receipt_id: ordinary.receipt_id, delivered_at: expect.any(String) },
       { ...ref, ...answer.delivery, receipt_id: answer.receipt_id, delivered_at: expect.any(String) },
       { ...receipt, delivered_at: expect.any(String) },
     ]);

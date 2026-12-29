@@ -1,4 +1,5 @@
 import { managementTools, registerManagement } from './src/director-management.js';
+import { DirectorReadError } from './src/director-reads.js';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
@@ -250,7 +251,7 @@ export function createDirectorApp({
     const tool = management[name];
     async function execute(args) {
       const answer = await tool.run(args);
-      if (args.automation && args.automation.director_sha !== directorSha) throw new Error('现役版本不符');
+      if (args.automation && args.automation.director_sha !== directorSha) throw new DirectorReadError('DIRECTOR_VERSION_MISMATCH');
       const candidate = answer.result?.ship_candidate;
       if (name === 'get_task_result' && answer.result && process.env.CECELIA_INTERNAL_TOKEN) {
         await fetch('http://127.0.0.1:5221/api/brain/internal/mcp-events/record-result', {
