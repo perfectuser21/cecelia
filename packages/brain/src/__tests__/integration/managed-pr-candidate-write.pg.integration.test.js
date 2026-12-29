@@ -166,3 +166,8 @@ it('受管原运行只读核实唯一开放候选，拒绝跨运行、身份变�
   expect((await read(run)).status).toBe(409);
   expect((await pool.query('SELECT result FROM tasks WHERE id=$1',[id])).rows[0].result.ship_candidate).toBeUndefined();
 });
+
+it.each([true,false])('首次观察退出保留历史并通过原独验接续，存在早期拒绝 %s',async rejected=>{
+ const {checkInitialExit}=await import('./initial-observation-cases.js');
+ await checkInitialExit(ctx,rejected);
+});
