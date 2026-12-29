@@ -586,6 +586,13 @@ describe('orchestrator-chat', () => {
       expect(block).toContain('P-Stack');
     });
 
+    it('技能清单为空时单列编程入口', async () => {
+      mockReadFile.mockResolvedValueOnce(JSON.stringify({ allSkills: {} }));
+      const block = await buildManifestBlock();
+      expect(block).toContain('编程通过团队 /dev 读取固定版 P-Stack');
+      expect(block).not.toContain('已登记 Skills');
+    });
+
     it('文件不存在时静默返回空字符串', async () => {
       mockReadFile.mockRejectedValueOnce(new Error('ENOENT: no such file or directory'));
 

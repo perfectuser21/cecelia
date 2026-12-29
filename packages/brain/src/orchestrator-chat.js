@@ -72,6 +72,7 @@ export async function buildManifestBlock() {
     const manifest = JSON.parse(raw);
     const actions = Array.from(manifest.allActions || []).join(', ');
     const skills = Array.from(manifest.allSkills || []).join(', ');
+    const skillsBlock = skills ? `\n- **已登记 Skills**: ${skills}` : '';
 
     // 从 DB 查询已知飞书群，直接注入 group_id，让 LLM 无需先 GET 再 POST
     let feishuGroupsBlock = '';
@@ -112,7 +113,7 @@ export async function buildManifestBlock() {
       console.warn('[orchestrator-chat] buildManifestBlock: feishu users query failed:', dbErr.message);
     }
 
-    return `\n\n## 我的 Brain 能力清单（自动生成，实时同步）\n- **可执行 Actions**（Brain 内置，create_task 等）: ${actions || '无'}\n- **已登记 Skills**（编程通过团队 /dev 读取固定版 P-Stack）: ${skills || '无'}${feishuGroupsBlock}${feishuUsersBlock}\n- 用 call_brain_api 可实时查询任意 Brain API 端点，例如：\n  - GET /api/brain/tasks?status=queued — 查任务队列\n  - GET /api/brain/feishu/groups — 查已知飞书群\n  - GET /api/brain/feishu/users — 查已知飞书成员\n  - POST /api/brain/feishu/send — 主动发飞书消息（body: {group_id或open_id, text}）\n  - GET /api/brain/status/full — 查系统状态\n`;
+    return `\n\n## 我的 Brain 能力清单（自动生成，实时同步）\n- **可执行 Actions**（Brain 内置，create_task 等）: ${actions || '无'}\n- 编程通过团队 /dev 读取固定版 P-Stack${skillsBlock}${feishuGroupsBlock}${feishuUsersBlock}\n- 用 call_brain_api 可实时查询任意 Brain API 端点，例如：\n  - GET /api/brain/tasks?status=queued — 查任务队列\n  - GET /api/brain/feishu/groups — 查已知飞书群\n  - GET /api/brain/feishu/users — 查已知飞书成员\n  - POST /api/brain/feishu/send — 主动发飞书消息（body: {group_id或open_id, text}）\n  - GET /api/brain/status/full — 查系统状态\n`;
   } catch (err) {
     console.warn('[orchestrator-chat] buildManifestBlock failed:', err.message);
     return '';
