@@ -25,6 +25,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createTempMigratedDb } from '../helpers/temp-migrated-db.js';
 
 // slot allocator、dispatcher、PG和script并发槽全部真跑。
+const hostStatus = vi.fn(id => ({ id, online: true, pressure: 0.2 }));
+vi.mock('../../fleet-resource-cache.js', async (original) => ({
+  ...await original(),
+  getScriptHostStatus: id => hostStatus(id),
+}));
 
 // agent 步（internal handler 桩）走 dispatcher 的 bridge 健康检查：CI 上没有 cecelia-bridge，替身成「可用」。
 // script 步本身不走这道检查（surface=script 豁免），这里只服务 agent 桩。
@@ -63,6 +68,7 @@ const fakeTransport = () => ({
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), 'script-chain-home-'));
   db = await createTempMigratedDb('scriptchain');
+  await db.pool.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS recurring_task_id uuid');
   // 被测模块（dispatcher/executor/db.js 默认池）必须连到临时库：db-config 在 import 时读 env。
   process.env.DB_NAME = db.name;
   process.env.NODE_ENV = 'test';
@@ -249,6 +255,17 @@ describe('失败如实 + retry-policy（硬约束 4）', { concurrent: false }, 
 });
 
 describe('硬约束：违规与幂等与并发槽', { concurrent: false }, () => {
+  it('执行机高压时普通脚本未认领且留队，恢复后同单执行一次并交回结果', async () => {
+    const id = await insertTask({ taskType: 'script_run', title: '业务扫描', payload: scriptPayload('echo scan-ok') });
+    hostStatus.mockImplementationOnce(host => ({ id: host, online: true, pressure: 0.95 }));
+    await dispatcher.dispatchNextTask(null, { excludeCode: true });
+    expect(await statusOf(id)).toMatchObject({ status: 'queued', claimed_by: null, started_at: null });
+    expect(await runsOf(id)).toHaveLength(0);
+    await tickUntil(async () => (await statusOf(id)).status === 'completed');
+    expect((await statusOf(id)).result.script.stdout).toContain('scan-ok');
+    expect(await runsOf(id)).toHaveLength(1);
+  });
+
   it('绕过建单入口直插库的违规 payload（host=us-vps）：派发时终态 failed，绝不发 ssh', async () => {
     const before = remoteCalls.length;
     const t = await insertTask({ taskType: 'script_run', title: '违规-us-vps', payload: scriptPayload('echo hi', { host: 'us-vps' }) });

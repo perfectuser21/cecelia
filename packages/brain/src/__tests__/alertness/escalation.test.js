@@ -297,14 +297,14 @@ describe('alertness/escalation', () => {
       vi.setSystemTime(new Date('2026-11-01T00:00:00Z'));
       await escalateResponse(level, { summary: '持续异常', issues: [] });
       await vi.advanceTimersByTimeAsync(elapsed);
-      const response = await escalateResponse(level, { summary: '持续异常', issues: [] });
+      const response = await escalateResponse(level, { summary: '持续异常', issues: [] }, elapsed);
       expect(response.level).toBe(expected);
       expect(getCurrentResponseLevel()).toBe(expected);
       const actions = response.actions.map(action => action.type);
       expect(actions).toEqual(expected === 'auto_recovery'
         ? ['monitor', 'collect_metrics']
         : expected === 'graceful_degrade'
-          ? ['reduce_concurrency', 'increase_interval', 'pause_low_priority']
+          ? ['reduce_concurrency', 'increase_interval']
           : ['stop_dispatch', 'cancel_pending', 'enable_safe_mode']);
     });
 

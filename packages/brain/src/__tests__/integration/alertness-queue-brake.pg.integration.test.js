@@ -18,7 +18,6 @@ describe('告警队列口径', { concurrent: false }, () => {
     vi.doUnmock('../../events/taskEvents.js');
     vi.doUnmock('../../alertness/escalation.js');
     vi.doUnmock('../../alertness/healing.js');
-    vi.useRealTimers();
     if (fixture) await fixture.close();
   });
 
@@ -28,7 +27,8 @@ describe('告警队列口径', { concurrent: false }, () => {
     await fixture.pool.query(`INSERT INTO tasks (id,title,status,task_type,payload,priority,trigger_source)
       SELECT gen_random_uuid(),'load','queued','research','{}','P1','manual' FROM generate_series(1,65)`);
     const { rows } = await fixture.pool.query(`INSERT INTO tasks (id,title,status,task_type,payload,priority,trigger_source)
-      VALUES (gen_random_uuid(),'auto','queued','data','{}','P1','api') RETURNING id`);
+      VALUES (gen_random_uuid(),'auto','queued','data','{}','P1','api'),
+             (gen_random_uuid(),'scan','queued','script_run','{}','P2','auto') RETURNING id`);
     const metrics = await collectMetrics();
     metrics.errorRate = { value: 100, status: 'danger' };
     const history = Array.from({ length: 4 }, () => ({ metrics: { queueDepth: metrics.queueDepth, errorRate: { value: 0 } } }));
@@ -38,21 +38,28 @@ describe('告警队列口径', { concurrent: false }, () => {
     const emit = vi.fn();
     vi.doMock('../../event-bus.js', () => ({ emit }));
     const { escalateResponse, executeResponse } = await import('../../alertness/escalation.js');
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-    await escalateResponse(3, diagnosis);
-    vi.setSystemTime(new Date('2026-01-01T00:02:01Z'));
-    const response = await escalateResponse(3, diagnosis);
+    const initial = await escalateResponse(3, diagnosis, 0);
+    expect(initial.level).toBe('graceful_degrade');
+    await executeResponse(initial);
+    const ids = rows.map(row => row.id);
+    const readQueue = () => fixture.pool.query('SELECT status,error_message FROM tasks WHERE id = ANY($1::uuid[])', [ids]);
+    expect((await readQueue()).rows).toEqual([
+      { status: 'queued', error_message: null },
+      { status: 'queued', error_message: null },
+    ]);
+    const response = await escalateResponse(3, diagnosis, 121_000);
     expect(response.level).toBe('emergency_brake');
     const actions = await executeResponse(response);
     expect(actions).toEqual(expect.arrayContaining([
       expect.objectContaining({ action: 'stop_dispatch', success: true }),
-      expect.objectContaining({ action: 'cancel_pending', success: true, result: { canceled: 1 } }),
+      expect.objectContaining({ action: 'cancel_pending', success: true, result: { canceled: 2 } }),
       expect.objectContaining({ action: 'enable_safe_mode', success: true }),
     ]));
     expect(emit).toHaveBeenCalledWith('escalation:stop_dispatch');
     expect(emit).toHaveBeenCalledWith('escalation:safe_mode', { enabled: true });
-    const row = await fixture.pool.query('SELECT status,error_message FROM tasks WHERE id=$1', [rows[0].id]);
-    expect(row.rows[0]).toEqual({ status: 'paused', error_message: 'escalation_emergency_brake' });
+    expect((await readQueue()).rows).toEqual([
+      { status: 'paused', error_message: 'escalation_emergency_brake' },
+      { status: 'paused', error_message: 'escalation_emergency_brake' },
+    ]);
   });
 });

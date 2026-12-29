@@ -41,8 +41,7 @@ const RESPONSE_ACTIONS = {
     description: '减少负载，延长间隔',
     actions: [
       { type: 'reduce_concurrency', params: { factor: 0.5 } },
-      { type: 'increase_interval', params: { factor: 2 } },
-      { type: 'pause_low_priority', params: { priorities: ['P2', 'P3'] } }
+      { type: 'increase_interval', params: { factor: 2 } }
     ]
   },
 
@@ -117,13 +116,8 @@ const MAX_HISTORY_SIZE = 50;
 /**
  * 根据 Alertness 等级和持续时间决定响应级别
  */
-export async function escalateResponse(alertnessLevel, diagnosis) {
-  const duration = escalationState.startedAt
-    ? Date.now() - escalationState.startedAt.getTime()
-    : 0;
-
-  // 决定目标响应级别
-  const targetLevel = determineResponseLevel(alertnessLevel, duration, diagnosis);
+export async function escalateResponse(alertnessLevel, diagnosis, alertnessDurationMs = 0) {
+  const targetLevel = determineResponseLevel(alertnessLevel, alertnessDurationMs);
 
   // 如果级别变化，执行升级
   if (targetLevel !== escalationState.currentLevel) {
@@ -139,7 +133,7 @@ export async function escalateResponse(alertnessLevel, diagnosis) {
 /**
  * 确定响应级别
  */
-function determineResponseLevel(alertnessLevel, duration, _diagnosis) {
+function determineResponseLevel(alertnessLevel, duration) {
   // PANIC 状态 - 立即 L3
   if (alertnessLevel === 4) {
     return RESPONSE_LEVELS.L3;
@@ -163,8 +157,10 @@ function determineResponseLevel(alertnessLevel, duration, _diagnosis) {
     }
   }
 
-  // CALM/SLEEPING 状态
-  return null; // 无需响应
+  if (alertnessLevel === 1 && escalationState.currentLevel === RESPONSE_LEVELS.L1) {
+    return RESPONSE_LEVELS.L0;
+  }
+  return null;
 }
 
 /**

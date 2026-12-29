@@ -16,7 +16,7 @@ import { isRetiredDecomposition, isRetiredDecompositionReview, parkRetiredTask, 
 import pool from './db.js';
 import { getScriptHostStatus, recheckScriptPressure, SCRIPT_PRESSURE_LIMIT } from './fleet-resource-cache.js';
 import { codeTaskIdentitySql, compareCodeTaskIdentity } from './lib/code-task-identity.js';
-import { validateScriptPayload } from './lib/script-task-spec.js';
+import { isScriptPayloadError, validateScriptPayload } from './lib/script-task-spec.js';
 import { finalizeTask } from './lib/task-terminal.js';
 import { nativeAgentOwnerSql } from './lib/native-agent-authority.js';
 import { claimDispatchCandidate } from './lib/project-dispatch.js';
@@ -600,13 +600,16 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       return { dispatched: false, reason, task_id: candidate.id, parked: didPark, actions };
     }
 
-    // Target machine admission remains fail closed, independent of unrelated AI fleet slots.
-    if (codeOnly) {
-      let host;
-      try { host = validateScriptPayload(candidate.payload).host; } catch {
-        resourceSkipIds.push(candidate.id);
-        continue;
+    let host;
+    if (isScriptSurface(candidate.task_type)) {
+      try {
+        host = validateScriptPayload(candidate.payload).host;
+      } catch (error) {
+        if (!isScriptPayloadError(error)) throw error;
+        // 无效脚本由认领后的 dispatchScriptTask 标记失败，不能当成主机离线留队。
       }
+    }
+    if (host) {
       let target = getScriptHostStatus(host);
       if (target?.online && Number.isFinite(target.pressure) && target.pressure >= SCRIPT_PRESSURE_LIMIT) {
         scriptProbeDeadline ??= Date.now() + SCRIPT_RECHECK_BUDGET_MS;

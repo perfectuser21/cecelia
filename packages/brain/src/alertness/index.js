@@ -121,11 +121,12 @@ async function handleLevelTransition(targetLevel, diagnosis) {
 }
 
 /**
- * AWARE 及以上时执行响应动作
+ * 持续 AWARE 可能在 L1 直接恢复健康，须让依赖自动恢复信号的消费者重新接单。
  */
 async function executeConditionalResponse(diagnosis) {
-  if (currentState.level < ALERTNESS_LEVELS.AWARE) return;
-  const response = await escalateResponse(currentState.level, diagnosis);
+  const recovered = currentState.level === ALERTNESS_LEVELS.CALM && getCurrentResponseLevel() === 'graceful_degrade';
+  if (currentState.level < ALERTNESS_LEVELS.AWARE && !recovered) return;
+  const response = await escalateResponse(currentState.level, diagnosis, Date.now() - currentState.startedAt.getTime());
   if (response) {
     await executeResponse(response);
   }

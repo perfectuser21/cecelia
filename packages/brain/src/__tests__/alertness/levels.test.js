@@ -53,6 +53,58 @@ describe('旧 levels 迁入：真实状态、派发与降级控制', () => {
     expect(alertness.canPlan()).toBe(plan);
   });
 
+  it('调度端普通降级保留队列，连续警戒不因响应动作重置计时', async () => {
+    const { getCurrentResponseLevel } = await import('../../alertness/escalation.js');
+    process.memoryUsage.mockReturnValue({ rss: 225 * 1024 * 1024 });
+    await alertness.evaluateAlertness();
+    expect(alertness.getCurrentAlertness().level).toBe(2);
+    await vi.advanceTimersByTimeAsync(300000);
+    await alertness.evaluateAlertness();
+    expect(getCurrentResponseLevel()).toBe('graceful_degrade');
+    expect(query.mock.calls.some(([sql]) => /UPDATE tasks/i.test(sql))).toBe(false);
+    await vi.advanceTimersByTimeAsync(30000);
+    await alertness.evaluateAlertness();
+    expect(getCurrentResponseLevel()).toBe('graceful_degrade');
+    expect(alertness.canDispatch()).toBe(true);
+
+    const { emit } = await import('../../event-bus.js');
+    emit.mockClear();
+    process.memoryUsage.mockReturnValue({ rss: 100 * 1024 * 1024 });
+    await alertness.evaluateAlertness();
+    expect(alertness.getCurrentAlertness().level).toBe(1);
+    expect(getCurrentResponseLevel()).toBe('auto_recovery');
+    await alertness.evaluateAlertness();
+    expect(emit.mock.calls.filter(([name]) => name === 'escalation:collect_metrics')).toHaveLength(1);
+  });
+
+  it('恢复健康后再次警戒，不计入上次响应和健康期间的时长', async () => {
+    const { getCurrentResponseLevel } = await import('../../alertness/escalation.js');
+    process.memoryUsage.mockReturnValueOnce({ rss: 225 * 1024 * 1024 });
+    await alertness.evaluateAlertness();
+    expect(getCurrentResponseLevel()).toBe('auto_recovery');
+    await vi.advanceTimersByTimeAsync(60000);
+    await alertness.evaluateAlertness();
+    expect(alertness.getCurrentAlertness().level).toBe(1);
+    await vi.advanceTimersByTimeAsync(600000);
+    process.memoryUsage.mockReturnValueOnce({ rss: 225 * 1024 * 1024 });
+    await alertness.evaluateAlertness();
+    expect(alertness.getCurrentAlertness().level).toBe(2);
+    expect(getCurrentResponseLevel()).toBe('auto_recovery');
+  });
+
+  it('AWARE 升至 ALERT 时独立计时，不因前序告警立即紧急刹车', async () => {
+    const { getCurrentResponseLevel } = await import('../../alertness/escalation.js');
+    process.memoryUsage.mockReturnValueOnce({ rss: 225 * 1024 * 1024 });
+    await alertness.evaluateAlertness();
+    expect(getCurrentResponseLevel()).toBe('auto_recovery');
+    await vi.advanceTimersByTimeAsync(180000);
+    await alertness.setManualOverride(3, '告警升级', 0);
+    await vi.advanceTimersByTimeAsync(1);
+    await alertness.evaluateAlertness();
+    expect(getCurrentResponseLevel()).toBe('graceful_degrade');
+    expect(query.mock.calls.some(([sql]) => /UPDATE tasks/i.test(sql))).toBe(false);
+  });
+
   it('ALERT 在一分钟冷却内保持等级；随后仅逐级降为 AWARE→CALM', async () => {
     await alertness.setManualOverride(3, '已确认告警', 0);
     await vi.advanceTimersByTimeAsync(1);
