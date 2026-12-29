@@ -4,7 +4,7 @@ import { createManagedCodingExitReaper } from '../../lib/managed-coding-exit-rea
 import { recoverOpenPrCandidateExit } from '../../lib/managed-coding-open-pr-recovery.js';
 import { activateManagedWorkspaceResume } from '../../lib/managed-workspace-resume.js';
 
-export async function checkInitialExit(ctx, rejected) {
+export async function checkInitialExit(ctx, rejected, watch) {
  const pool=ctx.getPool(), f=await ctx.prFixture();
  const {input, snapshot:p, options}=f, {task_id:id,run_id:run,claimer:actor}=input;
  const raw={task_id:id,run_id:run,actor,repo:p.repo,branch:p.branch,pr_number:p.number,pr_url:p.url,
@@ -18,6 +18,7 @@ export async function checkInitialExit(ctx, rejected) {
  await pool.query("UPDATE tasks SET status='in_progress',blocked_reason=NULL,result=result||$2::jsonb WHERE id=$1",
   [id,{ship_candidate:candidate,pr_url:p.url}]);
  await pool.query("UPDATE task_runs SET status='running',ended_at=NULL,error_message=NULL WHERE task_id=$1",[id]);
+ if(watch)return watch(f,candidate);
  if(rejected) {
   const attempt_id=randomUUID();
   await pool.query(`INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES
