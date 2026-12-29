@@ -354,7 +354,7 @@ NODE
 }
 register_resume_candidate() {
     [[ "${MANAGED_CECELIA_RESUME:-}" == true ]] || return 0
-    local repo number head work artifact pr current guard uncertain deadline remaining digest main
+    local repo number head work artifact pr current guard uncertain deadline remaining digest main patch
     repo=$(jq -er '.repo' <<< "$MANAGED_RESUME_PR") || return 1
     number=$(jq -er '.pr_number' <<< "$MANAGED_RESUME_PR") || return 1
     head=$(jq -er '.head_sha' <<< "$MANAGED_RESUME_PR") || return 1
@@ -410,7 +410,6 @@ PYGH
     digest=$(node -e 'const f=require("fs"),c=require("crypto");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$artifact") || return 1
     main=$(jq -er '.pr.main' <<< "$current") || return 1
     uncertain=0
-    local patch
     patch=$(jq -n --argjson t "$MANAGED_RESUME_PR" --arg path "$artifact" --arg sha "$digest" --arg n "$number" '
       {result:{ship_candidate:{schema_version:1,stage:"candidate",task_id:$t.task_id,current_run_id:$t.run_id,
         actor:$t.claimed_by,repo:$t.repo,branch:$t.branch,pr_number:$t.pr_number,pr_url:$t.pr_url,head_sha:$t.head_sha,
@@ -455,7 +454,6 @@ if [[ "${1:-}" == --workspace-restore ]]; then
     restore_managed_workspace
     return $?
 fi
-
 if [[ "$RETRY_COUNT" == 1 ]]; then
     USAGE_FILE="$(dirname "$CODEX_MANAGED_ARGS_FILE")/usage.json"
     USAGE_BATCHES=""
@@ -466,7 +464,6 @@ if [[ "$RETRY_COUNT" == 1 ]]; then
     }
     trap save_usage EXIT
 fi
-
 run_codex_turn() {
     local previous_usage ERR_FILE EVENTS usage observer_pid=""
     if [[ -n "${MANAGED_PR_OBSERVATION_PATH:-}" ]]; then node "$SCRIPT_DIR/../coding-workflow/lib/codex-auth.mjs" --observe-managed-pr "${MANAGED_PR_OBSERVATION_PATH%/*}" "$WORKTREE_BASE" "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "$MANAGED_RESUME_PR" & observer_pid=$!; fi
