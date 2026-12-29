@@ -22,6 +22,7 @@ import { readManagedPrResumeGithub } from './managed-pr-resume-github.js';
 import { readPrUpdateProof } from './managed-pr-update-proof.js';
 import { isManagedPrUpdateAncestor } from './managed-pr-update-github.js';
 import { readEmptyWorkspaceSource } from './managed-workspace-empty-source.js';
+import { verifyInitialArchive } from './managed-initial-observation.js';
 import { readPrUpdateActionState,orderPrUpdateReservations } from './managed-pr-update-state.js';
 import { reserveManagedWorkspaceRun, recordManagedWorkspaceLaunch } from './task-run.js';
 
@@ -65,7 +66,11 @@ export async function loadWorkspaceResumeSource(db,input,release,prMode) {
  }
 
  const history=await readResumeHistory(db,task,input.run_id,{allowWorkspaceChain:true});
- if(prMode&&task.result?.ship_candidate!=null&&history.at(-2)?.workspaceActivation?.payload?.manifest?.new_run_id!==input.run_id)fail();
+ let archive=null;
+ if(prMode&&task.result?.ship_candidate!=null&&history.at(-2)?.workspaceActivation?.payload?.manifest?.new_run_id!==input.run_id) {
+  if(history.length!==1||emptyMode)fail();
+  archive=await verifyInitialArchive(db,task,report,prUpdate);
+ }
  for(let i=0;i<history.length;i++) {
   const entry=history[i];
   if(entry.activation)await verifyResumeActivation(db,task,entry);
@@ -73,7 +78,7 @@ export async function loadWorkspaceResumeSource(db,input,release,prMode) {
  }
  if(emptyMode){emptySource=await readEmptyWorkspaceSource(db,task,input,report,release);prUpdate=emptySource.pr_updates;}
  const leases=await db.query('SELECT 1 FROM task_leases WHERE task_id=$1',[task.id]);if(leases.rowCount)fail();
- return {...source,history,prUpdate,emptySource};
+ return {...source,history,prUpdate,emptySource,archive};
 }
 async function assertNoPendingPrUpdates(db,input) {
  const {rows}=await db.query(`SELECT e.payload,(e.payload->>'claim_epoch')::timestamptz=$2::timestamptz AS same_epoch,
@@ -161,15 +166,15 @@ export async function activateManagedWorkspaceResume({pool,input},options={}) {
       ...(prMode?{pr:first,old_checkout_head:fresh.report.workspace_inspection.head,pr_updates:fresh.prUpdate}:{}),
       ...(emptyMode?{source_run_id:fresh.emptySource.source_run_id,source_machine_id:fresh.emptySource.source_machine_id,source_account_id:fresh.emptySource.source_account_id,source_main:fresh.emptySource.pr.main,restore_failure_evidence:fresh.emptySource.restore_failure_evidence}:{})};
   if(Buffer.byteLength(JSON.stringify(manifest))>1024*1024)fail();
-  const changed=await db.query(`UPDATE tasks SET status='in_progress',blocked_reason=NULL,blocked_at=NULL,blocked_until=NULL,
+  const changed=await db.query(`UPDATE tasks SET status='in_progress',result=CASE WHEN $6::boolean THEN result-'ship_candidate' ELSE result END,blocked_reason=NULL,blocked_at=NULL,blocked_until=NULL,
     blocked_detail=NULL,error_message=NULL,updated_at=now(),payload=payload||jsonb_build_object('current_run_id',$4::text,'run_status','triggered','run_triggered_at',now())
     WHERE id=$1 AND status='blocked' AND claimed_by=$2 AND claimed_at=$3::timestamptz AND payload->>'current_run_id'=$5 RETURNING *`,
-   [input.task_id,input.claimer,input.claim_epoch,newRun,input.run_id]);if(changed.rowCount!==1)fail();
+   [input.task_id,input.claimer,input.claim_epoch,newRun,input.run_id,Boolean(fresh.archive)]);if(changed.rowCount!==1)fail();
   if(!await hasWorkspaceResumeAuthority(db,changed.rows[0],manifest.files,authority?{scopedAuthority:authority}:{})
     ||!await project(db,changed.rows[0],true))fail();
   await reserveManagedWorkspaceRun({taskId:input.task_id,runId:newRun,claimer:input.claimer,claimEpoch:input.claim_epoch},{transactionClient:db});
   await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_workspace_resume_reserved',$2)",
-   [input.task_id,{manifest,route_id:p.routing_receipt_id,selection_sha256:hash(JSON.stringify(initial.task.result.coding_pathway_selection)),
+   [input.task_id,{manifest,...(fresh.archive?{initial_candidate_sha256:fresh.archive.candidate_sha256}:{}),route_id:p.routing_receipt_id,selection_sha256:hash(JSON.stringify(initial.task.result.coding_pathway_selection)),
     evidence_sha256:fresh.report.workspace_inspection.evidence_sha256,
     ...(fresh.report.operator_verified_inventory===undefined?{}:{operator_verified_inventory:fresh.report.operator_verified_inventory}),request_sha256:requestHash,request_json:JSON.stringify(input),authority_id:input.authority_id,authority_actor:input.authority_claimer,authority_epoch:input.authority_epoch,report:input.report,remote:first}]);
   await db.query('COMMIT');reserved=true;

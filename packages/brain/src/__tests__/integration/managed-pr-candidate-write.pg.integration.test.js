@@ -166,3 +166,31 @@ it('受管原运行只读核实唯一开放候选，拒绝跨运行、身份变�
   expect((await read(run)).status).toBe(409);
   expect((await pool.query('SELECT result FROM tasks WHERE id=$1',[id])).rows[0].result.ship_candidate).toBeUndefined();
 });
+
+it.each([true,false])('首次观察退出保留历史并通过原独验接续，存在早期拒绝 %s',async rejected=>{
+ const {checkInitialExit}=await import('./initial-observation-cases.js');
+ await checkInitialExit(ctx,rejected);
+});
+
+it('首轮宿主观察仅展示当前运行冻结候选，拒绝漂移或退出',async()=>{
+ const {checkInitialExit}=await import('./initial-observation-cases.js');
+ const {registerTaskReadRoutes}=await import('../../routes/task-read-routes.js');
+ const router=express.Router();registerTaskReadRoutes(router,pool);
+ await checkInitialExit(ctx,false,async(f,c)=>{
+  const {task_id:id,run_id:run}=f.input;
+  await pool.query("UPDATE task_runs SET result=NULL WHERE task_id=$1",[id]);
+  await pool.query("DELETE FROM task_events WHERE task_id=$1",[id]);
+  state.remote=f.snapshot;state.running=true;
+  const read=run_id=>request(express().use('/tasks',router)).get('/tasks/'+id+'/managed-pr-watch').query({run_id});
+  expect((await read(run)).status).toBe(200);
+  const {body}=await read(run);
+  expect(body).toMatchObject({task_id:id,run_id:run,head_sha:c.head_sha,pr_number:c.pr_number,main_sha:f.snapshot.main});
+  expect(body.candidate_sha256).toMatch(/^[a-f0-9]{64}$/);
+  expect(body).not.toHaveProperty('evidence');
+  expect((await read(f.input.authority_id)).status).toBe(409);
+  state.remote={...f.snapshot,head:'a'.repeat(40)};
+  expect((await read(run)).status).toBe(409);
+  state.remote=f.snapshot;state.running=false;
+  expect((await read(run)).status).toBe(409);state.running=true;
+ });
+});

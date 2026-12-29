@@ -51,6 +51,7 @@ it.each([{ result: { ship_candidate: {} } }, { env: { MANAGED_CECELIA_RESUME: 't
     expect(output).not.toContain(route);
     expect(output).toContain(`?director_project=${project}`);
     expect(output).toContain('managed_coding_exit');
+    for(const word of ['Codex','unconfirmed','claim_epoch','observed_running'])expect(output).toContain(word);
   },
 );
 

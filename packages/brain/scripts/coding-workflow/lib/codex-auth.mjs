@@ -75,12 +75,20 @@ export function prepareCodexAuth(value,{legacyHome,codex}={}){
     args};
 }
 
+function watchHome(bin) {
+  if(path.basename(bin)!=='watch-pr')return process.env.HOME;
+  const adapter=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../..');
+  if(path.basename(adapter)!=='.poteto-adapter')return process.env.HOME;
+  const home=path.join(adapter,'.pstack-home'),git=path.join(home,'.local/share/pstack-upstream-20261108/.git');
+  if(process.env.PSTACK_HOME!==home||fs.realpathSync(git)!==git||!fs.statSync(git).isDirectory())throw Error('watch_source_invalid');
+  return home;
+}
 async function boundedReadProcess(bin,args,{timeout,signal,cwd}={}) {
   const {spawn}=await import('node:child_process');
   return new Promise((resolve,reject)=>{
     if(signal?.aborted)return reject(Error('read_cancelled'));
     const child=spawn(bin,args,{cwd,detached:true,stdio:['ignore','pipe','ignore'],
-      env:{PATH:process.env.PATH,HOME:process.env.HOME,PSTACK_HOME:process.env.PSTACK_HOME??'',GH_TOKEN:process.env.GH_TOKEN??'',GH_PROMPT_DISABLED:'1',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_NO_REPLACE_OBJECTS:'1'}});
+      env:{PATH:process.env.PATH,HOME:watchHome(bin),PSTACK_HOME:process.env.PSTACK_HOME??'',GH_TOKEN:process.env.GH_TOKEN??'',GH_PROMPT_DISABLED:'1',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_NO_REPLACE_OBJECTS:'1'}});
     let forceTimer;const stop=()=>{try{process.kill(-child.pid,'SIGTERM');}catch{try{child.kill();}catch{}}
       if(!forceTimer)forceTimer=setTimeout(()=>{try{process.kill(-child.pid,'SIGKILL');}catch{}},1000);};
     const timer=setTimeout(stop,timeout);signal?.addEventListener('abort',stop,{once:true});let text='';
@@ -91,11 +99,31 @@ async function boundedReadProcess(bin,args,{timeout,signal,cwd}={}) {
 
 const canonicalObservation=value=>Array.isArray(value)?value.map(canonicalObservation):value&&typeof value==='object'
   ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonicalObservation(value[key])])):value;
+function initialWatchInput(task,taskId,runId,owner,branch) {
+  const p=task.payload,a=task.managed_delivery?.execution_authority,s=p?.director_coding_scope;
+  if(!taskId||task.id!==taskId||task.status!=='in_progress'||task.task_type!=='codex_dev'||task.executor_kind!=='external-worker'
+    ||!owner||task.claimed_by!==owner||!runId||p?.current_run_id!==runId||!branch||p.branch!==branch
+    ||!task.project_id||p.director_request!==true||p.repo!=='cecelia'||p.base_repo!=='perfectuser21/cecelia'
+    ||s?.status!=='frozen'||s.map_node!=='F1'||s.domain_version!==1||s.resolver!=='director-cecelia-f1-v1'||!/^[a-f0-9]{64}$/.test(s.digest)
+    ||a?.state!=='observed_running'||a.run_id!==runId||a.claimer!==owner||typeof a.claim_epoch!=='string'||!a.claim_epoch.trim()
+    ||p.stop_requested||p.cancel_requested||p.owner_hold||task.result?.ship_terminal!=null||task.result?.handoff!=null
+    ||['expired','released','conflict'].includes(task.managed_delivery.lease_status))return null;
+  return {mode:'initial',repo:p.base_repo,branch,claim_epoch:a.claim_epoch,project_id:task.project_id,scope_digest:s.digest};
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+  if(process.argv[2]==='--initial-watch-input') {
+    const [id,run,owner,branch,fixed]=process.argv.slice(3),task=JSON.parse(fs.readFileSync(0,'utf8'));
+    const input=initialWatchInput(task,id,run,owner,branch);
+    if(input&&JSON.stringify(canonicalObservation(task.payload.director_coding_scope))===JSON.stringify(canonicalObservation(JSON.parse(fixed))))
+      process.stdout.write(JSON.stringify(input));
+  }
+}
 export async function observeManagedPr({directory,root,api,taskId,runId,owner,trusted,signal,once=false}) {
+  const initial=trusted.mode==='initial';
   const directoryReal=fs.realpathSync(directory),rootReal=fs.realpathSync(root),stat=fs.lstatSync(directory);
   if(directoryReal!==directory||!directoryReal.startsWith(rootReal+path.sep)||!stat.isDirectory()||stat.isSymbolicLink()
     ||stat.uid!==process.getuid()||(stat.mode&0o077)||!/^https?:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/.test(api)
-    ||!/^[-a-zA-Z0-9_.]+\/[-a-zA-Z0-9_.]+$/.test(trusted.repo??'')||!Number.isSafeInteger(trusted.pr_number))throw Error('observer_invalid');
+    ||!/^[-a-zA-Z0-9_.]+\/[-a-zA-Z0-9_.]+$/.test(trusted.repo??'')||(initial?trusted.repo!=='perfectuser21/cecelia':!Number.isSafeInteger(trusted.pr_number)))throw Error('observer_invalid');
   const target=path.join(directory,'status.json');
   const publish=value=>{const temporary=path.join(directory,`.status-${process.pid}`);let fd;
     try{fd=fs.openSync(temporary,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY|fs.constants.O_NOFOLLOW,0o600);
@@ -104,34 +132,43 @@ export async function observeManagedPr({directory,root,api,taskId,runId,owner,tr
   const gh=async(args,allowed=[0],bin='gh')=>{const r=await boundedReadProcess(bin,args,{timeout:30000,signal});
     if(!allowed.includes(r.code)||r.signal)throw Error('observer_unavailable');return JSON.parse(r.text);};
   const read=async url=>{const r=await fetch(url,{redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(120000)]):AbortSignal.timeout(120000)});if(r.status!==200)throw Error('observer_unavailable');return r.json();};
-  const capabilityUrl=`${api}/api/brain/tasks/${taskId}/managed-pr-candidate-capability?run_id=${runId}`,taskUrl=`${api}/api/brain/tasks/${taskId}`;
-  const identity=(task,guard)=>{const c=task.result?.ship_candidate,p=guard.candidate;
+  const taskUrl=`${api}/api/brain/tasks/${taskId}`,guardUrl=`${taskUrl}/${initial?'managed-pr-watch':'managed-pr-candidate-capability'}?run_id=${runId}`;
+  const identity=(task,guard)=>{const c=task.result?.ship_candidate,p=initial?guard:guard.candidate;
+    if(initial){
+      const binding=initialWatchInput(task,taskId,runId,owner,trusted.branch);
+      if(!binding||Object.entries(binding).some(([k,v])=>trusted[k]!==v)
+        ||c?.schema_version!==1||c.stage!=='candidate'||c.branch!==trusted.branch||c.evidence?.length!==1||c.evidence[0].result!=='OBSERVED'
+        ||!Number.isSafeInteger(c.pr_number)||c.pr_number<1||c.pr_url!==`https://github.com/${trusted.repo}/pull/${c.pr_number}`)throw Error();
+    } else if(guard.schema_version!=='managed-candidate-patch/v1'||c?.pr_number!==trusted.pr_number||c?.pr_url!==trusted.pr_url)throw Error();
     const hash=createHash('sha256').update(JSON.stringify(canonicalObservation(c))).digest('hex');
     if(task.id!==taskId||task.status!=='in_progress'||task.claimed_by!==owner||typeof task.claimed_at!=='string'||!task.claimed_at.trim()||task.payload?.current_run_id!==runId
       ||task.payload?.stop_requested||task.payload?.cancel_requested||task.payload?.owner_hold
       ||task.managed_delivery?.execution_authority?.state==='blocked'||['expired','released','conflict'].includes(task.managed_delivery?.lease_status)
-      ||(task.lease_until!=null&&!(Date.parse(task.lease_until)>Date.now()))||guard.schema_version!=='managed-candidate-patch/v1'
+      ||(task.lease_until!=null&&!(Date.parse(task.lease_until)>Date.now()))
       ||guard.task_id!==taskId||guard.run_id!==runId||guard.claimed_by!==owner||guard.claim_epoch!==trusted.claim_epoch
-      ||!c||c.task_id!==taskId||c.current_run_id!==runId||c.actor!==owner||c.repo!==trusted.repo||c.pr_number!==trusted.pr_number
-      ||c.pr_url!==trusted.pr_url||c.pr_state!=='OPEN'||c.merged!==false||!/^[a-f0-9]{40}$/.test(c.head_sha??'')||!p||p.repo!==c.repo||p.branch!==trusted.branch||p.pr_number!==c.pr_number||p.pr_url!==c.pr_url
+      ||!c||c.task_id!==taskId||c.current_run_id!==runId||c.actor!==owner||c.repo!==trusted.repo
+      ||c.pr_state!=='OPEN'||c.merged!==false||!/^[a-f0-9]{40}$/.test(c.head_sha??'')||!p||p.repo!==c.repo||p.branch!==trusted.branch||p.pr_number!==c.pr_number||p.pr_url!==c.pr_url
       ||p.head_sha!==c.head_sha||p.candidate_sha256!==hash||!/^[a-f0-9]{40}$/.test(p.main_sha??'')||!/^[a-f0-9]{40}$/.test(p.pr_base_sha??''))throw Error('observer_unavailable');
     return p;};
   do {
     try {
-      const beforeTask=await read(taskUrl),before=await read(capabilityUrl),pr=identity(beforeTask,before);
-      const view=await gh(['pr','view',String(pr.pr_number),'--repo',pr.repo,'--json','number,url,state,headRefName,headRefOid,isCrossRepository,baseRefOid']);
-      if(view.number!==pr.pr_number||view.url!==pr.pr_url||view.state!=='OPEN'||view.headRefName!==pr.branch
+      const beforeTask=await read(taskUrl);
+      if(initial&&!beforeTask.result?.ship_candidate)throw Error();
+      const before=await read(guardUrl),pr=identity(beforeTask,before);
+      const view=await gh(['pr','view',String(pr.pr_number),'--repo',pr.repo,'--json','number,url,state,headRefName,headRefOid,isCrossRepository,baseRefOid,baseRefName']);
+      if((initial&&view.baseRefName!=='main')||view.number!==pr.pr_number||view.url!==pr.pr_url||view.state!=='OPEN'||view.headRefName!==pr.branch
         ||view.headRefOid!==pr.head_sha||view.isCrossRepository!==false||view.baseRefOid!==pr.pr_base_sha)throw Error();
       const watcher=path.join(rootReal,'.managed-skills/.claude/skills/dev/scripts/watch-pr');
       if(fs.realpathSync(watcher)!==watcher||!fs.statSync(watcher).isFile())throw Error();
       const [org,repository]=pr.repo.split('/'),watched=await gh(['--owner',org,'--repo',repository,'--pr',String(pr.pr_number),'--status-only'],[0],watcher),row=watched?.rows?.[0];
       if(watched?.kind!=='STATUS'||watched.rows.length!==1||row?.kind!=='open'||row.context?.owner!==org||row.context?.repo!==repository||row.context?.number!==pr.pr_number
+        ||(initial&&(row.facts?.headRefName!==pr.branch||row.facts?.baseRefName!=='main'))
         ||row.facts?.headRefOid!==pr.head_sha||!['ci-clean','ci-pending','ci-failing','ci-github-rejected'].includes(row.ci?.kind)
         ||!Array.isArray(row.threads)||!['MERGEABLE','CONFLICTING','UNKNOWN'].includes(row.facts?.mergeable)||typeof row.facts?.isDraft!=='boolean')throw Error();
       const checks=await gh(['pr','checks',String(pr.pr_number),'--repo',pr.repo,'--json','bucket'],[0,1,8]);
       if(!Array.isArray(checks)||checks.length>1000)throw Error();const buckets={pass:0,fail:0,pending:0,skipping:0,cancel:0};
       for(const check of checks){if(!Object.hasOwn(buckets,check?.bucket))throw Error();buckets[check.bucket]++;}
-      const after=await read(capabilityUrl),afterTask=await read(taskUrl);identity(afterTask,after);
+      const after=await read(guardUrl),afterTask=await read(taskUrl);identity(afterTask,after);
       if(JSON.stringify(canonicalObservation(before))!==JSON.stringify(canonicalObservation(after)))throw Error();
       const now=Date.now();publish({schema_version:'managed-pr-observation/v1',status:'observed',task_id:taskId,run_id:runId,
         repo:pr.repo,branch:pr.branch,pr_number:pr.pr_number,head_sha:pr.head_sha,main_sha:pr.main_sha,
@@ -267,11 +304,16 @@ export async function attachManagedReview({output,api,taskId,runId,owner,trusted
   const cap=await read(capUrl),old=cap?.candidate;
   if(cap?.schema_version!=='managed-candidate-patch/v1'||cap.task_id!==taskId||cap.run_id!==runId||cap.claimed_by!==owner||cap.claim_epoch!==trusted.claim_epoch
     ||!old||old.repo!==request.repo||old.branch!==trusted.branch||old.pr_number!==request.pr||old.pr_url!==trusted.pr_url||old.head_sha!==request.head||old.main_sha!==request.base||!sha.test(old.candidate_sha256??''))fail();
-  let claimedAt,monitor,busy=false,recording=false;
+  let claimedAt,selection,monitor,busy=false,recording=false;
   const taskRead=async()=>{const task=await read('');if(task?.id!==taskId||task.status!=='in_progress'||task.claimed_by!==owner||typeof task.claimed_at!=='string'||!task.claimed_at.trim()
     ||(claimedAt!==undefined&&task.claimed_at!==claimedAt)||task.payload?.current_run_id!==runId||task.payload?.stop_requested||task.payload?.cancel_requested||task.payload?.owner_hold
     ||task.managed_delivery?.execution_authority?.state==='blocked'||['expired','released','conflict'].includes(task.managed_delivery?.lease_status)
-    ||(task.lease_until!=null&&!(Date.parse(task.lease_until)>Date.now())))fail();claimedAt=task.claimed_at;return task;};
+    ||(task.lease_until!=null&&!(Date.parse(task.lease_until)>Date.now())))fail();
+    const {model,reasoning_effort:effort}=task.payload;
+    if(model!=='gpt-6.1-terra'||!['medium','high','xhigh'].includes(effort)
+      ||(selection&&(selection.model!==model||selection.effort!==effort)))fail();
+    selection??={model,effort};
+    claimedAt=task.claimed_at;return task;};
   const hash=x=>createHash('sha256').update(JSON.stringify(canonicalObservation(x))).digest('hex');
   try {
     const initial=await taskRead(),candidate=initial.result?.ship_candidate;
@@ -304,7 +346,7 @@ export async function attachManagedReview({output,api,taskId,runId,owner,trusted
       ||permit.pr_number!==request.pr||permit.pr_url!==trusted.pr_url||permit.head_sha!==request.head||permit.main_sha!==request.base||permit.old_candidate_sha256!==old.candidate_sha256
       ||!sha.test(permit.report_sha256??'')||!sha.test(permit.turn_context_sha256??'')||!uuid.test(permit.thread_id??'')||!uuid.test(permit.parent_thread_id??'')||permit.thread_id===permit.parent_thread_id
       ||!Number.isSafeInteger(permit.depth)||permit.depth<1||permit.depth>32||typeof permit.agent_path!=='string'||!permit.agent_path.startsWith('/root/')||permit.agent_path.length>206||/[\x00-\x1f\x7f]/.test(permit.agent_path)||permit.agent_path.includes('..')
-      ||typeof permit.expires_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(permit.expires_at)||!Number.isFinite(Date.parse(permit.expires_at))||Date.parse(permit.expires_at)<=Date.now()||permit.model!=='gpt-6.1-terra'||permit.effort!=='medium'||typeof permit.verifier!=='string'||!permit.verifier.trim()||permit.verifier===owner||!['PASS','PASS+NOTES'].includes(permit.verdict)
+      ||typeof permit.expires_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(permit.expires_at)||!Number.isFinite(Date.parse(permit.expires_at))||Date.parse(permit.expires_at)<=Date.now()||permit.model!==selection.model||permit.effort!==selection.effort||typeof permit.verifier!=='string'||!permit.verifier.trim()||permit.verifier===owner||!['PASS','PASS+NOTES'].includes(permit.verdict)
       ||!Array.isArray(permit.criteria)||!permit.criteria.length||new Set(permit.criteria).size!==permit.criteria.length||!permit.criteria.every(x=>initial.result?.coding_pathway_selection?.acceptance?.includes(x)))fail();
     const current=await read(capUrl);if(JSON.stringify(canonicalObservation(current))!==JSON.stringify(canonicalObservation(cap))||hash((await taskRead()).result?.ship_candidate)!==old.candidate_sha256)fail();
     if(old.pr_base_sha!==request.base)fail();

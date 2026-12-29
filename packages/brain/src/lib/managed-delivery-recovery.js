@@ -2,7 +2,7 @@ import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { binding, identityFields } from './managed-coding-exit-identity.js';
-import { currentRunDeferredSql, hasAuthorizedRunBudget } from './managed-delivery-run-budget.js';
+import { relevantRejectionSql, currentRunDeferredSql, hasAuthorizedRunBudget } from './managed-delivery-run-budget.js';
 
 export const MANAGED_DELIVERY_RETRY_LIMIT = 10;
 export const ACTIVE_CLAIM_SQL = `l.task_id=t.id AND l.claimer=t.claimed_by AND l.claimed_at=t.claimed_at
@@ -39,7 +39,7 @@ async function checkBudget(db, taskId, runId, attempt) {
   const scope=authorized?currentRunDeferredSql('e','t',"t.payload->>'current_run_id'"):'TRUE';
   const { rows: [row] } = await db.query(`
     SELECT count(*) FILTER (WHERE e.event_type='managed_delivery_deferred' AND (${scope}))::int AS deferred,
-      bool_or(e.event_type='managed_delivery_rejected') AS rejected,
+      bool_or(${authorized?relevantRejectionSql('e','t'):"e.event_type='managed_delivery_rejected'"}) AS rejected,
       bool_or(e.event_type='managed_delivery_deferred' AND (${scope})
         AND e.payload->>'code' IS DISTINCT FROM 'VERIFIED_MERGE_MANAGED_EXIT_PENDING') AS tried,
       bool_or(e.event_type='managed_delivery_deferred' AND (${scope}) AND e.created_at>clock_timestamp()-interval '2 minutes'

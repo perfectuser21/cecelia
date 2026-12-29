@@ -13,6 +13,36 @@ export async function checkStatusMachineLock({pool,f,run,remote,setLive}) {
  const {lockManagedPrOriginal}=await import('../../lib/managed-pr-merge.js');
  const {lockResearchAuthority}=await import('../../lib/no-change-review.js');
  const {MACHINE_CAPACITY_LOCK_SQL}=await import('../../orchestrator/attempt-machine-capacity.js');
+ for (const change of ['unchanged','reclaimed','stopped']) {
+  const lock=await pool.connect();
+  let released=false;
+  try {
+   await lock.query('BEGIN');
+   await lock.query(MACHINE_CAPACITY_LOCK_SQL,[identity.machine_id]);
+   if(change==='reclaimed')await lock.query("UPDATE tasks SET claimed_at=claimed_at+interval '1 microsecond' WHERE id=$1",[taskId]);
+   if(change==='stopped')await lock.query("INSERT INTO task_events(task_id,event_type) VALUES($1,'stop_requested')",[taskId]);
+   // 在首轮真实探针回滚后释放机器锁，同时提交认领变化。
+   const probePool={query:pool.query.bind(pool),connect:async()=>{
+    const client=await pool.connect();
+    return {release:()=>client.release(),query:async(sql,...args)=>{
+     const result=await client.query(sql,...args);
+     if(sql==='ROLLBACK'&&!released){await lock.query('COMMIT');released=true;}
+     return result;
+    }};
+   }};
+   const read=express();registerTaskReadRoutes(read,probePool);
+   const response=await request(read).get('/'+taskId);
+   expect(released).toBe(true);
+   expect(response.status).toBe(200);
+   const expected={unchanged:'observed_running',reclaimed:'unconfirmed',stopped:'blocked'};
+   expect(response.body.managed_delivery.execution_authority.state).toBe(expected[change]);
+  } finally {
+   if(!released)await lock.query('ROLLBACK');
+   lock.release();
+   if(change==='reclaimed')await pool.query('UPDATE tasks SET claimed_at=$2 WHERE id=$1',[taskId,f.input.claim_epoch]);
+   if(change==='stopped')await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type='stop_requested'",[taskId]);
+  }
+ }
  const holder=await pool.connect();let sleep,timer,ordinary,ordinarySettled=false;
  try {
   await holder.query('BEGIN');

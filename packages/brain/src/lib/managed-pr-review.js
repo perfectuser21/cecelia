@@ -4,7 +4,7 @@ import {validateNoChangeInput,lockResearchAuthority} from './no-change-review.js
 import {readCodingSelection} from './coding-pathway-completion.js';
 import {readManagedPrCandidateCapability,managedCandidateDigest} from './managed-pr-candidate-write.js';
 import {lockManagedPrOriginal} from './managed-pr-merge.js';
-import {validOperatorReview} from './managed-pr-review-evidence.js';
+import {validOperatorReview,readReviewRoute} from './managed-pr-review-evidence.js';
 import {inspectManagedCodingRun} from '../execution-directory/coding-worker.js';
 import {createManagedPrBudget} from './managed-pr-budget.js';
 import {launchIdentity} from './managed-coding-exit-identity.js';
@@ -21,12 +21,16 @@ function approval(input) {
   ||!r.criteria.every(x=>typeof x==='string'&&x.trim()&&x.length<=4096)||new Set(r.criteria).size!==r.criteria.length)fail();
  return r;
 }
+function matchesRoute(review,route) {
+ return route&&review.model===route.model&&review.effort===route.reasoning_effort;
+}
 function eventFields(event) {
  let input;try{input=JSON.parse(event.request_json);}catch{fail();}
  const report=approval(input),r=report.independent_review;
  const fields=['schema_version','permit_id','approval_id','task_id','run_id','claimed_by','claim_epoch','authority_id','authority_actor','authority_epoch',
   'repo','branch','pr_number','pr_url','head_sha','main_sha','old_candidate_sha256','report_sha256','verifier','verdict','thread_id','parent_thread_id',
   'depth','agent_path','model','effort','turn_context_sha256','criteria','issued_at','expires_at','request_json','request_sha256'];
+ if(Object.hasOwn(event,'model_route'))fields.push('model_route');
  if(Object.keys(event).sort().join(',')!==fields.sort().join(',')||event.schema_version!=='managed-pr-review-authorized/v1'||!uuid(event.permit_id)||event.task_id!==input.task_id
   ||event.run_id!==input.run_id||event.claimed_by!==input.claimer||event.claim_epoch!==input.claim_epoch
   ||event.authority_id!==input.authority_id||event.authority_actor!==input.authority_claimer||event.authority_epoch!==input.authority_epoch
@@ -39,6 +43,10 @@ function eventFields(event) {
   ||!Number.isFinite(Date.parse(event.issued_at))||Date.parse(event.expires_at)-Date.parse(event.issued_at)!==600000)fail();
  return {input,report};
 }
+async function checkReviewRoute(db,event) {
+ const route=await readReviewRoute(db,event.task_id);
+ if(!matchesRoute(event,route)||!isDeepStrictEqual(event.model_route,route))fail();
+}
 async function livePermit(db,taskId,runId) {
  const {rows}=await db.query(`SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_review_authorized'
   AND payload->>'run_id'=$2 ORDER BY created_at,id`,[taskId,runId]);
@@ -47,7 +55,9 @@ async function livePermit(db,taskId,runId) {
   const used=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_review_consumed' AND payload->>'permit_id'=$2",[taskId,e.permit_id]);
   if(used.rowCount>1)fail();if(used.rowCount){const p=used.rows[0].payload;if(!p||Object.keys(p).sort().join(',')!=='new_candidate_sha256,permit_id,run_id,schema_version,task_id'||p.schema_version!=='managed-pr-review-consumed/v1'||p.task_id!==taskId||p.run_id!==runId||p.permit_id!==e.permit_id||!/^[a-f0-9]{64}$/.test(p.new_candidate_sha256??''))fail();}
   else if(Date.parse(e.expires_at)>Date.now())open.push(e);}
- if(open.length>1)fail();return open[0]??null;
+ if(open.length>1)fail();
+ if(open.length)await checkReviewRoute(db,open[0]);
+ return open[0]??null;
 }
 async function lockPermitAuthority(db,event) {
  const {input}=eventFields(event);
@@ -67,6 +77,8 @@ export async function authorizeManagedPrReview({pool,input},options={}) {
   await db.query('BEGIN');
   for(const id of [input.task_id,input.authority_id].sort()) {const r=await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('headed_task_owner:'||$1::text,0)) AS acquired",[id]);if(!r.rows[0]?.acquired)fail();}
   await lockResearchAuthority(db,input);await lockManagedPrOriginal(db,input);
+  const route=await readReviewRoute(db,input.task_id);
+  if(!matchesRoute(report.independent_review,route))fail();
   const capability=options.readCapability??readManagedPrCandidateCapability;
   const first=await capability(db,input.task_id,input.run_id,reservationOptions),c=first?.candidate;
   if(!c||first.claimed_by!==input.claimer||first.claim_epoch!==input.claim_epoch||c.candidate_sha256!==report.old_candidate_sha256
@@ -84,8 +96,9 @@ export async function authorizeManagedPrReview({pool,input},options={}) {
   if(receipt?.schema_version!=='fleet-coding-inspect/v1'||receipt.status!=='running'
    ||!isDeepStrictEqual(first,await capability(db,input.task_id,input.run_id,reservationOptions)))fail();
   await lockResearchAuthority(db,input);await lockManagedPrOriginal(db,input);
+  if(!isDeepStrictEqual(route,await readReviewRoute(db,input.task_id)))fail();
   const review=report.independent_review,issued=Date.now();
-  const event={schema_version:'managed-pr-review-authorized/v1',permit_id:randomUUID(),approval_id:report.approval_id,task_id:input.task_id,run_id:input.run_id,
+  const event={schema_version:'managed-pr-review-authorized/v1',model_route:route,permit_id:randomUUID(),approval_id:report.approval_id,task_id:input.task_id,run_id:input.run_id,
    claimed_by:input.claimer,claim_epoch:input.claim_epoch,authority_id:input.authority_id,authority_actor:input.authority_claimer,authority_epoch:input.authority_epoch,
    repo:c.repo,branch:c.branch,pr_number:c.pr_number,pr_url:c.pr_url,head_sha:c.head_sha,main_sha:c.main_sha,old_candidate_sha256:c.candidate_sha256,
    report_sha256:review.report_sha256,verifier:review.verifier,verdict:review.verdict,thread_id:review.thread_id,parent_thread_id:review.parent_thread_id,
@@ -110,6 +123,7 @@ export async function readManagedPrReviewPermit(pool,taskId,runId,options={}) {
  if(!c?.candidate||c.candidate.candidate_sha256!==event.old_candidate_sha256||c.claimed_by!==event.claimed_by||c.claim_epoch!==event.claim_epoch
   ||!['repo','branch','pr_number','pr_url','head_sha','main_sha'].every(key=>c.candidate[key]===event[key]))fail();
  if(!isDeepStrictEqual(c,await (options.readCapability??readManagedPrCandidateCapability)(pool,taskId,runId,options.reservationOptions)))fail();
+ await checkReviewRoute(pool,event);
  const keys=['permit_id','task_id','run_id','claimed_by','claim_epoch','repo','branch','pr_number','pr_url','head_sha','main_sha','old_candidate_sha256',
   'report_sha256','verifier','verdict','thread_id','parent_thread_id','depth','agent_path','model','effort','turn_context_sha256','criteria','expires_at'];
  return {schema_version:'managed-pr-review-permit/v1',...Object.fromEntries(keys.map(key=>[key,event[key]]))};
@@ -187,6 +201,7 @@ export async function verifyPriorManagedReview(db,task,oldCandidate,manifest,rem
  if(permitId!==null) {
   const authorized=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_review_authorized' AND payload->>'permit_id'=$2",[task.id,permitId]);
   if(authorized.rowCount!==1)fail();event=authorized.rows[0].payload;charge(event);const {report}=eventFields(event);
+  await checkReviewRoute(db,event);
   const selection=readCodingSelection(task.result?.coding_pathway_selection);
   if(event.task_id!==task.id||event.claimed_by!==manifest.claimed_by||event.claim_epoch!==prior.claim_epoch
    ||(used.rowCount&&event.run_id!==oldRun)||(priorDigest!==null&&event.old_candidate_sha256!==priorDigest)||(reportSha&&reportSha!==event.report_sha256)
@@ -261,7 +276,10 @@ export async function readManagedPrReviewCompletion(pool,taskId,runId,options={}
   ||(used.rowCount&&rebindDigest!==null&&event.old_candidate_sha256!==rebindDigest)||event.task_id!==taskId
   ||event.claimed_by!==first.claimed_by||event.claim_epoch!==first.claim_epoch
   ||!['repo','branch','pr_number','pr_url','head_sha','main_sha'].every(key=>event[key]===c[key]))fail();
- await readPermitAuthority(pool,event);
+ if(options.mergeReview) {
+  if(!isDeepStrictEqual(options.mergeReview,{...report.independent_review,run_id:runId}))fail();
+  await lockPermitAuthority(pool,event);
+ } else await readPermitAuthority(pool,event);
  const rows=await pool.query("SELECT result->'ship_candidate' AS candidate,result->'coding_pathway_selection' AS selection FROM tasks WHERE id=$1",[taskId]);
  const candidate=rows.rows[0]?.candidate,selection=readCodingSelection(rows.rows[0]?.selection);
  if(rows.rowCount!==1||managedCandidateDigest(candidate)!==consumed.new_candidate_sha256||!selection
@@ -270,6 +288,7 @@ export async function readManagedPrReviewCompletion(pool,taskId,runId,options={}
    &&item.head_sha===event.head_sha&&item.base_sha===event.main_sha&&item.result===event.verdict&&item.command==='native subagent review')
   ||!report.criteria.every(key=>candidate.dod_evidence?.[key]===event.report_sha256)
   ||!isDeepStrictEqual(first,await read()))fail();
+ await checkReviewRoute(pool,event);
  const keys=['task_id','run_id','claimed_by','claim_epoch','repo','branch','pr_number','pr_url','head_sha','main_sha','permit_id','report_sha256'];
  return {schema_version:'managed-pr-review-completed/v1',...Object.fromEntries(keys.map(key=>[key,event[key]])),run_id:runId,candidate_sha256:c.candidate_sha256};
 }
