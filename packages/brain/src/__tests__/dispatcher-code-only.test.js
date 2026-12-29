@@ -98,6 +98,7 @@ const now = new Date().toISOString();
 const qiumi = { id: 'q1', task_type: 'qiumi_task', status: 'queued', priority: 'P2', title: '给张三发个私信确认收货地址', created_at: now };
 const normal = { id: 'd1', task_type: 'data', status: 'queued', priority: 'P0', title: '普通数据任务', created_at: now };
 const codeTask={id:'code1',task_type:'script_run',status:'queued',priority:'P2',created_at:now,title:'手机巡查',payload:{host:'mmv',cmd:'true',timeout_sec:30,runtime_requires_llm:false,workflow_id:'12345678-1234-1234-1234-123456789012'}};
+const scan = { ...codeTask, id: 'scan', title: '业务扫描', payload: { host: 'us-mac-m4', cmd: 'true', timeout_sec: 30 } };
 const fullRow = { ...qiumi, payload: { qiumi_source: buildQiumiSource({ title: qiumi.title }) } };
 
 /** 按 SQL 形状回答，不靠调用次序 */
@@ -152,6 +153,15 @@ it('自动 KR 查询要求排除确定性脚本', async () => {
   _budget.dispatchAllowed = true;
   await dispatchNextTask(['g1'], { excludeCode: true });
   expect(selectOptions()).toContainEqual(expect.objectContaining({ excludeCode: true }));
+});
+
+it('普通脚本因执行机离线排队时，同轮继续为其他机器派发', async () => {
+  _budget.dispatchAllowed = true;
+  _fleet = [{ id: 'us-mac-m4', online: false }, { id: 'xian-mac-m4', online: true, pressure: 0.1 }];
+  _candidatePool = Array.from({ length: 7 }, (_, index) => ({ ...scan, id: `wait-${index}` }));
+  _candidatePool.push({ ...scan, id: 'ready', payload: { ...scan.payload, host: 'xian-mac-m4' } });
+  expect((await dispatchNextTask(null, { excludeCode: true })).dispatched).toBe(true);
+  expect(mockScriptDispatch.mock.calls.map(([task]) => task.id)).toEqual(['ready']);
 });
 
 it('补位时池满只探测独立容量，不触发驱逐', async () => {
@@ -254,6 +264,21 @@ describe('代码调度复核目标机压力', () => {
       pressure_sources: ['load'], reason: 'host_pressure',
       observed_at: fleet.getFleetStatus()[0].observed_at, checked_at: expect.any(String),
     });
+  });
+
+  it('普通脚本在目标机高压时留队，压力恢复后下一轮派发原单', async () => {
+    _budget.dispatchAllowed = true;
+    _candidatePool = [scan];
+    const next = () => dispatchNextTask(null, { excludeCode: true });
+    expect((await next()).dispatched).toBe(false);
+    expect(mockTaskEvent).toHaveBeenCalledWith(expect.anything(), scan.id, 'script_host_resource_wait',
+      expect.objectContaining({ host, reason: 'host_pressure', pressure_sources: ['load'] }));
+    expect(mockUpdateTask).not.toHaveBeenCalled();
+    expect(mockScriptDispatch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(25_000);
+    probe.mockResolvedValue(report(15));
+    expect((await next()).dispatched).toBe(true);
+    expect(mockScriptDispatch.mock.calls.map(([task]) => task.id)).toEqual([scan.id]);
   });
 
   it('并发候选只复核一次，内存到达阈值仍拒派', async () => {
