@@ -466,7 +466,7 @@ fi
 
 run_codex_turn() {
     local previous_usage ERR_FILE EVENTS usage observer_pid=""
-    if [[ -n "${MANAGED_PR_OBSERVATION_PATH:-}" ]]; then node "$SCRIPT_DIR/../coding-workflow/lib/codex-auth.mjs" --observe-managed-pr "${MANAGED_PR_OBSERVATION_PATH%/*}" "$WORKTREE_BASE" "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "$MANAGED_RESUME_PR" & observer_pid=$!; fi
+    if [[ -n "${MANAGED_PR_OBSERVATION_PATH:-}" ]]; then node "$SCRIPT_DIR/../coding-workflow/lib/codex-auth.mjs" --observe-managed-pr "${MANAGED_PR_OBSERVATION_PATH%/*}" "$WORKTREE_BASE" "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "${MANAGED_PR_WATCH_INPUT:-$MANAGED_RESUME_PR}" & observer_pid=$!; fi
     previous_usage="$USAGE_BATCHES"
     USAGE_BATCHES="null"
     if ERR_FILE=$(mktemp "$(dirname "$CODEX_MANAGED_ARGS_FILE")/.stderr.XXXXXXXX"); then
