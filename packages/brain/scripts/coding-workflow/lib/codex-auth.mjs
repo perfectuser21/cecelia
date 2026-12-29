@@ -304,11 +304,16 @@ export async function attachManagedReview({output,api,taskId,runId,owner,trusted
   const cap=await read(capUrl),old=cap?.candidate;
   if(cap?.schema_version!=='managed-candidate-patch/v1'||cap.task_id!==taskId||cap.run_id!==runId||cap.claimed_by!==owner||cap.claim_epoch!==trusted.claim_epoch
     ||!old||old.repo!==request.repo||old.branch!==trusted.branch||old.pr_number!==request.pr||old.pr_url!==trusted.pr_url||old.head_sha!==request.head||old.main_sha!==request.base||!sha.test(old.candidate_sha256??''))fail();
-  let claimedAt,monitor,busy=false,recording=false;
+  let claimedAt,selection,monitor,busy=false,recording=false;
   const taskRead=async()=>{const task=await read('');if(task?.id!==taskId||task.status!=='in_progress'||task.claimed_by!==owner||typeof task.claimed_at!=='string'||!task.claimed_at.trim()
     ||(claimedAt!==undefined&&task.claimed_at!==claimedAt)||task.payload?.current_run_id!==runId||task.payload?.stop_requested||task.payload?.cancel_requested||task.payload?.owner_hold
     ||task.managed_delivery?.execution_authority?.state==='blocked'||['expired','released','conflict'].includes(task.managed_delivery?.lease_status)
-    ||(task.lease_until!=null&&!(Date.parse(task.lease_until)>Date.now())))fail();claimedAt=task.claimed_at;return task;};
+    ||(task.lease_until!=null&&!(Date.parse(task.lease_until)>Date.now())))fail();
+    const {model,reasoning_effort:effort}=task.payload;
+    if(model!=='gpt-6.1-terra'||!['medium','high','xhigh'].includes(effort)
+      ||(selection&&(selection.model!==model||selection.effort!==effort)))fail();
+    selection??={model,effort};
+    claimedAt=task.claimed_at;return task;};
   const hash=x=>createHash('sha256').update(JSON.stringify(canonicalObservation(x))).digest('hex');
   try {
     const initial=await taskRead(),candidate=initial.result?.ship_candidate;
@@ -341,7 +346,7 @@ export async function attachManagedReview({output,api,taskId,runId,owner,trusted
       ||permit.pr_number!==request.pr||permit.pr_url!==trusted.pr_url||permit.head_sha!==request.head||permit.main_sha!==request.base||permit.old_candidate_sha256!==old.candidate_sha256
       ||!sha.test(permit.report_sha256??'')||!sha.test(permit.turn_context_sha256??'')||!uuid.test(permit.thread_id??'')||!uuid.test(permit.parent_thread_id??'')||permit.thread_id===permit.parent_thread_id
       ||!Number.isSafeInteger(permit.depth)||permit.depth<1||permit.depth>32||typeof permit.agent_path!=='string'||!permit.agent_path.startsWith('/root/')||permit.agent_path.length>206||/[\x00-\x1f\x7f]/.test(permit.agent_path)||permit.agent_path.includes('..')
-      ||typeof permit.expires_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(permit.expires_at)||!Number.isFinite(Date.parse(permit.expires_at))||Date.parse(permit.expires_at)<=Date.now()||permit.model!=='gpt-6.1-terra'||permit.effort!=='medium'||typeof permit.verifier!=='string'||!permit.verifier.trim()||permit.verifier===owner||!['PASS','PASS+NOTES'].includes(permit.verdict)
+      ||typeof permit.expires_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(permit.expires_at)||!Number.isFinite(Date.parse(permit.expires_at))||Date.parse(permit.expires_at)<=Date.now()||permit.model!==selection.model||permit.effort!==selection.effort||typeof permit.verifier!=='string'||!permit.verifier.trim()||permit.verifier===owner||!['PASS','PASS+NOTES'].includes(permit.verdict)
       ||!Array.isArray(permit.criteria)||!permit.criteria.length||new Set(permit.criteria).size!==permit.criteria.length||!permit.criteria.every(x=>initial.result?.coding_pathway_selection?.acceptance?.includes(x)))fail();
     const current=await read(capUrl);if(JSON.stringify(canonicalObservation(current))!==JSON.stringify(canonicalObservation(cap))||hash((await taskRead()).result?.ship_candidate)!==old.candidate_sha256)fail();
     if(old.pr_base_sha!==request.base)fail();
