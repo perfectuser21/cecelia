@@ -10,14 +10,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
 
 export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOptions = {}, managedPrCandidateOptions = {}, managedPrShippingOptions = {}, managedPrReviewOptions = {} } = {}) {
-  router.get('/:id/managed-pr-observation', async (req, res) => {
+  router.get(['/:id/managed-pr-observation','/:id/managed-pr-watch'], async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const run = req.query.run_id;
     if (!UUID_RE.test(req.params.id) || Object.keys(req.query).length !== 1
       || typeof run !== 'string' || !UUID_RE.test(run)) return res.status(400).json({error:'managed_pr_observation_invalid'});
     try {
-      const { observeManagedPr } = await import('../lib/managed-pr-observation.js');
-      return res.json(await observeManagedPr(pool, req.params.id, run, managedPrCandidateOptions));
+      const { observeManagedPr, watchManagedPr } = await import('../lib/managed-pr-observation.js');
+      const read=req.path.replace(/\/$/,'').endsWith('/managed-pr-watch')?watchManagedPr:observeManagedPr;
+      return res.json(await read(pool, req.params.id, run, managedPrCandidateOptions));
     } catch {
       return res.status(409).json({error:'managed_pr_observation_unconfirmed'});
     }
