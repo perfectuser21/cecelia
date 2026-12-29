@@ -7,7 +7,7 @@ vi.mock('../../db.js',()=>({default:{query:(...x)=>state.pool.query(...x),connec
 vi.mock('../../lib/managed-workspace-resume-authority.js',()=>({hasWorkspaceResumeAuthority:async()=>true}));
 vi.mock('../../lib/managed-pr-resume-github.js',async original=>({...await original(),readManagedPrResumeGithub:async(_input,options)=>{state.enter?.();if(state.wait)await state.wait;return {...structuredClone(state.remote),...(options?.includePrBase?{pr_base_sha:state.remote.pr_base_sha??state.remote.main}:{})};}}));
 vi.mock('../../lib/managed-pr-update-github.js',async original=>({...await original(),isManagedPrUpdateAncestor:async()=>state.ancestor}));
-vi.mock('../../execution-directory/coding-worker.js',async original=>({...await original(),inspectManagedCodingRun:async()=>({schema_version:'fleet-coding-inspect/v1',status:state.running?'running':'exited'})}));
+vi.mock('../../execution-directory/coding-worker.js',async original=>({...await original(),inspectManagedCodingRun:async identity=>({...identity,schema_version:'fleet-coding-inspect/v1',status:state.running?'running':'exited'})}));
 const ctx=createResumePgFixture();let pool,app;
 beforeAll(async()=>{await ctx.setup();pool=state.pool=ctx.getPool();await pool.query('ALTER TABLE task_leases ADD COLUMN release_reason text');app=express();app.use(express.json());
  const {registerTaskStatusRoutes}=await import('../../routes/tasks-status.js');registerTaskStatusRoutes(app);});
@@ -115,4 +115,43 @@ it('真实停止入口先取得锁时，并发候选写在停止提交后拒绝'
   expect(waiting).toBe(true);await db.query('COMMIT');expect((await pending).status).toBe(409);
   expect((await pool.query('SELECT result FROM tasks WHERE id=$1',[f.input.task_id])).rows[0].result.ship_candidate).toBeUndefined();
  } finally {await db.query('ROLLBACK');db.release();}
+});
+
+it('受管原运行只读核实唯一开放候选，拒绝跨运行、身份变化和停止请求', async () => {
+  const { input, identity } = await ctx.fixture();
+  const { task_id: id, run_id: run } = input;
+  const scope = {status:'serial', resolver:'director-exact-scope-v1', gap:'request_binding_missing', map_node:'F1'};
+  await pool.query(`UPDATE tasks SET status='in_progress',blocked_reason=NULL,
+    payload=jsonb_set(payload,'{director_coding_scope}',$2) WHERE id=$1`, [id,scope]);
+  await pool.query("UPDATE task_runs SET status='running',ended_at=NULL,result=NULL,error_message=NULL WHERE task_id=$1",[id]);
+  await pool.query("DELETE FROM task_events WHERE task_id=$1",[id]);
+  const base='a'.repeat(40), head='c'.repeat(40), repo=identity.repo;
+  const pr={number:42,state:'open',draft:false,html_url:'https://github.com/'+repo+'/pull/42',changed_files:1,
+    head:{ref:identity.branch,sha:head,repo:{full_name:repo}},base:{ref:'main',sha:base,repo:{full_name:repo}}};
+  let stop=false;
+  const fetchFn=vi.fn(async url=>{
+    const path=url.pathname;
+    if(stop) await pool.query("UPDATE tasks SET payload=payload||'{\"owner_hold\":true}'::jsonb WHERE id=$1",[id]);
+    const data=path.endsWith('/pulls')?[pr]:path.endsWith('/pulls/42')?pr:
+      path.endsWith('/branches/main')?{commit:{sha:base}}:path.includes('/git/ref/')?{object:{sha:head}}:
+      path.endsWith('/compare/'+base+'...'+head)?{base_commit:{sha:base},merge_base_commit:{sha:base},status:'ahead'}:null;
+    if (!data) throw Error('Unexpected URL');
+    return Response.json(data);
+  });
+  const {registerTaskReadRoutes}=await import('../../routes/task-read-routes.js');
+  const router=express.Router();
+  registerTaskReadRoutes(router,pool,{managedPrCandidateOptions:{tokenFn:async()=>'fixture-only',fetchFn}});
+  const read=run_id=>request(express().use('/tasks',router)).get('/tasks/'+id+'/managed-pr-observation').query({run_id});
+  expect((await read(input.authority_id)).status).toBe(409);
+  expect(fetchFn).not.toHaveBeenCalled();
+  const response=await read(run);
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({task_id:id,run_id:run,actor:input.claimer,repo,branch:identity.branch,
+    pr_number:42,pr_url:pr.html_url,head_sha:head,base_sha:base,pr_state:'OPEN'});
+  pr.head.repo.full_name='other/fork';
+  expect((await read(run)).status).toBe(409);
+  pr.head.repo.full_name=repo;
+  stop=true;
+  expect((await read(run)).status).toBe(409);
+  expect((await pool.query('SELECT result FROM tasks WHERE id=$1',[id])).rows[0].result.ship_candidate).toBeUndefined();
 });
