@@ -38,6 +38,15 @@ test('授权调用方仅发出一次原项目结果读取，输出仅含核对�
   assert.deepEqual(receipt, { project_id, task_id, ...automation, receipt_id, mode });
 });
 
+test('仅透传已知安全拒绝代码，未知内容保持隐藏', async () => {
+  for (const code of ['AUTOMATION_NOT_AUTHORIZED', 'AUTOMATION_POLICY_RESTRICTED', 'CANDIDATE_MISMATCH', 'DIRECTOR_VERSION_MISMATCH']) {
+    const rpc = { jsonrpc: '2.0', id: 1, result: { isError: true,
+      content: [{ type: 'text', text: JSON.stringify({ code, message: '不可信内容 test-session' }) }] } };
+    await assert.rejects(readDirectorResult(args, env, async () => Response.json(rpc)),
+      error => error.code === code && !error.message.includes('test-session'));
+  }
+});
+
 test('无授权、原工作区专属、缺少会话或地址异常时不发送请求', async () => {
   let calls = 0;
   const request = () => { calls++; };
