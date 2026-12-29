@@ -465,3 +465,25 @@ exec '${lsof}' "$@"
   assert.ok(existsSync(lock));
   assert.equal(state.status, 'protected');
 });
+
+test('心跳续期与释放重叠时不重建已移走的记录', t => {
+  const f = nativeWorktreeFixture();
+  t.after(f.dispose);
+  const light = join(f.home, 'guardian.live');
+  const original = JSON.stringify({ worktree_path: f.repo });
+  writeFileSync(light, original);
+  writeFileSync(join(f.bin, 'touch'), `#!/bin/sh
+set -eu
+for file do
+  if [ "$file" = "$LIGHT" ] && [ ! -f "$LIGHT.saved" ]; then
+    mv "$LIGHT" "$LIGHT.saved"
+  fi
+done
+exec /usr/bin/touch "$@"
+`, { mode: 0o755 });
+  const script = join(WORKTREE_MANAGE, '..', 'dev-heartbeat-guardian.sh');
+  const result = f.run('bash', [script, light], { LIGHT: light, HEARTBEAT_INTERVAL: '0.05' });
+  assert.equal(readFileSync(light + '.saved', 'utf8'), original);
+  assert.equal(existsSync(light), false, '已释放的心跳不能被重建');
+  assert.equal(result.status, 0, result.stderr);
+});
