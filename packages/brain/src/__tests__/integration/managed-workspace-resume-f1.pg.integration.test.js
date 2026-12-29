@@ -91,9 +91,10 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   const empty=await fixture(),emptyTask=(await pool.query('SELECT * FROM tasks WHERE id=$1',[empty.input.task_id])).rows[0];
   const emptyRequest={kind:'coding',area_id:area,project_id:project,request_id:emptyTask.payload.director_request_id,title:'修复 CI 脚本',goal:'修复 CI 脚本问题',depends_on:[]};
   const emptyScope=await resolveF1Scope(pool,emptyRequest,grant),emptyBranch=f1ScopedBranch(emptyRequest,emptyScope);
-  const emptyPayload={...emptyTask.payload,base_ref:'refs/heads/main',map_scope:['F1'],change_kind:'code',branch:emptyBranch,
+  const modelSelection={model:'gpt-6.1-terra',reasoning_effort:'high',coding_task_type:'general'};
+  const emptyPayload={...emptyTask.payload,...modelSelection,director_request_options:{},base_ref:'refs/heads/main',map_scope:['F1'],change_kind:'code',branch:emptyBranch,
    director_coding_scope:emptyScope,director_request_hash:digest(emptyRequest)};
-  const emptyRoute={branch:emptyBranch,base_sha:emptyPayload.base_sha,base_repo:emptyPayload.base_repo,base_ref:emptyPayload.base_ref,director_coding_scope:emptyScope,
+  const emptyRoute={director_model_selection:modelSelection,branch:emptyBranch,base_sha:emptyPayload.base_sha,base_repo:emptyPayload.base_repo,base_ref:emptyPayload.base_ref,director_coding_scope:emptyScope,
    director_machine:{request_hash:emptyPayload.director_request_hash,task_id:empty.input.task_id,request_id:emptyPayload.director_request_id,area_id:area,project_id:project}};
   await pool.query('UPDATE tasks SET area_id=$2,project_id=$3,payload=$4,title=$5,description=$6 WHERE id=$1',[empty.input.task_id,area,project,emptyPayload,emptyRequest.title,emptyRequest.goal]);
   await pool.query(`UPDATE work_routing_receipts SET source_id=$2,evidence=$3,router_version='work-router-v1',pipeline='agent_development',

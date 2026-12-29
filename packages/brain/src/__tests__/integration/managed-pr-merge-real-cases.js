@@ -17,6 +17,12 @@ export async function checkRealMergeAction({pool,f,run,remote,net,ready,shipping
   expect((await request(app).post('/managed-pr-merge').send(input)).status).toBe(401);
   const absent=await request(app).get('/managed-pr-merge').set('Authorization','Bearer isolated-test-internal-token').query({task_id:f.input.task_id,run_id:run});
   expect(absent.status).toBe(404);expect(absent.body.status).toBe('not_found');expect(net.state.puts).toBe(0);
+  for(const change of [{turn_context_sha256:'1'.repeat(64)},{effort:'medium'},{thread_id:review.parent_thread_id,parent_thread_id:review.thread_id}]) {
+   const forged={...input,report:JSON.stringify({...JSON.parse(input.report),independent_review:{...review,...change}})};
+   const denied=await request(app).post('/managed-pr-merge').set('Authorization','Bearer isolated-test-internal-token').send(forged);
+   expect(denied.status,JSON.stringify(change)).toBe(409);
+   expect(net.state.puts).toBe(0);
+  }
   const wrong={...input,authority_epoch:'2000-01-01T00:00:00.000001Z'};
   expect((await request(app).post('/managed-pr-merge').set('Authorization','Bearer isolated-test-internal-token').send(wrong)).status).toBe(409);
   expect(net.state.puts).toBe(0);
