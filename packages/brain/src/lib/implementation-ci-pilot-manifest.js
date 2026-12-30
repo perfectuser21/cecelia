@@ -1,13 +1,15 @@
 /** 既有试点来源接力及显式旧集合升级；保业务字段，经正式store CAS激活。 */
 import {createRequire} from 'node:module';
 import {submitMapManifest,activateMapManifest} from './map-manifest-store.js';
+import { CENTRAL_REPO } from './central-workflow-bundle.js';
 import { TREE_NODES_SQL } from './tree-nodes-sql.js';
 const require=createRequire(import.meta.url);
 const pilots=require('../../config/map-manifests/brain-pilot-bindings.json');
 const conflict=()=>Object.assign(Error('试点规范映射或层级已变化，不能自动推进来源'),{code:'IMPLEMENTATION_CI_PILOT_MAPPING_CHANGED',status:409});
 export async function preparePilotManifestAdvance(db,q){
   const spec=Object.values(pilots).find(p=>p.scope_key===q.scope);if(!spec)return null;
-  if(spec.source_repo!==q.repo||!/^[0-9a-f]{40}$/.test(q.revision||''))throw conflict();
+  const central=q.scope==='zenithjoy'&&q.repo===CENTRAL_REPO;
+  if((!central&&spec.source_repo!==q.repo)||!/^[0-9a-f]{40}$/.test(q.revision||''))throw conflict();
   const registrations=(await db.query('SELECT * FROM map_scope_repositories WHERE scope_key=$1',[q.scope])).rows;
   if(registrations.length!==1||registrations[0].repo!==spec.registry_repo||registrations[0].adapter_config?.source_repo!==q.repo)throw conflict();
   const active=(await db.query("SELECT * FROM map_manifest_versions WHERE scope_key=$1 AND status='active'",[q.scope])).rows;

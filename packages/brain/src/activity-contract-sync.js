@@ -9,6 +9,8 @@
  * 按显式登记工作流加载同commit所有契约与ref，验证digest后定义+使用关系单事务同步；无消费者旧活动标 deprecated。
  * 同步连续失败超 2h（副本落后真身）告 P1 一次，恢复即清。
  */
+import { CENTRAL_REPO } from './lib/central-workflow-bundle.js';
+import { loadCentralPlans } from './lib/central-workflow-contracts.js';
 import { validateImplementationBindings } from './lib/implementation-bindings.js';
 import { loadActivityContracts } from './lib/activity-contract-loader.js';
 import { storeActivityContracts, REGISTRATIONS_SQL } from './lib/activity-contract-store.js';
@@ -43,6 +45,11 @@ const fetchFile = (path, sha, d) => ghText(`contents/${path}?ref=${sha}`, 'appli
 
 export async function readActivityBinding(binding,d) {
   checkBudget(d);
+  if(binding.repo===CENTRAL_REPO){
+    const verified=await readFixedImplementationBinding(binding,{...d,resolveToken:async()=>d.token,gitSession:request(d).gitSession});
+    if(verified.resolved_source)binding.resolved_source=verified.resolved_source;
+    return verified.content;
+  }
   if(binding.kind!=='skill'){
     const state=request(d),cache=state.code,key=JSON.stringify([binding.kind,binding.repo,binding.revision,binding.path]);
     if(cache.has(key)){const text=cache.get(key);checkBudget(d);return text;}
@@ -53,7 +60,7 @@ export async function readActivityBinding(binding,d) {
   }
   // 普通外仓保留原固定声明读取；只有已登记业务profile才能映射中央Skill。
   if(!['perfectuser21/cecelia',CONTRACT_REPO].includes(binding.repo)){
-    if(binding.repo==='perfectuser21/zenithjoy-skills'||!/^[\w.-]+\/[\w.-]+$/.test(binding.repo||'')||binding.repo.split('/').some(v=>v==='.'||v==='..')
+    if(!/^[\w.-]+\/[\w.-]+$/.test(binding.repo||'')||binding.repo.split('/').some(v=>v==='.'||v==='..')
       ||!/^[a-f0-9]{40}$/.test(binding.revision||'')||typeof binding.path!=='string'||!binding.path
       ||binding.path.startsWith('/')||binding.path.split('/').some(v=>!v||v==='.'||v==='..')||/[\\?#]/.test(binding.path)||[...binding.path].some(c=>c.charCodeAt(0)<32)
       ||binding.resolved_source!==undefined)throw Object.assign(Error('外仓固定Skill声明无效'),{code:'definition_source_invalid',status:422});
@@ -70,7 +77,16 @@ export async function readActivityBinding(binding,d) {
  * @returns {{head_sha, updated:string[], inserted:string[], deprecated:string[], unmapped:string[]}}
  * GitHub 任一请求失败直接抛错（调用方记滞后），此前不写库。
  */
-export async function syncActivityContracts(pool, { fetchFn = globalThis.fetch, resolveToken = resolveGitHubToken, readBinding, expectedRevision, beforeCommit, synchronizeSteps = false, signal, deadline } = {}) {
+export async function syncActivityContracts(pool, { repo=CONTRACT_REPO, fetchFn = globalThis.fetch, resolveToken = resolveGitHubToken, readBinding, readArtifact, expectedRevision, beforeCommit, synchronizeSteps = false, signal, deadline } = {}) {
+  if(repo===CENTRAL_REPO){
+    if(!/^[a-f0-9]{40}$/.test(expectedRevision??''))throw Error('中央来源必须指定固定版本');
+    const registrations=(await pool.query(REGISTRATIONS_SQL,[repo])).rows;
+    if(!registrations.length)throw Error('中央仓未登记可同步工作流');
+    const options={fetchFn,resolveToken,signal,deadline,readArtifact};
+    const plans=await loadCentralPlans(registrations,expectedRevision,options);
+    return storeActivityContracts(pool,plans,expectedRevision,repo,registrations,{beforeCommit,synchronizeSteps});
+  }
+  if(repo!==CONTRACT_REPO)throw Error('工作流契约来源未登记');
   // 在网络取HEAD之前固定数据库版本，避免慢请求拿旧HEAD覆盖先完成的新同步。
   const registrations = (await pool.query(REGISTRATIONS_SQL,[CONTRACT_REPO])).rows;
   const d = { fetchFn, token: await resolveToken() };

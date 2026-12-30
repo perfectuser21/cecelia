@@ -1,3 +1,4 @@
+import { CENTRAL_REPO, readCentralBinding } from '../lib/central-workflow-bundle.js';
 import { createHash } from 'node:crypto';
 import { CANVAS_INITIAL_VERSION, canvasSourceFailure, sha256 } from '../lib/canvas-batch-source-policy.js';
 import { AUDIO_PLANNED_SOURCE } from '../lib/audio-source-plan-policy.js';
@@ -8,7 +9,6 @@ const SKILL_PROFILES = Object.freeze({'perfectuser21/cecelia':'cecelia','perfect
 const REPOS = new Set(Object.keys(SKILL_PROFILES));
 const SHA = /^[a-f0-9]{40}$/;
 const MAX_FILE = 1024 * 1024;
-const CENTRAL_REPO = 'perfectuser21/zenithjoy-skills';
 const DIGEST = /^[a-f0-9]{64}$/;
 const fail = message => { throw Object.assign(new Error(`冻结来源：${message}`), { code:'definition_source_invalid',status:422 }); };
 const CANVAS_IMAGE_SOURCE = Object.freeze({
@@ -199,6 +199,11 @@ export async function readFixedGitFile(source, options={}) {
 
 /** 声明身份留在绑定中，解析身份仅来自业务固定提交的锁和中央固定提交的目录。 */
 export async function readFixedImplementationBinding(binding, options={}) {
+  if(binding.repo===CENTRAL_REPO){
+    validateGitSource(binding,{central:true});
+    if(!/^sha256:[0-9a-f]{64}$/.test(binding.digest??''))fail('中央绑定缺少固定摘要');
+    return readCentralBinding(binding,options);
+  }
   options={...options,gitSession:options.gitSession??createFixedGitReadSession()};
   const check=()=>{
     if(options.signal?.aborted||Date.now()>=(options.deadline??Infinity))throw Object.assign(Error('固定来源读取已取消或超时'),{code:'readiness_deadline_exceeded',status:503});
