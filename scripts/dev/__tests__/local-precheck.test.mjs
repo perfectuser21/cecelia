@@ -10,7 +10,8 @@ function fixture() {
   for (const dir of ['scripts', 'packages/brain/scripts', 'packages/engine/ci/scripts']) mkdirSync(join(f.repo, dir), {recursive: true});
   copyFileSync(new URL('../../check-version-sync.sh', import.meta.url), join(f.repo, 'scripts/check-version-sync.sh'));
   writeFileSync(join(f.repo, 'packages/brain/package.json'), '{"version":"1.2.3"}');
-  writeFileSync(join(f.repo, 'packages/brain/package-lock.json'), '{"version":"1.2.3"}');
+  writeFileSync(join(f.repo, 'packages/brain/package-lock.json'), '{"version":"1.2.3","packages":{"":{"version":"1.2.3"}}}');
+  writeFileSync(join(f.repo, 'package-lock.json'), '{"packages":{"packages/brain":{"version":"1.2.3"}}}');
   writeFileSync(join(f.repo, 'DEFINITION.md'), 'Brain 版本: 1.2.3\n');
   writeFileSync(join(f.repo, '.brain-versions'), '1.2.3\n');
   writeFileSync(join(f.repo, 'scripts/facts-check.mjs'), "import {appendFileSync} from 'node:fs'; appendFileSync('checked','facts\\n'); process.exit(Number(process.env.PRIVATE_FACTS_EXIT || 0));");
