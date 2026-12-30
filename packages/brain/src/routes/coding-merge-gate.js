@@ -280,7 +280,7 @@ export function createCodingMergeGateRouter({ pool,
   const candidate = createCodingCandidateHandler({ pool, transaction, readCandidateImpact,
     verifyPull, verifyScopedAuthority, readScopeReceipt });
   const limiter = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
-  registerHistoricalDelivery(router,pool,limiter,historicalDeliveryOptions);
+  registerHistoricalDelivery(router,pool,historicalDeliveryOptions);
   router.get('/no-change/authority/:taskId', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (!UUID.test(req.params.taskId)) return res.status(400).json({code:'NO_CHANGE_IDENTITY_INVALID'});

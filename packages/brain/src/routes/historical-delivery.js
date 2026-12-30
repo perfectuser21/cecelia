@@ -1,7 +1,10 @@
+import {rateLimit} from 'express-rate-limit';
+import {TASK_MUTATION_RATE_LIMIT_OPTIONS} from './task-mutation-rate-limit.js';
 import {requireInternalService} from '../middleware/internal-auth.js';
 import {historicalDelivery,historicalRequest} from '../lib/historical-delivery.js';
 
-export function registerHistoricalDelivery(router,pool,limiter,options) {
+export function registerHistoricalDelivery(router,pool,options) {
+ const limiter=rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
  for(const phase of ['prepare','complete']) {
   router.post('/historical-delivery/'+phase,limiter,requireInternalService,async(req,res)=>{
    res.set('Cache-Control','no-store');

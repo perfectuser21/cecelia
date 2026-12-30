@@ -3,7 +3,6 @@ import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {digest} from '../orchestrator/commander-decision.js';
 import {check,lockHistoricalSource,sourceDigest} from './historical-delivery-source.js';
-import {verifyHistoricalGithub} from './historical-github.js';
 import {noRuntimeWriter} from './coding-slot-history.js';
 import {identityFields} from './managed-coding-exit-identity.js';
 
@@ -139,7 +138,8 @@ export async function historicalDelivery(pool,phase,input,options={}) {
  const before=await owners();
  check(before.ok&&noRuntimeWriter(before,before,task_id,run_id));
  await verifyExit(pool,inspect,source);
- const github=await (options.verifyGithub??verifyHistoricalGithub)(source.github);
+ const verifyGithub=options.verifyGithub??(await import('./historical-github.js')).verifyHistoricalGithub;
+ const github=await verifyGithub(source.github);
  const observe=options.observe??(await import('./director-delivery.js')).readCurrent;
  const {version,invocation,events}=await observe(task_id);
  check(sha.safeParse(version).success&&/^[a-f0-9]{32}$/.test(invocation));
