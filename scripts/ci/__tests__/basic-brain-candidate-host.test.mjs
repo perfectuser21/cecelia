@@ -435,6 +435,12 @@ test('共享候选Docker按df命令token识别磁盘检查，SHA内df不得吞�
 
 test('完整快照通过固定容器流式恢复并记录重叠阶段计时', t => {
  const f=fixture(t),result=runStage(f);assert.equal(result.status,0,result.stderr+result.stdout);
+ const db=f.commands().find(a=>a.includes('run')&&a.includes('cecelia-admission-db'));
+ assert.ok(db.includes('POSTGRES_DB=cecelia_staging'));
+ for(const setting of ['wal_level=minimal','max_wal_senders=0']){
+   assert.deepEqual(f.commands().filter(a=>a.includes(setting)),[db],setting);
+ }
+ assert.ok(!db.some(a=>/^(fsync|synchronous_commit|full_page_writes)=off$/.test(a)));
  const restore=f.commands().find(a=>a.includes('pg_restore'));
  assert.ok(restore.includes('-i'));assert.ok(restore.includes('e'.repeat(64)));
  assert.ok(!restore.some(a=>a.startsWith('--jobs')));assert.ok(!restore.some(a=>a.includes('/archive')));

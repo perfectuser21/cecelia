@@ -53,21 +53,38 @@ export function nativeDelivery(task, selection) {
 }
 
 // 交接仍须能读到失败证据。只有结单时，才判断当前交付是否还有未决项。
-const failed = value => text(value) && ['FAIL','FAILED','FAILURE','ERROR'].includes(value.trim().toUpperCase());
+const unresolved = value => value != null && !(text(value) && ['PASS','PASS+NOTES'].includes(value.trim().toUpperCase()));
 
 export function nativeCompletionError(result, delivery) {
   const incomplete = [result, result?.handoff].some(record =>
-    failed(record?.verdict) || (Array.isArray(record?.not_done) && record.not_done.some(text)));
-  const failedRun = delivery && result.evidence.some(item =>
+    unresolved(record?.verdict) || (Array.isArray(record?.not_done) && record.not_done.some(text)));
+  const unresolvedRun = delivery && result.evidence.some(item =>
     item?.head_sha === delivery.head_sha && (item.base_sha == null || item.base_sha === delivery.base)
-    && failed(item.result));
-  if (incomplete || failedRun)
-    return {code:'NATIVE_DELIVERY_INCOMPLETE', error:'原单仍有失败记录或未完成项，由原执行者继续修复、复验并更新当前交付结果'};
+    && unresolved(item.result));
+  if (incomplete || unresolvedRun)
+    return {code:'NATIVE_DELIVERY_INCOMPLETE', error:'原单仍有未决或失败项，请原执行者在原单继续修复和实跑复验，更新当前证据、结论和交接后再完成'};
   return null;
 }
 
+function completionError(task, delivery) {
+  const pending = nativeCompletionError(task.result, delivery);
+  if (pending || !delivery || task.status === 'completed' || task.payload.delivery_scope === 'pr_only') return pending;
+
+  // 以独验实际基线为准。同步主线后，它可能已经不同于建单时的基线。
+  const current = task.result.evidence.filter(item => item?.head_sha === delivery.head_sha
+    && item.base_sha === delivery.base && text(item.path) && text(item.command) && text(item.verifier));
+  const reports = new Set(current.filter(item => item.verifier.trim() !== delivery.actor.trim())
+    .map(item => item.path.trim()));
+  if (current.some(item => item.verifier === delivery.actor && item.result === 'PASS'
+    && !reports.has(item.path.trim()))) return null;
+  return {
+    code:'NATIVE_DELIVERY_INCOMPLETE',
+    error:'原执行者须在原单实跑并读回约定交付结果，在 result.evidence 补充同一候选和基线的 PASS 记录，verifier 使用原 actor，保留命令和独立报告以外的原件路径',
+  };
+}
+
 export function assessNativeCompletion(task, delivery) {
-  return nativeCompletionError(task.result, delivery) ?? delivery ?? {
+  return completionError(task, delivery) ?? delivery ?? {
     code:'NATIVE_DELIVERY_EVIDENCE_REQUIRED',
     error:'请先在原单 result 中核对 actor、facts、pr_url、head_sha，并在 result.evidence 记录同一候选的独立实跑证据',
   };
@@ -76,8 +93,8 @@ export function assessNativeCompletion(task, delivery) {
 export function nativeMutationError(task, patch, status, readDelivery) {
   if (!ordinaryHeadedTask(task)) return null;
   if (status === 'completed' && task.status !== status) {
-    const failure = nativeCompletionError(task.result, readDelivery(task));
-    if (failure) return failure;
+    const assessment = assessNativeCompletion(task, readDelivery(task));
+    if (assessment.code) return assessment;
   }
   if (!patch) return null;
   const changed = key => Object.hasOwn(patch,key) && !isDeepStrictEqual(task.result?.[key],patch[key]);
