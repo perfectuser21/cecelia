@@ -277,7 +277,7 @@ it('发布的派工工具列出已批准的模型与强度并保留单项显式�
     const {tools:[tool]}=await client.listTools();
     expect(tool.inputSchema.properties.model.enum).toEqual(['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol']);
     expect(tool.inputSchema.properties.reasoning_effort.enum).toEqual(['medium','high','xhigh']);
-    expect(tool.description).toContain('coding_task_type=review');
+    expect(tool.description).toContain('所有编程类型（含 review）默认使用 gpt-6.1-terra 和 medium');
     const input={project_id:id,request_id:'3f8aa758-e24f-4be1-b30a-2e8454dcc9af',kind:'coding',
       goal:'审查变更',title:'独立评审',coding_task_type:'review',model:'gpt-6.1-sol'};
     const calls=[];

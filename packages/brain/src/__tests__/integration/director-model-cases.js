@@ -57,10 +57,11 @@ export async function verifyModelPriority(pool,env,send) {
     delete env.DIRECTOR_CODING_REASONING_BY_TYPE;
     await check('默认开发',{},'gpt-6.1-terra','medium');
     await check('测试默认',{coding_task_type:'test'},'gpt-6.1-terra','medium');
-    await check('审查默认',review,'gpt-6.2-sol','high');
-    await check('仅指定推理',{...review,reasoning_effort:'medium'},'gpt-6.2-sol','medium');
+    await check('审查默认',review,'gpt-6.1-terra','medium');
+    await check('仅指定推理',{...review,reasoning_effort:'high'},'gpt-6.1-terra','high');
+    await check('仅指定模型',{...review,model:'gpt-6.2-sol'},'gpt-6.2-sol','medium');
     env.DIRECTOR_CODING_MODEL_BY_TYPE=JSON.stringify({review:'gpt-6.1-sol'});
-    await check('仅配置模型',review,'gpt-6.1-sol','high');
+    await check('仅配置模型',review,'gpt-6.1-sol','medium');
     env.DIRECTOR_CODING_REASONING_BY_TYPE=JSON.stringify({review:'xhigh'});
     await check('指定模型优先',{...review,model:'gpt-6.1-terra'},'gpt-6.1-terra','xhigh');
     await check('指定强度优先',{...review,reasoning_effort:'medium'},'gpt-6.1-sol','medium');
