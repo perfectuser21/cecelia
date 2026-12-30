@@ -132,3 +132,27 @@ it('在同一候选上只接受已结清的证据，跟进主线后按独验基�
   pending.base_sha = task.payload.base_sha;
   expect(pathway.codingPathwayCompletionError(task,'completed')).toBeNull();
 });
+
+it('同一候选只选与执行者读回唯一配对的独验基线，不按证据排列猜测', () => {
+  const task = ordinary();
+  const other = 'd'.repeat(40);
+  const evidence = task.result.evidence;
+  evidence.unshift({...evidence[0], base_sha:other});
+  for (const order of [evidence, [...evidence].reverse()]) {
+    task.result.evidence = order;
+    expect(pathway.readNativeDelivery(task)?.base).toBe(base);
+    expect(pathway.codingPathwayCompletionError(task,'completed')).toBeNull();
+  }
+  task.result.evidence.push({...evidence[2],base_sha:other});
+  expect(pathway.readNativeDelivery(task)).toBeNull();
+  expect(pathway.codingPathwayMutationError(task,undefined,'completed')?.code).toBe('NATIVE_DELIVERY_EVIDENCE_REQUIRED');
+});
+
+it.each([null, undefined])('同版实跑缺少结果 %s 仍属未决，保留已完成历史', result => {
+  const task = ordinary();
+  task.result.evidence.push({...task.result.evidence[1], result, path:'/tmp/other'});
+  expect(pathway.codingPathwayCompletionError(task,'completed')?.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+  task.status='completed';
+  task.claimed_by=null;
+  expect(pathway.codingPathwayReadbackTerminalStatus(task,task.id)).toBe('completed');
+});
