@@ -50,7 +50,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
   let scopeAuthority = true, scopedAuthority = null;
   let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: claimOwner };
   let binding = { base_repo: job.repo, branch: job.branch };
-  if (hostReview) Object.assign(binding, { model: 'gpt-6.1-terra', reasoning_effort: 'medium' });
+  if (hostShipping) Object.assign(binding, { model: 'gpt-6.1-terra', reasoning_effort: 'medium' });
   const brain = createServer((req,res)=>{
     if(brainHandler)return brainHandler(req,res);
     if(hostShipping&&req.method==='PATCH'){let body='';req.on('data',x=>body+=x);return req.on('end',()=>{
@@ -71,7 +71,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
       res.setHeader('content-type','application/json');res.end('{}');});}
     if(hostShipping&&req.url.includes('managed-pr-review-completion')) {completionReads++;if(!hostCompletion){res.writeHead(204);return res.end();}res.setHeader('content-type','application/json');return res.end(JSON.stringify(hostCompletion));}
 
-    if(hostReview&&req.url.includes('managed-pr-review-permit')){permitReads++;if(hostCompletion){res.writeHead(204);return res.end();}
+    if(hostShipping&&req.url.includes('managed-pr-review-permit')){if(!hostReview||!done()||hostCompletion){res.writeHead(204);return res.end();}permitReads++;
       const p=workspaceResume.pr,c=hostCandidate,report=Buffer.from('原生子线程独立报告'),sha=sum(report),file=join(runDir,`.managed-pr-review-${sha}.txt`),sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;
       if(!hostPermit){writeFileSync(file,report,{mode:0o400});hostPermit={schema_version:'managed-pr-review-permit/v1',permit_id:randomUUID(),task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,repo:job.repo,branch:job.branch,pr_number:p.number,pr_url:p.url,head_sha:p.head,main_sha:p.main,old_candidate_sha256:sum(JSON.stringify(sort(c))),report_sha256:sha,verifier:'independent',thread_id:randomUUID(),parent_thread_id:randomUUID(),depth:1,agent_path:'/root/review',model:'gpt-6.1-terra',effort:'medium',turn_context_sha256:'c'.repeat(64),criteria:codingReceipt(job.task_id).coding_pathway_selection.acceptance,verdict:'PASS',expires_at:new Date(Date.now()+600000).toISOString()};}
       res.setHeader('content-type','application/json');return res.end(JSON.stringify(hostPermit));}
@@ -100,7 +100,8 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
           result: 'PASS', verifier: 'codex:reviewer', head_sha: head }] };
       result.ship_terminal = { ...identity, pr_state: 'MERGED', merge_sha: 'd'.repeat(40), pending_criteria: [] };
     }
-    res.end(JSON.stringify({id:job.task_id, status:hostShipping?'in_progress':done()?'completed':'in_progress', ...(hostShipping?{claimed_at:'2026-12-27T00:00:00.000Z'}:{}), ...task,
+    res.end(JSON.stringify({id:job.task_id, status:hostShipping?'in_progress':done()?'completed':'in_progress', ...(hostShipping?{claimed_at:'2026-12-27T00:00:00.000Z',
+        managed_delivery:{execution_authority:{state:'observed_running',run_id:currentRunId,claimer:task.claimed_by,claim_epoch:workspaceResume?.claim_epoch}}}:{}), ...task,
       ...(scopeAuthority ? {director_scope_authority:{run_id:currentRunId,scope:scopedAuthority}} : {}),
       payload:{current_run_id:currentRunId,...binding,...(hostStop?{stop_requested:true}:{})}, description:'保留原任务执行',
       result}));
@@ -297,7 +298,7 @@ if (${cecelia}) {
   report.worktreeRoot = process.env.WORKTREE_BASE;
   report.projectRoot = process.env.CODEX_PROJECT_ROOT;
   if (!${hostShipping}) require('node:fs').writeFileSync('model-write', process.cwd());
-  if (${hostShipping}) {const fs=require('node:fs'),p=JSON.parse(fs.readFileSync(${JSON.stringify(hostPr)},'utf8'));const i=args.indexOf('--output-last-message'),turnFile=${JSON.stringify(join(runDir,'host-model-turns'))},turn=fs.existsSync(turnFile)?Number(fs.readFileSync(turnFile,'utf8')):0;fs.writeFileSync(turnFile,String(turn+1));fs.writeFileSync(args[i+1],JSON.stringify({action:${hostReview}?(turn<(${hostReviewReplay}?2:1)?'request_attach_review':'request_merge'):'request_merge',task_id:${JSON.stringify(job.task_id)},run_id:${JSON.stringify(job.run_id)},repo:${JSON.stringify(job.repo)},pr:p.number,head:p.head,base:p.main}));}
+  if (${hostShipping}) {const fs=require('node:fs'),p=JSON.parse(fs.readFileSync(${JSON.stringify(hostPr)},'utf8'));const i=args.indexOf('--output-last-message'),turnFile=${JSON.stringify(join(runDir,'host-model-turns'))},turn=fs.existsSync(turnFile)?Number(fs.readFileSync(turnFile,'utf8')):0;fs.writeFileSync(turnFile,String(turn+1));fs.writeFileSync(turnFile+'-'+turn,args.at(-1));fs.writeFileSync(args[i+1],JSON.stringify({action:${hostReview}?(turn<(${hostReviewReplay}?2:1)?'request_attach_review':'request_merge'):'request_merge',task_id:${JSON.stringify(job.task_id)},run_id:${JSON.stringify(job.run_id)},repo:${JSON.stringify(job.repo)},pr:p.number,head:p.head,base:p.main}));}
 }
 require('node:fs').writeFileSync(${JSON.stringify(modelOutput)}, JSON.stringify(report));
 if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);

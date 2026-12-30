@@ -466,7 +466,7 @@ run_codex_turn() {
     local previous_usage ERR_FILE EVENTS usage review_state observer_pid=""
     if [[ -n "${MANAGED_PR_OBSERVATION_PATH:-}" ]]; then node "$SCRIPT_DIR/../coding-workflow/lib/codex-auth.mjs" --observe-managed-pr "${MANAGED_PR_OBSERVATION_PATH%/*}" "$WORKTREE_BASE" "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "${MANAGED_PR_WATCH_INPUT:-$MANAGED_RESUME_PR}" & observer_pid=$!; fi
     if [[ "${MANAGED_CECELIA_RESUME:-}" == true ]]; then
-        review_state=$(node "$SCRIPT_DIR/../fleet-worker/managed-coding-repositories.cjs" --wait-observation "$MANAGED_PR_OBSERVATION_PATH" "$BRAIN_API_URL" "$MANAGED_RESUME_PR" "$observer_pid" <<< "$TASK_SNAPSHOT") || { kill "$observer_pid" 2>/dev/null || true; wait "$observer_pid" 2>/dev/null || true; return 1; }
+        review_state=$(node "$SCRIPT_DIR/../fleet-worker/managed-coding-repositories.cjs" --wait-observation "$MANAGED_PR_OBSERVATION_PATH" "$BRAIN_API_URL" "$MANAGED_RESUME_PR" "$observer_pid" "$CODEX_MODEL" "$CODEX_REASONING_EFFORT" <<< "$TASK_SNAPSHOT") || { kill "$observer_pid" 2>/dev/null || true; wait "$observer_pid" 2>/dev/null || true; return 1; }
         CODEX_PROMPT+=$'\n'"$review_state"
     fi
     previous_usage="$USAGE_BATCHES"; USAGE_BATCHES="null"

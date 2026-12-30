@@ -19,8 +19,11 @@ async function fixture(kind,{model='gpt-6.1-terra',effort='medium',permitModel=m
    res.end('{}');});}if(req.url.includes('review-completion')){completionReads++;if(kind==='reuse malformed')return res.end('null');if(kind==='reuse missing endpoint'){res.writeHead(404);return res.end('{}');}if(kind==='reuse revoked'){res.writeHead(409);return res.end('{}');}if(kind==='reuse drift'&&completionReads>1)return res.end(JSON.stringify({...completion,head_sha:'f'.repeat(40)}));if(reuse)return res.end(JSON.stringify(completion));res.writeHead(204);return res.end();}if(req.url.includes('review-permit')){if(kind==='no permit'){res.writeHead(204);return res.end();}if(kind==='lost'){res.writeHead(409);return res.end('{}');}return res.end(JSON.stringify(permit));}if(req.url.includes('candidate-capability'))return res.end(JSON.stringify(cap()));res.end(JSON.stringify({id:task,status:'in_progress',claimed_by:'worker',claimed_at:'2026-12-27T00:00:00Z',payload:{current_run_id:run,
     model:kind==='unbound model'?undefined:model,
     reasoning_effort:kind==='unbound effort'?undefined:kind==='selection drift'&&completionReads>0?'high':effort,...((kind==='stop'&&completionReads>0)||kind==='reuse stop'?{stop_requested:true}:{})},result:{ship_candidate:candidate,coding_pathway_selection:{acceptance:[criterion]}}}));});await new Promise(r=>server.listen(0,'127.0.0.1',r));
- let result,error,repeatedError,markerMode;
- try{const args={output,root,api:`http://127.0.0.1:${server.address().port}`,taskId:task,runId:run,owner:'worker',trusted,waitBudgetMs:kind==='no permit'?200:3000,pollMs:30};result=await attachManagedReview(args);if(kind==='reuse'){try{await attachManagedReview(args);}catch(e){repeatedError=e.message;}}}catch(e){error=e.message;}finally{const marker=path.join(dir,`.managed-pr-review-reused-${hash(candidate)}`);if(fs.existsSync(marker)&&!fs.lstatSync(marker).isSymbolicLink())markerMode=fs.statSync(marker).mode&0o777;await new Promise(r=>server.close(r));fs.rmSync(root,{recursive:true,force:true});}return {result,error,writes,repeatedError,completionReads,markerMode};
+ let result,error,repeatedError,markerMode,pending;
+ try{const args={output,root,api:`http://127.0.0.1:${server.address().port}`,taskId:task,runId:run,owner:'worker',trusted,waitBudgetMs:kind==='no permit'?200:3000,pollMs:30};result=await attachManagedReview(args);if(kind==='reuse'){try{await attachManagedReview(args);}catch(e){repeatedError=e.message;}}}catch(e){error=e.message;}finally{
+ const receipt=path.join(dir,`.managed-review-request-${hash(candidate)}.json`);
+ if(fs.existsSync(receipt))pending={...JSON.parse(fs.readFileSync(receipt,'utf8')),mode:fs.statSync(receipt).mode&0o777};
+ const marker=path.join(dir,`.managed-pr-review-reused-${hash(candidate)}`);if(fs.existsSync(marker)&&!fs.lstatSync(marker).isSymbolicLink())markerMode=fs.statSync(marker).mode&0o777;await new Promise(r=>server.close(r));fs.rmSync(root,{recursive:true,force:true});}return {result,error,writes,repeatedError,completionReads,markerMode,pending};
 }
 test.each(['ok','drop'])('许可、报告 SHA 和受保护候选读回后继续（%s）',async kind=>{const r=await fixture(kind);expect(r.result?.status).toBe('review_attached');expect(r.writes).toBe(1);},10000);
 test.each(['no permit','lost','bad report','duplicate','bad epoch','symlink','stop','stale base'])('拒绝 %s 且不录证',async kind=>{const r=await fixture(kind);expect(r.error).toBeTruthy();expect(r.writes).toBe(0);},10000);
@@ -48,4 +51,11 @@ test.each([
 ])('模型绑定不可信 %s，禁止录证或复用',async(kind,selection)=>{
  const r=await fixture(kind,selection);
  expect(r.error).toBe('managed_review_unconfirmed');expect(r.writes).toBe(0);
+});
+
+test('只有已请求且未获许可时才留下当前运行待审批记录',async()=>{
+ const waiting=await fixture('no permit');
+ expect(waiting.pending).toEqual({task_id:task,run_id:run,candidate_sha256:expect.stringMatching(/^[a-f0-9]{64}$/),mode:0o600});
+ expect(waiting.writes).toBe(0);
+ for(const kind of ['reuse','lost','bad report','stop'])expect((await fixture(kind)).pending).toBeUndefined();
 });
