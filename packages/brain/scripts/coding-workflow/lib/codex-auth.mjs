@@ -320,7 +320,6 @@ export async function attachManagedReview({output,api,taskId,runId,owner,trusted
   try {
     const initial=await taskRead(),candidate=initial.result?.ship_candidate;
     if(!candidate||candidate.task_id!==taskId||candidate.current_run_id!==runId||candidate.actor!==owner||candidate.repo!==request.repo||candidate.pr_number!==request.pr||candidate.pr_url!==trusted.pr_url||candidate.head_sha!==request.head||candidate.pr_state!=='OPEN'||candidate.merged!==false||hash(candidate)!==old.candidate_sha256)fail();
-    console.error(`managed_review_request_pending task=${taskId} run=${runId} pr=${request.pr} head=${request.head} main=${request.base} candidate_sha256=${old.candidate_sha256}`);
     monitor=setInterval(()=>{if(busy)return;busy=true;taskRead().then(t=>{if(!recording&&hash(t.result?.ship_candidate)!==old.candidate_sha256)controller.abort();}).catch(()=>controller.abort()).finally(()=>{busy=false;});},pollMs);monitor.unref();
     const completed=await read(completionUrl);
     if(completed!==null){const keys='branch,candidate_sha256,claim_epoch,claimed_by,head_sha,main_sha,permit_id,pr_number,pr_url,repo,report_sha256,run_id,schema_version,task_id';
@@ -339,17 +338,19 @@ export async function attachManagedReview({output,api,taskId,runId,owner,trusted
       console.error(`managed_review_already_recorded run=${runId} candidate_sha256=${old.candidate_sha256} report_sha256=${completed.report_sha256}`);
       return {status:'review_attached',candidate_sha256:old.candidate_sha256};
     }
-    let permit;
+    let permit,requested=false;
     while(Date.now()<deadline&&!controller.signal.aborted){permit=await read(permitUrl);if(permit)break;
+      if(!requested){
+        if(hash((await taskRead()).result?.ship_candidate)!==old.candidate_sha256||controller.signal.aborted)fail();
+        const marker=path.join(runDirectory,`.managed-review-request-${old.candidate_sha256}.json`);
+        fs.writeFileSync(marker,JSON.stringify({task_id:taskId,run_id:runId,candidate_sha256:old.candidate_sha256}),{mode:0o600,flag:'wx',flush:true});
+        requested=true;
+        console.error(`managed_review_request_pending task=${taskId} run=${runId} pr=${request.pr} head=${request.head} main=${request.base} candidate_sha256=${old.candidate_sha256}`);
+      }
       await new Promise(resolve=>{const done=()=>{clearTimeout(timer);controller.signal.removeEventListener('abort',done);resolve();},timer=setTimeout(done,Math.min(Math.max(30000,pollMs),Math.max(0,deadline-Date.now())));controller.signal.addEventListener('abort',done,{once:true});});}
-    const keys='agent_path,branch,claim_epoch,claimed_by,criteria,depth,effort,expires_at,head_sha,main_sha,model,old_candidate_sha256,parent_thread_id,permit_id,pr_number,pr_url,repo,report_sha256,run_id,schema_version,task_id,thread_id,turn_context_sha256,verdict,verifier';
-    if(!permit||Object.keys(permit).sort().join(',')!==keys||permit.schema_version!=='managed-pr-review-permit/v1'||!uuid.test(permit.permit_id??'')
-      ||permit.task_id!==taskId||permit.run_id!==runId||permit.claimed_by!==owner||permit.claim_epoch!==trusted.claim_epoch||permit.repo!==request.repo||permit.branch!==trusted.branch
-      ||permit.pr_number!==request.pr||permit.pr_url!==trusted.pr_url||permit.head_sha!==request.head||permit.main_sha!==request.base||permit.old_candidate_sha256!==old.candidate_sha256
-      ||!sha.test(permit.report_sha256??'')||!sha.test(permit.turn_context_sha256??'')||!uuid.test(permit.thread_id??'')||!uuid.test(permit.parent_thread_id??'')||permit.thread_id===permit.parent_thread_id
-      ||!Number.isSafeInteger(permit.depth)||permit.depth<1||permit.depth>32||typeof permit.agent_path!=='string'||!permit.agent_path.startsWith('/root/')||permit.agent_path.length>206||/[\x00-\x1f\x7f]/.test(permit.agent_path)||permit.agent_path.includes('..')
-      ||typeof permit.expires_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(permit.expires_at)||!Number.isFinite(Date.parse(permit.expires_at))||Date.parse(permit.expires_at)<=Date.now()||permit.model!==selection.model||permit.effort!==selection.effort||typeof permit.verifier!=='string'||!permit.verifier.trim()||permit.verifier===owner||!['PASS','PASS+NOTES'].includes(permit.verdict)
-      ||!Array.isArray(permit.criteria)||!permit.criteria.length||new Set(permit.criteria).size!==permit.criteria.length||!permit.criteria.every(x=>initial.result?.coding_pathway_selection?.acceptance?.includes(x)))fail();
+    const {checkReviewPermit}=(await import('../../fleet-worker/managed-coding-repositories.cjs')).default;
+    checkReviewPermit(permit,{...trusted,task_id:taskId,run_id:runId,claimed_by:owner},request.head,request.base,
+      old.candidate_sha256,selection,initial.result?.coding_pathway_selection?.acceptance);
     const current=await read(capUrl);if(JSON.stringify(canonicalObservation(current))!==JSON.stringify(canonicalObservation(cap))||hash((await taskRead()).result?.ship_candidate)!==old.candidate_sha256)fail();
     if(old.pr_base_sha!==request.base)fail();
     const report=path.join(runDirectory,`.managed-pr-review-${permit.report_sha256}.txt`);let reportFd,bytes;

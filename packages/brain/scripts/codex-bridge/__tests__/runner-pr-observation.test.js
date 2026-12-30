@@ -121,7 +121,7 @@ test.each(['medium','high','xhigh'])('接续独验绑定真实子线程、当前
 });
 
 test.each(['unregistered','consumed','permit_ready','changed report','wrong epoch','stale','orphan','requested','both','permit drift',
- 'permit stale','permit wrong model','permit wrong sha','completion drift','task drift','permit missing file','report orphan','no receipt','wrong main','permit denied'])('接续只在匹配的新观察和受保护独验读回后启动 %s',async mode=>{
+ 'permit stale','permit wrong model','permit wrong sha','completion drift','task drift','permit missing file','report orphan','no receipt','wrong main','permit denied','missing binding','unsafe binding','authority drift','route drift'])('接续只在匹配的新观察和受保护独验读回后启动 %s',async mode=>{
  const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'review-watch-')),file=path.join(root,'status.json');
  const task=initialTask(),digest=crypto.createHash('sha256').update('review').digest('hex'),prior='dddddddd-dddd-dddd-dddd-dddddddddddd';
  const dir=path.join(root,id,prior),report=path.join(dir,'.managed-pr-review-'+digest+'.txt');
@@ -131,6 +131,8 @@ test.each(['unregistered','consumed','permit_ready','changed report','wrong epoc
  const consumed=['consumed','changed report','wrong epoch','completion drift','both','wrong main'].includes(mode);
  const current=path.join(root,id,run);fs.mkdirSync(current,{mode:0o700});
  Object.assign(task.payload,{model:'gpt-6.1-terra',reasoning_effort:'high'});
+ if(mode==='missing binding')delete task.payload.model;
+ if(mode==='unsafe binding')task.payload.reasoning_effort='high\ninvalid';
  if(consumed){
   candidate.evidence.push({command:'native subagent review',path:report,sha256:digest,verifier:'independent',head_sha:head,base_sha:main,result:'PASS'});
   candidate.dod_evidence.criterion=digest;
@@ -155,7 +157,13 @@ test.each(['unregistered','consumed','permit_ready','changed report','wrong epoc
  const publish=t=>fs.writeFileSync(file,JSON.stringify({...snapshot,checked_at:new Date(t).toISOString(),expires_at:new Date(t+20000).toISOString()}),{mode:0o600});
  publish(Date.now()-30000);let fresh=false;const timer=setTimeout(()=>{if(mode!=='stale'){publish(Date.now());fresh=true;}},80);
  const server=http.createServer((req,res)=>{
-  if(req.url==='/api/brain/tasks/'+id){reads++;return res.end(JSON.stringify(mode==='task drift'&&reads>1?{...task,claimed_by:'other'}:task));}
+  if(req.url==='/api/brain/tasks/'+id){
+   reads++;const currentTask=structuredClone(task);
+   if(reads>1&&mode==='authority drift')currentTask.managed_delivery.execution_authority.claim_epoch='other';
+   if(reads>1&&mode==='route drift')currentTask.payload.reasoning_effort='medium';
+   if(reads>1&&mode==='task drift')currentTask.claimed_by='other';
+   return res.end(JSON.stringify(currentTask));
+  }
   if(req.url==='/api/brain/tasks/'+id+'/managed-pr-review-permit?run_id='+run){
    permits++;
    if(mode==='permit denied'){res.writeHead(409);return res.end();}
@@ -174,5 +182,17 @@ test.each(['unregistered','consumed','permit_ready','changed report','wrong epoc
   const result=await manager.default.waitManagedObservation({file,task,trusted,api:`http://127.0.0.1:${server.address().port}`,taskDirectory:path.join(root,id),pid:process.pid,budget:400,interval:10});
   expect(result).toBe(['unregistered','consumed','permit_ready'].includes(mode)?mode:'unknown');
   if(result!=='unknown'){expect(fresh).toBe(true);expect(permits).toBe(2);expect(completions).toBe(2);expect(reads).toBeGreaterThanOrEqual(2);}
+  if(mode==='permit_ready'){
+   const entry=path.join(current,'.poteto-adapter/packages/brain/scripts/fleet-worker/managed-coding-repositories.cjs');
+   fs.mkdirSync(path.dirname(entry),{recursive:true});
+   fs.copyFileSync(new URL('../../fleet-worker/managed-coding-repositories.cjs',import.meta.url),entry);
+   const child=execFile(process.execPath,[entry,'--wait-observation',file,`http://127.0.0.1:${server.address().port}`,JSON.stringify(trusted),
+    String(process.pid),task.payload.model,task.payload.reasoning_effort],{timeout:2500});
+   let prompt='';child.stdout.on('data',v=>prompt+=v);child.stdin.end(JSON.stringify(task));
+   expect(await new Promise(resolve=>child.once('close',resolve))).toBe(0);
+   expect(prompt).toContain('"state":"permit_ready"');expect(prompt).toContain('request_attach_review');
+   expect(prompt).not.toMatch(/spawn_agent|request_merge|managed-pr-review-|\.poteto-adapter/);
+   expect(prompt).not.toContain(digest);
+  }
  } finally {clearTimeout(timer);server.close();fs.rmSync(root,{recursive:true,force:true});}
 });

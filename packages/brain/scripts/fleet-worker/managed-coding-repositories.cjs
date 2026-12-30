@@ -137,7 +137,59 @@ function checkCompletion(proof,trusted,digest,head,main,report) {
 }
 module.exports.checkCompletion=checkCompletion;
 
-async function waitManagedObservation({file,task,trusted,api,taskDirectory,pid,budget=240000,interval=500}) {
+function checkReviewTask(snapshot,current,trusted) {
+  const p=current?.payload,a=current?.managed_delivery?.execution_authority;
+  if(current?.id!==trusted.task_id||current.status!=='in_progress'||current.claimed_by!==trusted.claimed_by
+    ||typeof trusted.claim_epoch!=='string'||!trusted.claim_epoch.trim()||typeof trusted.claimed_by!=='string'||!trusted.claimed_by.trim()
+    ||!current.claimed_at||current.claimed_at!==snapshot.claimed_at||p?.current_run_id!==trusted.run_id
+    ||p.branch!==trusted.branch||p.base_repo!==trusted.repo||p.stop_requested||p.owner_hold||p.cancel_requested
+    ||a?.state!=='observed_running'||a.claimer!==trusted.claimed_by||a.run_id!==trusted.run_id||a.claim_epoch!==trusted.claim_epoch
+    ||['expired','released','conflict'].includes(current.managed_delivery.lease_status)
+    ||(current.lease_until!=null&&!(Date.parse(current.lease_until)>Date.now()))
+    ||![p.model,p.reasoning_effort].every(value=>typeof value==='string'&&/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(value))
+    ||p.model!==snapshot.payload.model||p.reasoning_effort!==snapshot.payload.reasoning_effort
+    ||!isDeepStrictEqual(p.director_coding_scope,snapshot.payload.director_coding_scope)
+    ||!isDeepStrictEqual(current.result?.ship_candidate,snapshot.result.ship_candidate)
+    ||!isDeepStrictEqual(current.result?.coding_pathway_selection,snapshot.result.coding_pathway_selection))fail('review_binding');
+}
+function checkReviewPermit(permit,trusted,head,main,digest,selection,criteria) {
+  const keys='agent_path,branch,claim_epoch,claimed_by,criteria,depth,effort,expires_at,head_sha,main_sha,model,old_candidate_sha256,parent_thread_id,permit_id,pr_number,pr_url,repo,report_sha256,run_id,schema_version,task_id,thread_id,turn_context_sha256,verdict,verifier';
+  if(!permit||Object.keys(permit).sort().join(',')!==keys||permit.schema_version!=='managed-pr-review-permit/v1'
+    ||!['task_id','run_id','claimed_by','claim_epoch','repo','branch','pr_number','pr_url'].every(key=>permit[key]===trusted[key])
+    ||permit.head_sha!==head||permit.main_sha!==main||permit.old_candidate_sha256!==digest
+    ||!['permit_id','thread_id','parent_thread_id'].every(key=>uuid.test(permit[key]))||permit.thread_id===permit.parent_thread_id
+    ||!['report_sha256','turn_context_sha256'].every(key=>/^[a-f0-9]{64}$/.test(permit[key]))
+    ||!Number.isSafeInteger(permit.depth)||permit.depth<1||permit.depth>32||typeof permit.agent_path!=='string'
+    ||!permit.agent_path.startsWith('/root/')||permit.agent_path.length>206||/[\x00-\x1f\x7f]/.test(permit.agent_path)||permit.agent_path.includes('..')
+    ||typeof permit.expires_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(permit.expires_at)
+    ||!(Date.parse(permit.expires_at)>Date.now())||permit.model!==selection.model||permit.effort!==selection.effort
+    ||typeof permit.verifier!=='string'||!permit.verifier.trim()||permit.verifier===trusted.claimed_by||!['PASS','PASS+NOTES'].includes(permit.verdict)
+    ||!Array.isArray(criteria)||!criteria.length||new Set(criteria).size!==criteria.length||!isDeepStrictEqual(permit.criteria,criteria))fail('managed_review_unconfirmed');
+}
+module.exports.checkReviewPermit=checkReviewPermit;
+
+function classifyReview({proof,permit,task,trusted,taskDirectory,digest,row}) {
+  const c=task.result.ship_candidate, report=verifyReviewOriginal(task,taskDirectory,row.main_sha);
+  if(proof){
+    if(permit)fail('conflicting_review');
+    checkCompletion(proof,trusted,digest,row.head_sha,row.main_sha,report);
+    return 'consumed';
+  }
+  const runDirectory=path.join(taskDirectory,trusted.run_id);
+  if(report||fs.realpathSync(runDirectory)!==runDirectory||!Array.isArray(c.evidence)||c.evidence.length!==1
+    ||c.evidence[0]?.result!=='OBSERVED'||c.evidence[0].verifier!=null||!isDeepStrictEqual(c.dod_evidence,{}))fail('review_residue');
+  if(permit){
+    checkReviewPermit(permit,trusted,row.head_sha,row.main_sha,digest,
+      {model:task.payload.model,effort:task.payload.reasoning_effort},task.result.coding_pathway_selection?.acceptance);
+    const file=path.join(runDirectory,'.managed-pr-review-'+permit.report_sha256+'.txt');
+    if(hash(readOriginal(file,0o400,1048576).bytes)!==permit.report_sha256)fail('review_changed');
+    return 'permit_ready';
+  }
+  if(fs.readdirSync(runDirectory).some(name=>name.startsWith('.managed-pr-review-')||name.startsWith('.managed-review-request-')))fail('review_pending');
+  return 'unregistered';
+}
+
+async function waitManagedObservation({file,task,trusted,api,taskDirectory,pid,budget=360000,interval=500}) {
   try {
     const c=task.result.ship_candidate, end=Date.now()+budget, id=task.id, run=task.payload.current_run_id;
     if (!uuid.test(id)||!uuid.test(run)||!/^https?:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/.test(api)
@@ -145,14 +197,22 @@ async function waitManagedObservation({file,task,trusted,api,taskDirectory,pid,b
       || c.current_run_id!==run || c.task_id!==id || c.repo!=='perfectuser21/cecelia'||c.repo!==trusted.repo
       || c.pr_number!==trusted.pr_number||c.pr_url!==trusted.pr_url||c.branch!==trusted.branch||!Number.isSafeInteger(pid)||pid<=1) fail('identity');
     const digest=hash(JSON.stringify(canonical(c))),signal=AbortSignal.timeout(budget);
-    const proof=await retryRead(async()=>{
-      const r=await fetch(api+'/api/brain/tasks/'+id+'/managed-pr-review-completion?run_id='+run,
-        {redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(120000)])});
-      if(r.status===204)return null;
+    const read=kind=>retryRead(async()=>{
+      const suffix=kind?'/managed-pr-review-'+kind+'?run_id='+run:'';
+      const r=await fetch(api+'/api/brain/tasks/'+id+suffix,
+        {redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(kind?120000:10000)])});
+      if(kind&&r.status===204)return null;
       if(r.status>=500)fail('retry_read');
       if(r.status!==200)fail('review_unconfirmed');
-      const value=await r.json();if(!value)fail('review_unconfirmed');return value;
+      const value=await r.json();if(!value||typeof value!=='object'||Array.isArray(value))fail('review_unconfirmed');return value;
     },signal,interval);
+    const pair=()=>Promise.all([read('completion'),read('permit')]);
+    checkReviewTask(task,task,trusted);
+    const first=await pair();
+    checkReviewTask(task,await read(),trusted);
+    const [proof,permit]=await pair();
+    if(!isDeepStrictEqual(first,[proof,permit]))fail('review_changed');
+    checkReviewTask(task,await read(),trusted);
     while(Date.now()<end) {
       process.kill(pid,0);
       const row=JSON.parse(readOriginal(file,0o600,8192).bytes);
@@ -161,23 +221,28 @@ async function waitManagedObservation({file,task,trusted,api,taskDirectory,pid,b
         if(row.schema_version!=='managed-pr-observation/v1'||row.task_id!==id||row.run_id!==run||row.repo!==c.repo
           ||row.branch!==trusted.branch||row.pr_number!==c.pr_number||row.candidate_sha256!==digest||row.head_sha!==c.head_sha
           ||!/^[a-f0-9]{40}$/.test(row.main_sha))fail('identity');
-        const report=verifyReviewOriginal(task,taskDirectory,row.main_sha);
-        if(proof===null&&!report)return 'required';
-        checkCompletion(proof,trusted,digest,row.head_sha,row.main_sha,report);
-        return 'consumed';
+        return classifyReview({proof,permit,task,trusted,taskDirectory,digest,row});
       }
       await delay(interval,undefined,{signal});
     }
   } catch { /* 未经确认的观察不进入模型。 */ }
-  return 'unconfirmed';
+  return 'unknown';
 }
 if(require.main===module&&process.argv[2]==='--wait-observation') {
-  const [file,api,raw,pid]=process.argv.slice(3);
-  Promise.resolve().then(()=>waitManagedObservation({file,api,trusted:JSON.parse(raw),pid:Number(pid),
-    task:JSON.parse(fs.readFileSync(0,'utf8')),taskDirectory:path.resolve(__dirname,'../../../../../..')})).then(state=>{
-    if(state==='unconfirmed')fail('observation_unconfirmed');
-    console.log(state==='consumed'?'宿主已核实当前候选已消费独验、原认领和报告原件，禁止重复独验或再次录证。':'宿主已核实当前候选尚无已消费独验。');
-  }).catch(()=>{console.error('managed_observation_or_review_unconfirmed');process.exitCode=1;});
+  const [file,api,raw,pid,model,effort]=process.argv.slice(3);
+  Promise.resolve().then(()=>{
+    const task=JSON.parse(fs.readFileSync(0,'utf8'));
+    if(model!==task.payload.model||effort!==task.payload.reasoning_effort)fail('selection_changed');
+    return waitManagedObservation({file,api,trusted:JSON.parse(raw),pid:Number(pid),task,taskDirectory:path.resolve(__dirname,'../../../../../..')});
+  }).then(state=>{
+    const instruction={
+      consumed:'宿主已核实当前候选已消费独验、原认领和报告原件，禁止重复独验或再次录证。继续按原版 Shipping 核验。',
+      permit_ready:'宿主已核实当前独验许可待消费及报告原件。只按当前主线和候选提交 request_attach_review，禁止重新独验、合并或代签。',
+      unregistered:`当前主线和候选没有有效独验、待审批请求或待消费许可。立即启动原生 Codex 独验，调用 spawn_agent，显式传入 model=${model}、reasoning_effort=${effort}、fork_turns=none。不得仅汇报状态退出，不得用自测或旧报告替代独验。`,
+    }[state];
+    if(!instruction)fail('observation_unconfirmed');
+    console.log(JSON.stringify({schema_version:'managed-review-state/v1',state})+'\n'+instruction);
+  }).catch(()=>{console.error('managed_observation_or_review_unconfirmed state=unknown');process.exitCode=1;});
 }
 module.exports.waitManagedObservation=waitManagedObservation;
 module.exports.retryRead=retryRead;
