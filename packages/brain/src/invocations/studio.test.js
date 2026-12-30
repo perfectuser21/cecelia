@@ -47,7 +47,7 @@ function reply(start,status='completed') {
   const {model,thinking,timeout_ms,deadline_ms,skill_ids}=start;
   const frozen=Object.fromEntries(['config_digest','profile_digest','command_digest','skills_digest','auth_identity_sha256',
     'codex_config_sha256','permissions_digest'].map(key=>[key,hash(key)]));
-  Object.assign(frozen,{management_input_set:inputSet,management_revision:revision,management_skills_sha256:hash(JSON.stringify(skills)),source_digest:host.bundle_sha256,stdin_digest:start.input_digest,access:'management-read-only/v1',codex_config_present:false});
+  Object.assign(frozen,{management_input_set:inputSet,management_inputs_sha256:hash("原件目录"),management_revision:revision,management_skills_sha256:hash(JSON.stringify(skills)),source_digest:host.bundle_sha256,stdin_digest:start.input_digest,access:'management-read-only/v1',codex_config_present:false});
   const running=status==='running'||status==='unknown';
   const stdout=[{type:'thread.started'},{type:'turn.started'},{type:'item.completed',item:{type:'agent_message',text}},
     {type:'turn.completed',usage:{...usage,private:'不得回传'}}].map(x=>JSON.stringify(x)).join('\n');
@@ -113,14 +113,17 @@ it('每次重新核对版本，只启动一次。按原身份读回子输出，�
   const request=calls[2];
   validateInput(request);
   validateInput(calls[3]);
+  expect(child.prompt).not.toContain('CECELIA_MANAGEMENT_INPUTS');
+  expect(request.prompt).toContain('CECELIA_MANAGEMENT_INPUTS');
+  expect(request.prompt.endsWith(child.prompt)).toBe(true);
   expect(request).toMatchObject({tenant:'default',department:'main',role:'agent',account_ref:'brain-default',
-    task_id:child.task_id,run_id:child.run_id,input_digest:hash(child.prompt),prompt:child.prompt,skill_ids:[],
+    task_id:child.task_id,run_id:child.run_id,input_digest:hash(request.prompt),skill_ids:[],
     access:'management-read-only/v1',model,thinking:'medium',revision,skills,input_set:inputSet});
   expect(request.timeout_ms).toBeGreaterThan(0);
   expect(request.timeout_ms).toBeLessThanOrEqual(5000);
   expect(calls[3]).toEqual(nativeAgentOperation({request},'inspect'));
   expect(raw).toBe(text);
-  expect(receipt).toMatchObject({...host,model,revision,run_id:child.run_id,input_digest:hash(child.prompt),
+  expect(receipt).toMatchObject({...host,model,revision,run_id:child.run_id,input_digest:hash(request.prompt),
     status:'completed',execution_stopped:true,output_sha256:hash(text),usage,input_set:inputSet});
   expect(JSON.stringify(receipt)).not.toMatch(/不得回传|原始子输出|auth_identity|skill_content|prompt|stderr/);
 });
@@ -197,7 +200,7 @@ it('原生主机解析只切换管理版本根目录，不改普通发布，也�
   expect(env.BRAIN_NATIVE_AGENT_RELEASE_ROOT).toBe('/opt/fixture/native-agent/releases');
 });
 
-it('独立核验使用本次原件、同提交核验技能和单独运行号，允许沙箱内执行固定脚本',async()=>{
+it.each(['same','other-set','changed-file'])('独立核验使用本次原件、同提交核验技能和单独运行号 %s',async variation=>{
   const {options,child,calls,run,envelope}=fixture((row,r)=>{
     if(r.action==='inspect')row.result.stdout=withItem(row.result.stdout,'command_execution');
     return row;
@@ -206,14 +209,22 @@ it('独立核验使用本次原件、同提交核验技能和单独运行号，�
   const outputs={},evidence=['ledger:observed'],side_effects=[];
   const execution={task_id:randomUUID(),run_id:randomUUID(),identity,
     result:{protocol:'skill-activity-result-v1',outputs,evidence,side_effects}};
+  execution.observation={task_id:execution.task_id,run_id:execution.run_id,input_set:inputSet,management_inputs_sha256:hash('原件目录')};
+  if(variation==='other-set')execution.observation.input_set=hash('另一套材料');
+  if(variation==='changed-file')execution.observation.management_inputs_sha256=hash('被替换的原件');
   options.request=independentReviewRequest(envelope,execution,{identity,activity:identity.activity,contract,input,outputs,evidence,side_effects});
   options.review=true;
   child.prompt=independentReviewPrompt(options.request,child);
+  if(variation!=='same'){
+    await expect(run()).rejects.toThrow();
+    return;
+  }
   const {receipt}=await run();
   expect(receipt.run_id).toBe(child.run_id);
   expect(receipt.run_id).not.toBe(execution.run_id);
   expect(calls[1].prompt).toContain(envelope.verifier.content);
   expect(calls[1].prompt).toContain(execution.run_id);
+  expect(calls[1].prompt).toContain(hash('原件目录'));
   expect(JSON.stringify(receipt)).not.toContain('不得回传');
   child.run_id=execution.run_id;
   child.prompt=independentReviewPrompt(options.request,child);

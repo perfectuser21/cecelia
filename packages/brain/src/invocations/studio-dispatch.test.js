@@ -8,7 +8,7 @@ function scenario(error) {
   const task={id:'parent',payload:{invocation:{request_key:'一笔原单',envelope}}};
   const child={task_id:'child',run_id:'run'};
   const text=JSON.stringify({outputs:{status:'pass'}});
-  const receipt={...child,output_sha256:createHash('sha256').update(text).digest('hex')};
+  const receipt={...child,input_set:createHash('sha256').update('一笔原单').digest('hex'),output_sha256:createHash('sha256').update(text).digest('hex')};
   const db={query:vi.fn(async()=>({rowCount:1}))};
   const submit=vi.fn(async()=>{if(error)throw error;return {text,receipt};});
   const fetchFn=vi.fn(async()=>({ok:true}));
@@ -47,4 +47,21 @@ it('回调无法确认不重交远程执行或补造失败回执',async()=>{
   await expect(run(child,{})).rejects.toThrow(/unconfirmed/);
   expect(submit).toHaveBeenCalledOnce();
   expect(fetchFn).toHaveBeenCalledOnce();
+});
+
+it('核验者只收到原运行账里的受控摘要，不能把样本运行号当成执行运行号',async()=>{
+  const {db,child,run,text}=scenario();
+  await run(child,{});
+  const payload=JSON.parse(db.query.mock.calls[0][1][1]);
+  Object.assign(payload,{status:'completed',execution_stopped:true,management_inputs_sha256:'c'.repeat(64),
+    machine_id:'us-mac-m4',access:'management-read-only/v1',untrusted:'外部文本'});
+  db.query.mockResolvedValue({rows:[{payload}]});
+  const observed=await run.readEvidence({...child,result:text});
+  expect(observed).toMatchObject({...child,management_inputs_sha256:'c'.repeat(64)});
+  expect(observed).not.toHaveProperty('untrusted');
+  for(const bad of [{run_id:'other'},{task_id:'another'},{result:text+'edited'}]){
+    await expect(run.readEvidence({...child,result:text,...bad})).rejects.toThrow();
+  }
+  db.query.mockResolvedValue({rows:[{payload},{payload}]});
+  await expect(run.readEvidence({...child,result:text})).rejects.toThrow();
 });

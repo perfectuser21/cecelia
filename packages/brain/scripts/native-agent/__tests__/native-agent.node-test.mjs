@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash,randomUUID,scryptSync} from 'node:crypto';
-import {spawn,spawnSync} from 'node:child_process';
+import {execFileSync,spawn,spawnSync} from 'node:child_process';
 import {apiKeyIdentityFingerprint} from '../bundle.mjs';
 import {stopGroup,groupMembers} from '../process.mjs';
 import {observeProcess} from '../store.mjs';
@@ -311,13 +311,24 @@ function managementFixture(t,management=true,node){
   f.config.management_node={path:runtime,sha256:hash(fs.readFileSync(runtime))};f.save();
  }
  const releases=path.join(p.home,'.local/share/zenithjoy-skills/management-releases');
- const revision='a'.repeat(40),release=path.join(releases,revision);
+ const repo=path.join(p.home,'perfect21/zenithjoy-skills');
  const skills=['activity-authoring','run-verify'].map(name=>{
   const relative=name+'/SKILL.md',body='固定全文 '+name;
-  fs.mkdirSync(path.join(release,name),{recursive:true,mode:0o700});
-  fs.writeFileSync(path.join(release,relative),body,{mode:0o600});
+  fs.mkdirSync(path.join(repo,name),{recursive:true,mode:0o700});
+  fs.writeFileSync(path.join(repo,relative),body,{mode:0o600});
   return {path:relative,digest:'sha256:'+hash(body)};
  });
+ for(const dir of ['activity-authoring','workflow-authoring','workflow-verification','workflow-improvement']){
+  fs.mkdirSync(path.join(repo,dir),{recursive:true,mode:0o700});
+  fs.writeFileSync(path.join(repo,dir,'check.mjs'),'export const value = 42;\n',{mode:0o600});
+ }
+ fs.writeFileSync(path.join(repo,'workflow-improvement/SKILL.md'),'003');
+ const git=(...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=test@example.invalid',...args],{cwd:repo,
+  encoding:'utf8',env:{PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}}).trim();
+ git('init','-q');git('add','--','.');
+ const revision=git('commit-tree',git('write-tree'),'-m','fixture'),release=path.join(releases,revision);
+ fs.mkdirSync(release,{recursive:true,mode:0o700});
+ for(const dir of fs.readdirSync(repo))if(dir!=='.git')fs.cpSync(path.join(repo,dir),path.join(release,dir),{recursive:true});
  fs.symlinkSync(release,path.join(releases,'current'));
  const input_set=hash('本次调用'),inputs=path.join(f.config.state_dir,'inputs',input_set);
  fs.mkdirSync(inputs,{mode:0o700,recursive:true});
@@ -348,12 +359,16 @@ test('管理探活仅确认当前实际安装和只读模型，既不启动也�
 });
 
 test('管理活动用原 CLI 和独立空目录，仅开放限定只读 shell，固定版本和全文',async t=>{
- const f=managementFixture(t),r=f.start(),reply=await f.call(r);
+ const f=managementFixture(t),r=f.start(),raw=Buffer.from([255,0,12]);
+ fs.mkdirSync(path.join(f.inputs,'a'));fs.writeFileSync(path.join(f.inputs,'a/data'),raw);
+ fs.writeFileSync(path.join(f.inputs,'a.json'),'first');
+ const reply=await f.call(r);
  assert.equal(reply.code,0,reply.out);
  const done=await f.poll(r,v=>v?.launch_state==='stopped');
  assert.equal(done.status,'completed');assert.equal(done.frozen.access,r.access);
  assert.equal(done.frozen.stdin_digest,r.input_digest);assert.equal(done.frozen.management_revision,r.revision);
  assert.equal(done.frozen.management_input_set,r.input_set);
+ assert.equal(done.frozen.management_inputs_sha256,hash(JSON.stringify([['a.json',hash('first')],['a/data',hash(raw)]])));
  assert.equal(done.frozen.management_skills_sha256,hash(JSON.stringify(r.skills)));
  const [actual]=f.launches();assert.equal(actual.text,r.prompt);assert.equal(actual.unsafe,null);
  assert.equal(JSON.parse(done.result.stdout).account,'subscription-a');
@@ -436,7 +451,7 @@ test('管理脚本解释器单独绑定，实体或摘要改变后拒绝探活�
 if(process.platform==='darwin'&&process.env.NATIVE_AGENT_CODEX_SANDBOX)test('管理活动真实 Codex 沙盒仅可读本次脚本和输入，拒绝写入、相邻目录和网络',async t=>{
  const f=managementFixture(t,true,process.env.NATIVE_AGENT_NODE),r=f.start();
  const script=path.join(f.release,'activity-authoring/check.mjs');
- fs.writeFileSync(script,'export const value = 42;\n',{mode:0o600});
+
  const original=path.join(f.inputs,'original.json'),other=path.join(f.config.state_dir,'other.json');
  fs.writeFileSync(original,'42',{mode:0o600});fs.writeFileSync(other,'forbidden',{mode:0o600});
  assert.equal((await f.call(r)).code,0);
@@ -463,4 +478,18 @@ test('管理执行仅使用固定版本自带的 Code Mode 主机',async t=>{
  fs.appendFileSync(path.join(path.dirname(f.p.command),'codex-code-mode-host'),'drift');
  assert.notEqual((await f.call(f.ready)).code,0);
  assert.equal(f.launches().length,0);
+});
+
+test('管理探活和开工核对 Git 同提交配套脚本及跨技能依赖的增删改和执行位',async t=>{
+ const f=managementFixture(t),file=path.join(f.release,'activity-authoring/check.mjs'),body=fs.readFileSync(file);
+ const refused=async()=>{assert.equal((await f.call(f.ready)).value.ready,false);assert.notEqual((await f.call(f.start())).code,0);};
+ assert.equal((await f.call(f.ready)).value.ready,true);
+ fs.unlinkSync(file);await refused();
+ fs.writeFileSync(file,'drift');await refused();
+ fs.writeFileSync(file,body);fs.chmodSync(file,0o700);await refused();
+ fs.chmodSync(file,0o600);fs.writeFileSync(file+'.extra',body);await refused();fs.unlinkSync(file+'.extra');
+ f.ready.skills[0]={path:'workflow-improvement/SKILL.md',digest:'sha256:'+hash('003')};
+ assert.equal((await f.call(f.ready)).value.ready,true);
+ fs.unlinkSync(path.join(f.release,'workflow-verification/check.mjs'));await refused();
+ assert.deepEqual(f.launches(),[]);
 });
