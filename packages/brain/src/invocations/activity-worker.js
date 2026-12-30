@@ -110,6 +110,7 @@ export function createInvocationActivityExecutor(db,{task,runId,submitActivity,c
  if(envelope?.verifier)executeSkill.independentReview=async(check,{signal,remaining_ms})=>{
   const request=independentReviewRequest(envelope,executions.get(check.activity),check);
   const child=await runChild(request,{signal,budget:{max_duration_s:remaining_ms/1000}},true);
+  if(submitActivity.readEvidence)await submitActivity.readEvidence(child);
   return independentReviewResult(request,child);
  };
  return executeSkill;
