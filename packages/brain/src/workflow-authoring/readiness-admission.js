@@ -1,4 +1,4 @@
-import {readFixedGitFile} from './fixed-git-source.js';
+import {readInvocationFile} from './fixed-git-source.js';
 import {probeInvocationRuntime} from '../invocations/resolve.js';
 /** 仅本轮缓存固定Git字节与即时资源探测，不能跨轮延长权限有效期。 */
 export function readinessAdmission(options={}){
@@ -11,7 +11,7 @@ export function readinessAdmission(options={}){
   if(!files.has(key)){
    if(files.size>=64)throw Error('readiness_source_limit');
    files.set(key,Promise.resolve().then(async()=>{
-    check();const value=await (options.readFile??readFixedGitFile)(source,{...options,deadline,signal});check();
+    check();const value=await (options.readFile??readInvocationFile)(source,{...options,deadline,signal});check();
     bytes+=Buffer.byteLength(value);if(bytes>512*1024)throw Error('readiness_source_limit');return value;
    }));
   }

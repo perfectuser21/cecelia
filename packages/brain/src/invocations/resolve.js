@@ -1,4 +1,5 @@
 import { compileInvocation } from '../orchestrator/invocation-plan.js';
+import { CENTRAL_REPO } from '../lib/central-workflow-bundle.js';
 import { createSkillEnvelope } from '../orchestrator/skill-activity-adapter.js';
 import { definitionDigest,object,uuid,requireCondition } from '../workflow-authoring/contracts.js';
 import { legacyExecutorEntries } from '../execution-directory/legacy-executor.js';
@@ -20,9 +21,14 @@ export function validateTargetRequest(body) {
 function source(row) {return {repo:row.source_repo,ref:row.source_path,revision:row.source_commit};}
 function activityDefinition(row) {
   const contract=row.payload.contract;
+  const author=contract.workflow_authoring,required=contract.input_schema?.required;
+  const direct=row.source_repo===CENTRAL_REPO&&author?.source?.repo===CENTRAL_REPO
+    &&author.source.ref===row.source_path&&author.source.revision===row.source_commit
+    &&Array.isArray(required)&&required.every(field=>contract.input_mapping?.[field]==='$input.'+field)
+    &&Object.values(contract.input_mapping??{}).every(path=>typeof path==='string'&&path.startsWith('$input.'));
   return {key:'single-activity',tenant_id:contract.tenant_id,source:source(row),
     input_schema:contract.input_schema,output_schema:contract.output_schema,
-    activities:[{...contract,key:'single'}]};
+    ...(direct?{runtime:author.runtime,activities:[contract]}:{activities:[{...contract,key:'single'}]})};
 }
 async function loadDefinition(db,body,tenantId) {
   if(body.mode==='candidate'){
@@ -33,7 +39,11 @@ async function loadDefinition(db,body,tenantId) {
     requireCondition(definition&&definitionDigest(definition)===body.compose_sha256,'候选组装摘要已变化',409);
     const expected=`candidate:${body.compose_sha256}`;
     requireCondition(!body.target.definition_version_id||body.target.definition_version_id===expected,'候选版本身份不匹配',409);
-    const stableId=row.payload.workflow_authoring_request?.workflow_id??row.result?.workflow_authoring?.request?.workflow_id;
+    const authoring=row.result.workflow_authoring;
+    const declaredId=row.payload.workflow_authoring_request?.workflow_id;
+    const stableId=declaredId??authoring.request?.workflow_id;
+    const candidateWorkflowIds=[declaredId,authoring.request?.workflow_id,authoring.outputs.intake?.workflow_id]
+      .filter(id=>id!==undefined);
     let candidateTrace;
     if(row.result?.workflow_authoring?.request?.execution_protocol===EXECUTION_PROTOCOL){
       await requireCandidateEnvironment(db);
@@ -50,9 +60,10 @@ async function loadDefinition(db,body,tenantId) {
       requireCondition(selected,'候选定义未包含该活动',404);
       return {definition:{...definition,key:'single-activity',input_schema:selected.input_schema,output_schema:selected.output_schema,
         activities:[{...selected,key:selected.key??'single',input_mapping:undefined}],output_mapping:undefined},target,
+        candidateWorkflowIds,
         candidateTrace:candidateTrace?{...candidateTrace,slots:candidateTrace.slots.filter(s=>s.slot_key===selected.key)}:undefined};
     }
-    return {definition,target:canonical??{...body.target,definition_version_id:expected},candidateTrace};
+    return {definition,target:canonical??{...body.target,definition_version_id:expected},candidateTrace,candidateWorkflowIds};
   }
   const kind=body.target.kind,args=[body.target.definition_version_id,body.target.id];
   const row=(kind==='activity'
@@ -91,14 +102,20 @@ export async function probeInvocationRuntime({fetchFn=globalThis.fetch,signal,de
   const live=results.find(r=>r.status==='fulfilled');
   return live?{ready:true,...live.value}:{ready:false,code:'transport_resource_unavailable'};
 }
-async function releaseFor(db,target,activities){
+export function matchesInvocationRelease(release,envelope){
+  const {target,activities,verifier}=envelope;
+  const versions=release.payload[target.kind==='activity'?'activities':'workflows'];
+  const includesSkill=(impl,sha256)=>release.payload.components?.some(c=>c.kind==='skill'&&c.repo===impl.repo
+    &&c.path===impl.path&&c.revision===impl.revision&&c.digest===`sha256:${sha256}`);
+  return versions?.some(v=>v.id===target.definition_version_id&&v[`${target.kind}_id`]===target.id)
+    &&activities.every(a=>includesSkill(a.implementation,a.skill_sha256))
+    &&(!verifier||includesSkill(verifier.implementation,verifier.sha256));
+}
+async function releaseFor(db,envelope){
   const rows=(await db.query(`SELECT r.* FROM release_versions r
     WHERE r.payload->'verification'->>'status'='verified' ORDER BY r.created_at DESC LIMIT 100`)).rows;
   for(const r of rows){
-    const list=r.payload[target.kind==='activity'?'activities':'workflows'];
-    const matched=list?.some(v=>v.id===target.definition_version_id&&v[`${target.kind}_id`]===target.id)
-      &&activities.every(a=>r.payload.components?.some(c=>c.kind==='skill'&&c.repo===a.implementation.repo&&c.path===a.implementation.path&&c.revision===a.implementation.revision&&c.digest===`sha256:${a.skill_sha256}`));
-    if(matched&&(await (await import('../lib/release-index.js')).getReleaseGate(db,r.id)).deployed)return r;
+    if(matchesInvocationRelease(r,envelope)&&(await (await import('../lib/release-index.js')).getReleaseGate(db,r.id)).deployed)return r;
   }
   return null;
 }
@@ -111,13 +128,14 @@ export async function resolveInvocation(db,body,tenantId='default',options={}){
   let envelope=null,release=null;
   const gaps=[...plan.gaps];
   if(!gaps.some(g=>g.code!=='input_schema_invalid')){
-    try {envelope=await createSkillEnvelope({tenant_id:tenantId,target,input:body.input,input_sha256:definitionDigest(body.input),plan,mode:body.mode,authoring_task_id:body.authoring_task_id,compose_sha256:body.compose_sha256,candidateTrace:loaded.candidateTrace},options);}
+    try {envelope=await createSkillEnvelope({tenant_id:tenantId,target,input:body.input,input_sha256:definitionDigest(body.input),plan,mode:body.mode,authoring_task_id:body.authoring_task_id,compose_sha256:body.compose_sha256,
+      candidateWorkflowIds:loaded.candidateWorkflowIds,candidateTrace:loaded.candidateTrace},options);}
     catch {gaps.push({code:'implementation_source_unverified'});}
   }
   const runtime=await (options.probeRuntime??probeInvocationRuntime)();
   if(!runtime.ready)gaps.push({code:runtime.code??'runtime_admission_unverified'});
   if(body.mode==='released'&&envelope){
-    release=await releaseFor(db,target,envelope.activities);
+    release=await releaseFor(db,envelope);
     if(!release)gaps.push({code:'verified_release_missing'});
     else {envelope.release_id=release.id;const {envelope_sha256:_hash,...raw}=envelope;envelope.envelope_sha256=definitionDigest(raw);}
   }
