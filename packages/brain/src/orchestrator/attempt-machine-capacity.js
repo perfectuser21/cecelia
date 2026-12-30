@@ -20,6 +20,14 @@ export const MACHINE_CAPACITY_TRY_LOCK_SQL = `
   ) AS acquired
 `;
 
+// 只读检查互相兼容；仍与同一键上的预约、变更和撤权独占锁互斥。
+export const MACHINE_INSPECTION_LOCK_SQL = `
+  SELECT pg_advisory_xact_lock_shared(hashtextextended('harness_attempt_machine:' || $1::text, 0))
+`;
+export const MACHINE_INSPECTION_TRY_LOCK_SQL = `
+  SELECT pg_try_advisory_xact_lock_shared(hashtextextended('harness_attempt_machine:' || $1::text, 0)) AS acquired
+`;
+
 export function prepareAttemptMachineCapacity(input) {
   const snapshot = input?.capacitySnapshot;
   const autonomousSingleton = AUTONOMOUS_SINGLETON_ROLES.has(input?.role)
