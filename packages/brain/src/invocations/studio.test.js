@@ -120,7 +120,9 @@ it('每次重新核对版本，只启动一次。按原身份读回子输出，�
   expect(request.prompt).toContain('缺少本次验收必需原件仍返回 error');
   expect(request.prompt).toContain('按合同报告缺口');
   expect(request.prompt).toContain('单独的原件指针');
-  expect(request.prompt.endsWith(child.prompt.slice(child.prompt.indexOf('{"protocol":')))).toBe(true);
+  expect(request.prompt).toContain('studio-activity-work-v1');
+  expect(request.prompt).not.toContain('skill-activity-result-v1');
+  expect(request.prompt).toContain(envelope.activities[0].skill_content);
   expect(request).toMatchObject({tenant:'default',department:'main',role:'agent',account_ref:'brain-default',
     task_id:child.task_id,run_id:child.run_id,input_digest:hash(request.prompt),skill_ids:[],
     access:'management-read-only/v1',model,thinking:'medium',revision,skills,input_set:inputSet});
@@ -228,6 +230,8 @@ it.each(['same','other-set','changed-file'])('独立核验使用本次原件、�
   expect(receipt.run_id).toBe(child.run_id);
   expect(receipt.run_id).not.toBe(execution.run_id);
   expect(calls[1].prompt).toContain(envelope.verifier.content);
+  expect(calls[1].prompt).toContain('studio-review-work-v1');
+  expect(calls[1].prompt).not.toContain('skill-activity-review-v1');
   expect(calls[1].prompt).toContain(execution.run_id);
   expect(calls[1].prompt).toContain(hash('原件目录'));
   expect(JSON.stringify(receipt)).not.toContain('不得回传');

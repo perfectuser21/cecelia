@@ -76,7 +76,9 @@ export function createInvocationActivityExecutor(db,{task,runId,submitActivity,c
      const result=row.payload.last_run_result.result_summary;
      await onAgentEvent({type:'progress',message:'原子运行终态已独立读回',child_task_id:child.task_id,child_run_id:childRunId});
      if(strict)requireCondition(Date.now()<deadline&&!signal?.aborted,'独立核验超时或已取消');
-     return {...childRef,result};
+     const childResult={...childRef,result};
+     return strict&&submitActivity.readEvidence
+       ?submitActivity.readEvidence(childResult,{request,review}):childResult;
     }
    }
    const events=(await db.query('SELECT event_type,payload,created_at FROM task_events WHERE task_id=$1 ORDER BY created_at DESC LIMIT 100',[child.task_id])).rows;
@@ -102,7 +104,6 @@ export function createInvocationActivityExecutor(db,{task,runId,submitActivity,c
  const executeSkill=async(request,options)=>{
   const child=await runChild(request,options);
   if(envelope?.verifier&&request.contract?.validation?.kind==='independent'){
-   if(submitActivity.readEvidence)child.observation=await submitActivity.readEvidence(child);
    executions.set(request.identity.activity,{identity:request.identity,...child});
   }
   return child.result;
@@ -110,7 +111,6 @@ export function createInvocationActivityExecutor(db,{task,runId,submitActivity,c
  if(envelope?.verifier)executeSkill.independentReview=async(check,{signal,remaining_ms})=>{
   const request=independentReviewRequest(envelope,executions.get(check.activity),check);
   const child=await runChild(request,{signal,budget:{max_duration_s:remaining_ms/1000}},true);
-  if(submitActivity.readEvidence)await submitActivity.readEvidence(child);
   return independentReviewResult(request,child);
  };
  return executeSkill;

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { studioWorkResult } from './studio-work.js';
 import { internalServiceHeaders } from '../lib/internal-service-auth.js';
 
 // 远端回执只结束自己的子运行。父流程仍按任务、运行和终态三方读回判定，禁止在回调异常后重派。
@@ -26,7 +27,8 @@ export function studioSubmitter(db,task,envelope,{submit,fetchFn=globalThis.fetc
       body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
     if(!response.ok)throw Error('studio_child_callback_unconfirmed');
   };
-  submitActivity.readEvidence=async({task_id,run_id,result})=>{
+  submitActivity.readEvidence=async(child,context)=>{
+    const {task_id,run_id,result}=child;
     const {rows}=await db.query(`SELECT payload FROM task_events current_receipt
       WHERE task_id=$1 AND event_type='invocation_native_receipt' AND payload->>'run_id'=$2
       AND NOT EXISTS (
@@ -43,7 +45,9 @@ export function studioSubmitter(db,task,envelope,{submit,fetchFn=globalThis.fetc
       ||!/^[0-9a-f]{64}$/.test(proof.management_inputs_sha256))throw Error('studio_evidence_unconfirmed');
     originalDigest=proof.management_inputs_sha256;
     const {machine_id,access,actual_cli_model,revision,management_inputs_sha256,output_sha256,commands}=proof;
-    return {task_id,run_id,machine_id,access,actual_cli_model,revision,management_inputs_sha256,output_sha256,commands,input_set:inputSet};
+    const observation={task_id,run_id,machine_id,access,actual_cli_model,revision,management_inputs_sha256,output_sha256,commands,input_set:inputSet};
+    if(!context)return observation;
+    return {task_id,run_id,observation,result:studioWorkResult(child,context,proof)};
   };
   return submitActivity;
 }
