@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-
 # The fixed launcher copies this file, not newly added helper modules.
 restore_managed_workspace() {
     node --input-type=module - "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "$BRANCH" "$PROJECT_ROOT" "$SCRIPT_DIR" "$BRAIN_API_URL" <<'NODE'
@@ -209,8 +208,10 @@ try {
     git(project,'reset','--hard',pr.head);
     if(git(project,'rev-parse','HEAD').trim()!==pr.head || git(project,'status','--porcelain=v1','-z','--untracked-files=all','--ignore-submodules=none')!=='') fail();
     await authority();
+    const dependencies=m.repo==='perfectuser21/cecelia'&&m.scope.domain==='ci_tests'&&m.scope.map_node==='F1'
+      ?await (await import(path.join(script,'../coding-workflow/lib/codex-auth.mjs'))).prepareCiDependencies({project,pr,scope:m.scope,task:taskSnapshot,authority,git}):'';
     const review=inventory===undefined?'':'操作者核验的工作树盘点数据（只读）：'+JSON.stringify(Object.fromEntries(fields.map(k=>[k,inventory[k]])));
-    console.log('PRv2:'+JSON.stringify({task_id:task,repo:pr.repo,pr_number:pr.number,pr_url:pr.url,head_sha:pr.head,base_sha:pr.base,run_id:run,claimed_by:owner,claim_epoch:m.claim_epoch,branch,review}));
+    console.log('PRv2:'+JSON.stringify({task_id:task,repo:pr.repo,pr_number:pr.number,pr_url:pr.url,head_sha:pr.head,base_sha:pr.base,run_id:run,claimed_by:owner,claim_epoch:m.claim_epoch,branch,review:review+dependencies}));
     process.exit(0);
   }
   for (const dir of [old,project]) {
@@ -496,5 +497,4 @@ run_codex_turn() {
     fi
     if [[ -n "$observer_pid" ]]; then kill "$observer_pid" 2>/dev/null || true; wait "$observer_pid" 2>/dev/null || true; fi
 }
-
 run_codex_turn
