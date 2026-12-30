@@ -356,11 +356,8 @@ NODE
 register_resume_candidate() {
     [[ "${MANAGED_CECELIA_RESUME:-}" == true ]] || return 0
     local repo number head work artifact pr current guard uncertain=0 deadline remaining digest main patch
-    repo=$(jq -er '.repo' <<< "$MANAGED_RESUME_PR") || return 1
-    number=$(jq -er '.pr_number' <<< "$MANAGED_RESUME_PR") || return 1
-    head=$(jq -er '.head_sha' <<< "$MANAGED_RESUME_PR") || return 1
-    TASK_SNAPSHOT=$(read_task) || return 1
-    require_runner_binding
+    IFS=$'\t' read -r repo number head < <(jq -er '[.repo,.pr_number,.head_sha] | select(all(.[]; . != null and . != false)) | @tsv' <<< "$MANAGED_RESUME_PR") || return 1
+    TASK_SNAPSHOT=$(read_task) || return 1; require_runner_binding
     guard=$(curl -fsS --max-time 120 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}/managed-pr-candidate-capability?run_id=${BOUND_RUN}") || return 1
     jq -e --argjson t "$MANAGED_RESUME_PR" '
       .schema_version == "managed-candidate-patch/v1" and .task_id == $t.task_id and .run_id == $t.run_id
@@ -466,10 +463,13 @@ if [[ "$RETRY_COUNT" == 1 ]]; then
 fi
 
 run_codex_turn() {
-    local previous_usage ERR_FILE EVENTS usage observer_pid=""
+    local previous_usage ERR_FILE EVENTS usage review_state observer_pid=""
     if [[ -n "${MANAGED_PR_OBSERVATION_PATH:-}" ]]; then node "$SCRIPT_DIR/../coding-workflow/lib/codex-auth.mjs" --observe-managed-pr "${MANAGED_PR_OBSERVATION_PATH%/*}" "$WORKTREE_BASE" "$BRAIN_API_URL" "$TASK_ID" "$BOUND_RUN" "$BOUND_OWNER" "${MANAGED_PR_WATCH_INPUT:-$MANAGED_RESUME_PR}" & observer_pid=$!; fi
-    previous_usage="$USAGE_BATCHES"
-    USAGE_BATCHES="null"
+    if [[ "${MANAGED_CECELIA_RESUME:-}" == true ]]; then
+        review_state=$(node "$SCRIPT_DIR/../fleet-worker/managed-coding-repositories.cjs" --wait-observation "$MANAGED_PR_OBSERVATION_PATH" "$BRAIN_API_URL" "$MANAGED_RESUME_PR" "$observer_pid" <<< "$TASK_SNAPSHOT") || { kill "$observer_pid" 2>/dev/null || true; wait "$observer_pid" 2>/dev/null || true; return 1; }
+        CODEX_PROMPT+=$'\n'"$review_state"
+    fi
+    previous_usage="$USAGE_BATCHES"; USAGE_BATCHES="null"
     if ERR_FILE=$(mktemp "$(dirname "$CODEX_MANAGED_ARGS_FILE")/.stderr.XXXXXXXX"); then
         EVENTS=$(cd "$PROJECT_ROOT" && {
             CODEX_HOME="$CODEX_HOME" "$CODEX_BIN" exec --model "$CODEX_MODEL" --json \

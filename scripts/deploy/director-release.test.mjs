@@ -24,12 +24,13 @@ test('主线 Brain 发布结算后必须请求同版本 Director，拒绝旧版�
   `);
   const events = [];
   let actual = sha;
+  const f1 = {status:'verified', runtime_sha:sha, revision:sha, digest:'b'.repeat(64)};
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     events.push([await readFile(join(root, 'settled'), 'utf8'), req.method, req.url, JSON.parse(body)]);
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ status: 'verified', target_sha: sha, director_sha: actual }));
+    res.end(JSON.stringify({ status: 'verified', target_sha: sha, director_sha: actual, f1 }));
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -41,7 +42,10 @@ test('主线 Brain 发布结算后必须请求同版本 Director，拒绝旧版�
     }
   }
   await deploy();
-  assert.deepEqual(events, [['brain\n', 'POST', '/api/brain/deploy', { mode: 'director', sha }]]);
+  assert.deepEqual(events, [['brain\n', 'POST', '/api/brain/deploy', { mode: 'director', sha, verify_f1:true }]]);
+  f1.runtime_sha = 'c'.repeat(40);
+  await assert.rejects(deploy());
+  f1.runtime_sha = sha;
   actual = 'b'.repeat(40);
   await assert.rejects(deploy());
 });

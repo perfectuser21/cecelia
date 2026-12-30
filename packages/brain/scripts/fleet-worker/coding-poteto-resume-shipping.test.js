@@ -46,7 +46,10 @@ it('旧 launcher 重复请求独评时读取完成证明并进入第三轮，录
 },60000);
 
 it('旧 launcher 只在受保护证明下将旧运行候选重绑至当前运行',async()=>{
- await withLegacyRunnerIntent(async({intent,getHostResult,job,oldRun})=>{const r=getHostResult();expect(r.rebindWrites).toBe(1);expect(r.oldCandidate.current_run_id).toBe(oldRun);expect(r.candidate).toEqual({...r.oldCandidate,current_run_id:job.run_id});expect(intent.run_id).toBe(job.run_id);},{rebind:'allowed'});
+ await withLegacyRunnerIntent(async({intent,getHostResult,job,oldRun,runRoot})=>{const r=getHostResult();
+ expect(JSON.parse(fs.readFileSync(`${runRoot}/model.json`,'utf8')).args.join(' ')).toContain('禁止重复独验或再次录证');
+ expect(r.permitReads).toBe(0);expect(r.completionReads).toBeGreaterThan(0);
+ expect(r.rebindWrites).toBe(1);expect(r.oldCandidate.current_run_id).toBe(oldRun);expect(r.candidate).toEqual({...r.oldCandidate,current_run_id:job.run_id});expect(intent.run_id).toBe(job.run_id);},{rebind:'allowed'});
 },30000);
 it.each(['denied','drift'])('旧 launcher 拒绝跨运行重绑 %s 且不启动模型',async mode=>{
  await withLegacyRunnerIntent(async({getHostResult,runRoot})=>{const r=getHostResult();expect(r.rebindWrites).toBe(0);expect(r.candidate).toEqual(r.oldCandidate);expect(fs.existsSync(`${runRoot}/model.json`)).toBe(false);},{rebind:mode,expectNoIntent:true,timeoutMs:6000});

@@ -91,10 +91,11 @@ async function scenario(t, {same = false, brainChanged = false, force = false, c
       assert.equal(req.headers.authorization, 'Bearer synthetic-fixture-only');
       assert.equal(JSON.parse(raw).sha, target);
       if (JSON.parse(raw).mode === 'director') {
+        assert.equal(JSON.parse(raw).verify_f1,true);
         requests.at(-1).director = true;
         res.writeHead(directorFails ? 403 : 200);
         directorFails = false;
-        res.end(JSON.stringify({status: 'verified', target_sha: target, director_sha: target}));
+        res.end(JSON.stringify({status: 'verified', target_sha: target, director_sha: target, f1:{status:'verified',runtime_sha:target,revision:target,digest:'a'.repeat(64)}}));
         return;
       }
       if (rejectPost) { res.writeHead(403); res.end('{}'); return; }

@@ -7,7 +7,7 @@
 # 每日 05:00 的 run-all-scans 全扫保留作兜底;账龄哨兵(>24h stale:true)继续押尾。
 # 语义:
 #   - ls-remote 失败 → 静默跳过(网络抖动不误触发,哨兵兜底)
-#   - SHA 未变且最近成功扫描 <10min → 无输出退出
+#   - SHA 未变且最近成功扫描 <4min → 无输出退出
 #   - SHA 变了 → 跑 run-all-scans,成功才记 SHA;失败不记账,下一轮自动重试
 # 测试注入:RESCAN_STATE_FILE / RESCAN_SCAN_CMD
 # =============================================================================
@@ -59,7 +59,7 @@ SCAN_TIMEOUT_SECONDS="${RESCAN_SCAN_TIMEOUT_SECONDS:-2400}"
 
 STATE_FILE="${RESCAN_STATE_FILE:-/tmp/registry-scan-last-sha}"
 SCAN_CMD="${RESCAN_SCAN_CMD:-bash scripts/scan/run-all-scans.sh}"
-MAX_AGE_SEC="${RESCAN_MAX_AGE_SEC:-${RESCAN_MAX_AGE_SECONDS:-600}}"
+MAX_AGE_SEC="${RESCAN_MAX_AGE_SEC:-${RESCAN_MAX_AGE_SECONDS:-240}}"
 NOW_EPOCH="${RESCAN_NOW_EPOCH:-$(date +%s)}"
 
 REMOTE_SHA=$(git ls-remote origin refs/heads/main 2>/dev/null | awk '{print $1}')

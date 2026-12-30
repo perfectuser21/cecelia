@@ -1,5 +1,5 @@
 import {registerInstructionBookRoute} from './instruction-book.js';
-import { directorFailureStage, releaseDirector } from '../lib/director-release.js';
+import { handleDirectorDeployment } from './director-deployment.js';
 import { canReadDeploymentSettlement, loadDeploymentRetentionRuntime } from '../lib/deploy-retention-runtime.js';
 import { deployStages } from '../lib/deploy-stages.js';
 import {randomUUID} from 'node:crypto';
@@ -2596,16 +2596,11 @@ router.post('/deploy', rateLimit({windowMs:60_000,limit:30,standardHeaders:'draf
     return res.status(401).json({ error: 'Invalid or missing deploy token' });
   }
 
-  const { changed_paths, staging, mode, sha } = req.body || {};
+  const { changed_paths, staging, mode, sha, verify_f1 } = req.body || {};
   if(changed_paths!==undefined&&(!Array.isArray(changed_paths)||changed_paths.length>2000||changed_paths.some(p=>typeof p!=='string'||!p.length||p.length>1024||/[\0\r\n]/.test(p))))return res.status(400).json({error:'invalid changed paths'});
   if(sha!==undefined&&(typeof sha!=='string'||!/^[a-f0-9]{40}$/.test(sha)))return res.status(400).json({error:'invalid deploy sha'});
-  if (mode === 'director') {
-    if (staging !== undefined || changed_paths !== undefined || !sha) return res.sendStatus(400);
-    try {
-      return res.json(await releaseDirector(sha, deployState));
-    } catch (error) {
-      return res.status(503).json({ error: 'Director 发布或版本核验失败', stage: directorFailureStage(error) });
-    }
+  if (mode === 'director' || verify_f1 !== undefined) {
+    return handleDirectorDeployment(req.body, res, deployState, pool);
   }
   const isStagingDeploy = staging === true || mode === 'staging';
 

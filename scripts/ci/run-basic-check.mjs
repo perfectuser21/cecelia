@@ -39,6 +39,7 @@ export function commandsFor(component, shard) {
         step('.', 'node', 'scripts/ci/basic-runtime-smoke.mjs', '--validate-only'),
         step('packages/brain', 'node', 'src/migrate.js'),
         { ...step('packages/brain', 'npx', '--no-install', 'vitest', 'run', '--config', '../../scripts/ci/deep-integration.config.mjs',
+          'src/__tests__/integration/fact-snapshot-store.integration.test.js',
           'src/__tests__/integration/task-lease-device-pool.pg.integration.test.js',
           'src/__tests__/integration/mcp-result-dedup.pg.integration.test.js',
           'src/__tests__/integration/task-lifecycle.pg.integration.test.js',

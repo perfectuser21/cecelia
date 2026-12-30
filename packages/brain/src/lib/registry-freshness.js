@@ -13,7 +13,7 @@ export const FULL_SCAN_DURATION_SECONDS = 600;
  * 触发重扫的账龄阈值。**必须与 scripts/scan/rescan-if-changed.sh 的
  * `RESCAN_MAX_AGE_SECONDS` 默认值一致**（由 registry-freshness-budget.test.js 机械比对）。
  */
-export const RESCAN_TRIGGER_SECONDS = 600;
+export const RESCAN_TRIGGER_SECONDS = 240;
 
 /** rescan 的 cron 粒度(SSOT 写在 rescan-if-changed.sh 头注释:每 5 分钟一次)。 */
 export const RESCAN_CRON_PERIOD_SECONDS = 300;
