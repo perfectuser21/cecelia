@@ -13,7 +13,9 @@ async function fixture(change=()=>{}) {
  const view={number:42,url,state:'OPEN',headRefName:'cp-test',headRefOid:head,isCrossRepository:false,baseRefName:'main',baseRefOid:ctx.remoteBase??main,mergedAt:null,mergeCommit:null},landed={...view,state:ctx.closeAfter?'CLOSED':'MERGED',mergedAt:'2026-12-28T00:00:00Z',mergeCommit:{oid:'c'.repeat(40)}};
  const gh=path.join(bin,'gh');fs.writeFileSync(gh,`#!/bin/sh\nif [ "$1" = api ]; then printf '%s\\n' '${JSON.stringify({strict:!ctx.noStrict,contexts:['required-check']})}'; elif [ "$2" = checks ]; then printf '%s\\n' '${JSON.stringify([{name:'required-check',workflow:'',bucket:ctx.badCI?'fail':'pass'}])}'; elif [ "$2" = view ]; then if [ -f '${merged}' ]; then printf '%s\\n' '${JSON.stringify(landed)}'; else printf '%s\\n' '${JSON.stringify(view)}'; fi; elif [ "$2" = merge ]; then printf 'merge\\n' >> '${calls}'; touch '${merged}'; exit ${ctx.dropMerge?1:0}; else exit 2; fi\n`);fs.chmodSync(gh,0o755);
  const watcher=path.join(root,'.managed-skills/.claude/skills/dev/scripts/watch-pr');fs.mkdirSync(path.dirname(watcher),{recursive:true});fs.writeFileSync(watcher,`#!/bin/sh\n${ctx.stubbornWatcher?"trap '' TERM\nsleep 5\n":ctx.slowWatcher?'sleep 2\n':''}case " $* " in *' --status-only '*) printf '%s\\n' '${JSON.stringify({kind:'STATUS',rows:[{kind:'merged',context:{owner:'perfectuser21',repo:'cecelia',number:42},facts:{headRefOid:head,baseRefName:'main'}}]})}';; *) printf '%s\\n' '${JSON.stringify({kind:ctx.badWatcher?'BLOCKER':'READY',scope:{kind:'single',pr:{kind:'ready-pr',context:{owner:'perfectuser21',repo:'cecelia',number:42},proof:{mergeability:'clear',threads:[],ci:{kind:'ci-clean'},gate:{state:'OPEN',draft:'not-draft'}}}}})}';; esac\n`);fs.chmodSync(watcher,0o755);
- let capabilityReads=0,readinessReads=0;const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');const checked=Date.now();if(req.url===`/api/brain/tasks/${taskId}`)return res.end(JSON.stringify({id:taskId,status:'in_progress',claimed_by:ctx.loseDuring?'other':'worker',claimed_at:'2026-12-27T12:34:56.123Z',payload:{current_run_id:runId,...(ctx.stopDuring?{stop_requested:true}:{})},result:{ship_candidate:candidateFull}}));if(req.url.includes('shipping-readiness')){
+ let capabilityReads=0,readinessReads=0,taskReads=0;const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');const checked=Date.now();if(req.url===`/api/brain/tasks/${taskId}`)return res.end(JSON.stringify({id:taskId,status:'in_progress',
+   managed_delivery:{execution_authority:{state:ctx.temporary&&++taskReads===1?'unconfirmed':'observed_running',claimer:'worker',claim_epoch:ctx.changeEpoch?'other':epoch,run_id:runId}},
+   claimed_by:ctx.loseDuring?'other':'worker',claimed_at:'2026-12-27T12:34:56.123Z',payload:{current_run_id:runId,...(ctx.stopDuring?{stop_requested:true}:{})},result:{ship_candidate:candidateFull}}));if(req.url.includes('shipping-readiness')){
    readinessReads++;
    if(readinessReads===1&&ctx.pending){res.writeHead(409);return res.end('{}');}
    if(readinessReads===1&&ctx.drop)return req.socket.destroy();
@@ -22,8 +24,8 @@ async function fixture(change=()=>{}) {
    capabilityReads++;
    if(ctx.interrupt&&capabilityReads===2)return req.socket.destroy();
    if(ctx.capLost&&capabilityReads>2){res.writeHead(409);return res.end('{}');}res.end(JSON.stringify({schema_version:'managed-candidate-patch/v1',task_id:taskId,run_id:runId,claimed_by:'worker',claim_epoch:epoch,candidate}));});await new Promise(r=>server.listen(0,'127.0.0.1',r));
- const previous=process.env.PATH;process.env.PATH=bin+':'+previous;let result,error;const timers=[];if(ctx.operatorMerge)timers.push(setTimeout(()=>fs.writeFileSync(merged,'operator'),500));if(ctx.stopAfter)timers.push(setTimeout(()=>{ctx.stopDuring=true;},300));if(ctx.loseAfter)timers.push(setTimeout(()=>{ctx.loseDuring=true;},300));
- try{const args={output,root,api:`http://127.0.0.1:${server.address().port}`,taskId,runId,owner:'worker',trusted,waitBudgetMs:ctx.budget??2000,taskPollMs:50,remotePollMs:150};result=await shipManagedPr(args);if(ctx.repeat)result=await shipManagedPr(args);}catch(e){error=e.message;}
+ const previous=process.env.PATH;process.env.PATH=bin+':'+previous;let result,error;const timers=[],controller=new AbortController();if(ctx.interruptSignal)timers.push(setTimeout(()=>controller.abort('signal'),300));if(ctx.operatorMerge)timers.push(setTimeout(()=>fs.writeFileSync(merged,'operator'),500));if(ctx.stopAfter)timers.push(setTimeout(()=>{ctx.stopDuring=true;},300));if(ctx.loseAfter)timers.push(setTimeout(()=>{ctx.loseDuring=true;},300));
+ try{const args={output,root,controller,api:`http://127.0.0.1:${server.address().port}`,taskId,runId,owner:'worker',trusted,waitBudgetMs:ctx.budget??2000,taskPollMs:50,remotePollMs:150};result=await shipManagedPr(args);if(ctx.repeat)result=await shipManagedPr(args);}catch(e){error=e.message;}
  finally{for(const timer of timers)clearTimeout(timer);process.env.PATH=previous;server.close();}
  const count=fs.existsSync(calls)?fs.readFileSync(calls,'utf8').trim().split('\n').length:0,files=fs.readdirSync(runDirectory).filter(x=>x.startsWith('.managed-pr-intent-')),intent=files.length?JSON.parse(fs.readFileSync(path.join(runDirectory,files[0]),'utf8')):null;fs.rmSync(root,{recursive:true,force:true});return {result,error,count,intent,readinessReads,capabilityReads};
 }
@@ -54,4 +56,14 @@ test.each([['replaceIntent','intent_changed'],['wrongHash','readiness_changed']]
 });
 test('已失权不得写合并意图',async()=>{
  const r=await fixture(c=>{c.loseDuring=true;});expect(r.count).toBe(0);expect(r.intent).toBeNull();
+});
+
+test('只读重查瞬时不明的同一认领才可记录意图',async()=>{
+ const r=await fixture(c=>{c.temporary=true;c.budget=900;});expect(r.intent).not.toBeNull();expect(r.result.readiness_seen).toBe(true);expect(r.count).toBe(0);
+});
+test('身份纪元变化拒绝记录意图',async()=>{
+ const r=await fixture(c=>{c.changeEpoch=true;});expect(r.intent).toBeNull();expect(r.count).toBe(0);
+});
+test('外部终止时仅输出可追溯的终止原因',async()=>{
+ const r=await fixture(c=>{c.interruptSignal=true;});expect(r.result).toMatchObject({status:'unconfirmed',reason:'interrupted'});expect(r.count).toBe(0);
 });

@@ -140,6 +140,8 @@ export async function observeManagedPr({directory,root,api,taskId,runId,owner,tr
         ||c?.schema_version!==1||c.stage!=='candidate'||c.branch!==trusted.branch||c.evidence?.length!==1||c.evidence[0].result!=='OBSERVED'
         ||!Number.isSafeInteger(c.pr_number)||c.pr_number<1||c.pr_url!==`https://github.com/${trusted.repo}/pull/${c.pr_number}`)throw Error();
     } else if(guard.schema_version!=='managed-candidate-patch/v1'||c?.pr_number!==trusted.pr_number||c?.pr_url!==trusted.pr_url)throw Error();
+    const auth=task.managed_delivery?.execution_authority;
+    if(auth&&(auth.state!=='observed_running'||auth.claim_epoch!==trusted.claim_epoch||auth.claimer!==owner||auth.run_id!==runId))throw Error();
     const hash=createHash('sha256').update(JSON.stringify(canonicalObservation(c))).digest('hex');
     if(task.id!==taskId||task.status!=='in_progress'||task.claimed_by!==owner||typeof task.claimed_at!=='string'||!task.claimed_at.trim()||task.payload?.current_run_id!==runId
       ||task.payload?.stop_requested||task.payload?.cancel_requested||task.payload?.owner_hold
@@ -171,7 +173,7 @@ export async function observeManagedPr({directory,root,api,taskId,runId,owner,tr
       const after=await read(guardUrl),afterTask=await read(taskUrl);identity(afterTask,after);
       if(JSON.stringify(canonicalObservation(before))!==JSON.stringify(canonicalObservation(after)))throw Error();
       const now=Date.now();publish({schema_version:'managed-pr-observation/v1',status:'observed',task_id:taskId,run_id:runId,
-        repo:pr.repo,branch:pr.branch,pr_number:pr.pr_number,head_sha:pr.head_sha,main_sha:pr.main_sha,
+        repo:pr.repo,branch:pr.branch,pr_number:pr.pr_number,head_sha:pr.head_sha,main_sha:pr.main_sha,candidate_sha256:pr.candidate_sha256,
         checked_at:new Date(now).toISOString(),expires_at:new Date(now+20000).toISOString(),checks:buckets,watcher:{ci:row.ci.kind,unresolved_threads:row.threads.length,mergeable:row.facts.mergeable,draft:row.facts.isDraft}});
     } catch {publish({schema_version:'managed-pr-observation/v1',status:'unavailable'});}
     if(once||signal?.aborted)break;
@@ -184,7 +186,7 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
   try{await observeManagedPr({directory,root,api,taskId,runId,owner,trusted:JSON.parse(raw),signal:controller.signal});}catch{process.exitCode=1;}finally{clearInterval(monitor);}
 }
 
-export async function shipManagedPr({output,root,api,taskId,runId,owner,trusted,waitBudgetMs=600000,taskPollMs=5000,remotePollMs=30000}) {
+export async function shipManagedPr({output,root,api,taskId,runId,owner,trusted,waitBudgetMs=600000,taskPollMs=5000,remotePollMs=30000,controller=new AbortController()}) {
   const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i,sha=/^[a-f0-9]{40}$/;
   const fail=()=>{throw Error('managed_shipping_unconfirmed');};
   let fd,request;
@@ -198,12 +200,13 @@ export async function shipManagedPr({output,root,api,taskId,runId,owner,trusted,
     ||request.repo!=='perfectuser21/cecelia'||request.repo!==trusted.repo||request.pr!==trusted.pr_number
     ||!Number.isSafeInteger(request.pr)||!sha.test(request.head??'')||!sha.test(request.base??'')
     ||!/^https?:\/\/(?:localhost|127\.0\.0\.1):[0-9]+$/.test(api))fail();
-  const deadline=Date.now()+waitBudgetMs,controller=new AbortController(),remaining=()=>{const n=deadline-Date.now();if(n<=0)fail();return n;};
-  const read=async suffix=>{const r=await fetch(`${api}/api/brain/tasks/${taskId}/${suffix}?run_id=${runId}`,{redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(Math.min(120000,remaining()))])});if(r.status!==200)fail();return r.json();};
+  const deadline=Date.now()+waitBudgetMs,remaining=()=>{const n=deadline-Date.now();if(n<=0)fail();return n;};
+  const read=async suffix=>{const r=await fetch(`${api}/api/brain/tasks/${taskId}/${suffix}?run_id=${runId}`,{redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(Math.min(120000,remaining()))])});if(r.status>=500)throw Error('retry_read');if(r.status!==200)fail();return r.json();};
   const ready=async()=>{const r=await read('managed-pr-shipping-readiness'),now=Date.now(),checked=Date.parse(r.checked_at),expires=Date.parse(r.expires_at);
     if(r.schema_version!=='managed-pr-shipping-readiness/v1'||r.task_id!==taskId||r.run_id!==runId||r.claimed_by!==owner||r.claim_epoch!==trusted.claim_epoch
       ||r.repo!==request.repo||r.branch!==trusted.branch||r.pr_number!==request.pr||r.pr_url!==trusted.pr_url||r.head_sha!==request.head||r.main_sha!==request.base||!sha.test(r.pr_base_sha??'')
-      ||!Number.isFinite(checked)||!Number.isFinite(expires)||checked>now||expires<=now||expires-checked>15000
+      ||r.candidate_sha256!==pinned.candidate_sha256||r.pr_base_sha!==pinned.pr_base_sha)throw Error('readiness_changed');
+    if(!Number.isFinite(checked)||!Number.isFinite(expires)||checked>now||expires<=now||expires-checked>15000
       ||!Array.isArray(r.required_checks)||!r.required_checks.length||r.required_checks.some(x=>typeof x!=='string'||!x)||new Set(r.required_checks).size!==r.required_checks.length)fail();return r;};
   const capability=async()=>{const c=await read('managed-pr-candidate-capability'),p=c.candidate;
     if(c.schema_version!=='managed-candidate-patch/v1'||c.task_id!==taskId||c.run_id!==runId||c.claimed_by!==owner||c.claim_epoch!==trusted.claim_epoch
@@ -211,7 +214,7 @@ export async function shipManagedPr({output,root,api,taskId,runId,owner,trusted,
       ||!/^[a-f0-9]{64}$/.test(p.candidate_sha256??''))fail();return c;};
   const command=(bin,args,timeout=30000)=>boundedReadProcess(bin,args,{timeout:Math.min(timeout,remaining()),signal:controller.signal});
   const gh=async(args,allowed=[0])=>{const r=await command('gh',args);if(!allowed.includes(r.code)||r.signal)fail();return JSON.parse(r.text);};
-  const view=()=>gh(['pr','view',String(request.pr),'--repo',request.repo,'--json','number,url,state,headRefName,headRefOid,isCrossRepository,baseRefName,baseRefOid,mergedAt,mergeCommit']);
+  const view=()=>gh(['pr','view',String(request.pr),'--repo',request.repo,'--json','number,url,state,headRefName,headRefOid,isCrossRepository,baseRefName,baseRefOid,mergedAt,mergeCommit']).catch(()=>{throw Error('retry_read');});
   const matching=v=>v.number===request.pr&&v.url===trusted.pr_url&&v.headRefName===trusted.branch&&v.headRefOid===request.head
     &&v.isCrossRepository===false&&v.baseRefName==='main';
   const watcher=path.join(root,'.managed-skills/.claude/skills/dev/scripts/watch-pr');
@@ -228,9 +231,29 @@ export async function shipManagedPr({output,root,api,taskId,runId,owner,trusted,
       ||row.context?.owner!==org||row.context?.repo!==repo||row.context?.number!==request.pr||row.facts?.headRefOid!==request.head||row.facts?.baseRefName!=='main')return null;
     const receipt={status:'merged',task_id:taskId,run_id:runId,repo:request.repo,pr:request.pr,head:request.head,base:request.base,merge_sha:result.mergeCommit.oid};
     return receipt;};
-  const prior=await view();if(!matching(prior))fail();if(prior.state==='MERGED'){const landed=await confirm(prior);return landed?{...landed,status:'already_merged'}:{status:'unconfirmed'};}
+  const {retryRead,pollManagedShipping,verifyReviewOriginal,checkCompletion}=(await import('../../fleet-worker/managed-coding-repositories.cjs')).default;
+  const prior=await retryRead(view,controller.signal,taskPollMs);if(!matching(prior))fail();if(prior.state==='MERGED'){const landed=await confirm(prior);return landed?{...landed,status:'already_merged'}:{status:'unconfirmed'};}
   if(prior.state!=='OPEN')return {status:'unconfirmed'};
-  const firstCapability=await capability(),pinned=firstCapability.candidate;
+  const firstCapability=await retryRead(capability,controller.signal,taskPollMs),pinned=firstCapability.candidate;
+  let claimedAt;
+  const checkTask=async()=>{const response=await fetch(`${api}/api/brain/tasks/${taskId}`,{redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(Math.min(10000,remaining()))])});if(response.status>=500)throw Error('retry_read');if(response.status!==200)fail();const task=await response.json();
+    if(task.id!==taskId||task.status!=='in_progress'||task.claimed_by!==owner||typeof task.claimed_at!=='string'||!task.claimed_at.trim()||task.payload?.current_run_id!==runId
+      ||task.payload?.stop_requested||task.payload?.cancel_requested||task.payload?.owner_hold
+      ||task.managed_delivery?.execution_authority?.state==='blocked'||['expired','released','conflict'].includes(task.managed_delivery?.lease_status)
+      ||(task.lease_until!=null&&!(Date.parse(task.lease_until)>Date.now()))||(claimedAt!==undefined&&task.claimed_at!==claimedAt)
+      ||createHash('sha256').update(JSON.stringify(canonicalObservation(task.result?.ship_candidate))).digest('hex')!==pinned.candidate_sha256)fail();
+    const auth=task.managed_delivery?.execution_authority;
+    if(auth&&(auth.claim_epoch!==trusted.claim_epoch||auth.claimer!==owner||auth.run_id!==runId))fail();
+    if(auth?.state==='unconfirmed')throw Error('retry_read');
+    if(auth&&auth.state!=='observed_running')fail();
+    claimedAt=task.claimed_at;return verifyReviewOriginal(task,taskDirectory,request.base);};
+  const report=await retryRead(checkTask,controller.signal,taskPollMs);
+  if(report){
+    const proof=await retryRead(()=>read('managed-pr-review-completion'),controller.signal,taskPollMs);
+    checkCompletion(proof,trusted,pinned.candidate_sha256,request.head,request.base,report);
+    await retryRead(checkTask,controller.signal,taskPollMs);
+  }
+  controller.signal.throwIfAborted();
   const intent={schema_version:'managed-pr-merge-intent/v1',task_id:taskId,run_id:runId,claimed_by:owner,claim_epoch:trusted.claim_epoch,
     repo:request.repo,branch:trusted.branch,pr_number:request.pr,pr_url:trusted.pr_url,head_sha:request.head,main_sha:request.base,candidate_sha256:pinned.candidate_sha256};
   const intentPath=path.join(runDirectory,`.managed-pr-intent-${createHash('sha256').update(JSON.stringify(canonicalObservation(intent))).digest('hex')}.json`),intentData=JSON.stringify(intent)+'\n';let intentFd;
@@ -238,17 +261,8 @@ export async function shipManagedPr({output,root,api,taskId,runId,owner,trusted,
   catch(error){if(error.code!=='EEXIST')fail();let existing;try{existing=fs.openSync(intentPath,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);const st=fs.fstatSync(existing);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||st.size>4096||fs.readFileSync(existing,'utf8')!==intentData)fail();}finally{if(existing!==undefined)fs.closeSync(existing);}}
   finally{if(intentFd!==undefined)fs.closeSync(intentFd);}
   console.log(JSON.stringify({status:'operator_intent_pending',task_id:taskId,run_id:runId,pr:request.pr,head:request.head,main:request.base,intent_sha256:createHash('sha256').update(intentData).digest('hex')}));
-  let claimedAt,monitor,monitorBusy=false;
-  const checkTask=async()=>{const response=await fetch(`${api}/api/brain/tasks/${taskId}`,{redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(Math.min(10000,remaining()))])});if(response.status!==200)fail();const task=await response.json();
-    if(task.id!==taskId||task.status!=='in_progress'||task.claimed_by!==owner||typeof task.claimed_at!=='string'||!task.claimed_at.trim()||task.payload?.current_run_id!==runId
-      ||task.payload?.stop_requested||task.payload?.cancel_requested||task.payload?.owner_hold
-      ||task.managed_delivery?.execution_authority?.state==='blocked'||['expired','released','conflict'].includes(task.managed_delivery?.lease_status)
-      ||(task.lease_until!=null&&!(Date.parse(task.lease_until)>Date.now()))||(claimedAt!==undefined&&task.claimed_at!==claimedAt)
-      ||createHash('sha256').update(JSON.stringify(canonicalObservation(task.result?.ship_candidate))).digest('hex')!==pinned.candidate_sha256)fail();claimedAt=task.claimed_at;};
-  try {
-  await checkTask();monitor=setInterval(()=>{if(monitorBusy)return;monitorBusy=true;checkTask().catch(()=>{console.error('managed_shipping_binding_lost');controller.abort();}).finally(()=>{monitorBusy=false;});},taskPollMs);monitor.unref();
-  try {
-  const first=await ready();if(pinned.pr_base_sha!==first.pr_base_sha)fail();
+  const assess=async verifyCapability=>{
+  const first=await ready();
   const observed=await command(watcher,['--owner',org,'--repo',repo,'--pr',String(request.pr),'--timeout','30','--interval','5'],45000);
   if(observed.code!==0||observed.signal)fail();let verdict;try{verdict=JSON.parse(observed.text.trim().split('\n').at(-1));}catch{fail();}
   const proof=verdict?.scope?.pr,context=proof?.context;
@@ -259,30 +273,18 @@ export async function shipManagedPr({output,root,api,taskId,runId,owner,trusted,
   const checks=await gh(['pr','checks',String(request.pr),'--repo',request.repo,'--required','--json','name,workflow,bucket']);
   if(!Array.isArray(checks)||!checks.length||checks.some(x=>x?.bucket!=='pass')||!first.required_checks.every(name=>checks.some(x=>x.name===name||`${x.workflow} / ${x.name}`===name)))fail();
   const before=await view();if(!matching(before)||before.state!=='OPEN'||before.baseRefOid!==first.pr_base_sha)fail();
-  const last=await ready(),lastCapability=await capability();
-  if(JSON.stringify(canonicalObservation({...first,checked_at:null,expires_at:null}))!==JSON.stringify(canonicalObservation({...last,checked_at:null,expires_at:null}))
-    ||JSON.stringify(canonicalObservation(firstCapability))!==JSON.stringify(canonicalObservation(lastCapability))||Date.now()>=Date.parse(last.expires_at))fail();
-  } catch { console.error('managed_shipping_readiness_unconfirmed'); }
-  let nextRemote=0;
-  while(Date.now()<deadline&&!controller.signal.aborted){
-    try{await checkTask();}catch{console.error('managed_shipping_binding_lost');return {status:'unconfirmed'};}
-    if(Date.now()>=nextRemote){try{let currentCapability;
-      try{currentCapability=await capability();}catch{console.error('managed_shipping_authority_unconfirmed');return {status:'unconfirmed'};}
-      if(JSON.stringify(canonicalObservation(currentCapability))!==JSON.stringify(canonicalObservation(firstCapability))){console.error('managed_shipping_authority_changed');return {status:'unconfirmed'};}
-      const current=await view();if(!matching(current))return {status:'unconfirmed'};
-      if(current.state==='MERGED'){const landed=await confirm(current);return landed?{...landed,status:'observed_merged'}:{status:'unconfirmed'};}
-      if(current.state!=='OPEN'||current.baseRefOid!==currentCapability.candidate.pr_base_sha)return {status:'unconfirmed'};
-      nextRemote=Date.now()+remotePollMs;
-    }catch{return {status:'unconfirmed'};}}
-    await new Promise(resolve=>{const done=()=>{clearTimeout(timer);controller.signal.removeEventListener('abort',done);resolve();},timer=setTimeout(done,Math.min(taskPollMs,Math.max(0,deadline-Date.now())));controller.signal.addEventListener('abort',done,{once:true});});
-  }
-  if(Date.now()>=deadline)console.error('managed_shipping_wait_expired');
-  return {status:'unconfirmed'};
-  } finally {if(monitor)clearInterval(monitor);controller.abort();}
+  await verifyCapability();
+  const last=await ready();
+  if(JSON.stringify(canonicalObservation({...first,checked_at:null,expires_at:null}))!==JSON.stringify(canonicalObservation({...last,checked_at:null,expires_at:null})))throw Error('readiness_changed');
+  return Date.parse(last.expires_at);
+  };
+  return pollManagedShipping({deadline,taskPollMs,remotePollMs,controller,checkTask,capability,firstCapability,
+    view,matching,confirm,assess,intentPath,intentData});
 }
+const runShipping=async args=>(await import('../../fleet-worker/managed-coding-repositories.cjs')).default.runShipping(shipManagedPr,args);
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)&&process.argv[2]==='--ship-managed-pr') {
   const [output,root,api,taskId,runId,owner,raw]=process.argv.slice(3);
-  try{const result=await shipManagedPr({output,root,api,taskId,runId,owner,trusted:JSON.parse(raw)});console.log(JSON.stringify(result));if(result.status!=='merged')process.exitCode=1;}
+  try{const result=await runShipping({output,root,api,taskId,runId,owner,trusted:JSON.parse(raw)});console.log(JSON.stringify(result));if(result.status!=='merged')process.exitCode=1;}
   catch{console.error('managed_shipping_unconfirmed');process.exitCode=1;}
 }
 
@@ -384,7 +386,7 @@ export async function attachManagedReview({output,api,taskId,runId,owner,trusted
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)&&process.argv[2]==='--managed-pr-request') {
   const [output,root,api,taskId,runId,owner,raw]=process.argv.slice(3);let fd;
   try{fd=fs.openSync(output,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);const st=fs.fstatSync(fd);if(!st.isFile()||st.uid!==process.getuid()||st.nlink!==1||st.size>1024)throw Error();const action=JSON.parse(fs.readFileSync(fd,'utf8')).action;fs.closeSync(fd);fd=undefined;
-    const args={output,root,api,taskId,runId,owner,trusted:JSON.parse(raw)};const result=action==='request_attach_review'?await attachManagedReview(args):action==='request_merge'?await shipManagedPr(args):null;
+    const args={output,root,api,taskId,runId,owner,trusted:JSON.parse(raw)};const result=action==='request_attach_review'?await attachManagedReview(args):action==='request_merge'?await runShipping(args):null;
     if(result?.status==='review_attached')fs.writeFileSync(path.join(path.dirname(output),'.review-attached'),result.candidate_sha256+'\n',{flag:'wx',mode:0o600});
     else process.exitCode=1;console.log(JSON.stringify(result));
   }catch{console.error('managed_request_unconfirmed');process.exitCode=1;}finally{if(fd!==undefined)fs.closeSync(fd);}

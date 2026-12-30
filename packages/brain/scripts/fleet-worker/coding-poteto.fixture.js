@@ -55,6 +55,13 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
     if(brainHandler)return brainHandler(req,res);
     if(hostShipping&&req.method==='PATCH'){let body='';req.on('data',x=>body+=x);return req.on('end',()=>{
       const incoming=JSON.parse(body).result.ship_candidate;if(hostRebind&&oldHostCandidate&&hostCandidate.current_run_id!==job.run_id&&incoming.current_run_id===job.run_id){if(JSON.stringify(incoming)!==JSON.stringify({...oldHostCandidate,current_run_id:job.run_id})){res.writeHead(409);return res.end('{}');}rebindWrites++;}hostCandidate=incoming;
+      if(hostRebind==='allowed'&&rebindWrites===1){
+        const sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;
+        hostCompletion={schema_version:'managed-pr-review-completed/v1',task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,
+          claim_epoch:workspaceResume.claim_epoch,repo:job.repo,branch:job.branch,pr_number:workspaceResume.pr.number,pr_url:workspaceResume.pr.url,
+          head_sha:workspaceResume.pr.head,main_sha:workspaceResume.pr.main,candidate_sha256:sum(JSON.stringify(sort(hostCandidate))),
+          permit_id:randomUUID(),report_sha256:oldHostCandidate.evidence[0].sha256};
+      }
       if(hostPermit&&Object.values(hostCandidate.dod_evidence??{}).includes(hostPermit.report_sha256)) {
         reviewWrites++;const sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;
         hostCompletion={schema_version:'managed-pr-review-completed/v1',task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,
@@ -62,7 +69,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
           candidate_sha256:sum(JSON.stringify(sort(hostCandidate))),permit_id:hostPermit.permit_id,report_sha256:hostPermit.report_sha256};
       }
       res.setHeader('content-type','application/json');res.end('{}');});}
-    if(hostReview&&req.url.includes('managed-pr-review-completion')) {completionReads++;if(!hostCompletion){res.writeHead(204);return res.end();}res.setHeader('content-type','application/json');return res.end(JSON.stringify(hostCompletion));}
+    if(hostShipping&&req.url.includes('managed-pr-review-completion')) {completionReads++;if(!hostCompletion){res.writeHead(204);return res.end();}res.setHeader('content-type','application/json');return res.end(JSON.stringify(hostCompletion));}
 
     if(hostReview&&req.url.includes('managed-pr-review-permit')){permitReads++;if(hostCompletion){res.writeHead(204);return res.end();}
       const p=workspaceResume.pr,c=hostCandidate,report=Buffer.from('原生子线程独立报告'),sha=sum(report),file=join(runDir,`.managed-pr-review-${sha}.txt`),sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;
@@ -307,7 +314,10 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
       ...(toonflow ? {toonflow_coding:true,toonflow_skills_repo:toonflowSkills} : {}),
       repositories:{[job.repo]:repo},accounts:{[job.account_id]:{mode:'api-only',home:account}}}),{mode:0o600});
     await run({requestFile,repo,release,options:{profileFile,...options},modelOutput,worktrees,job,skills,skillsRevision,skillFiles,
-      setWorkspaceResume(value) { workspaceResume=value;if(hostShipping)writeFileSync(hostPr,JSON.stringify(value.pr));if(hostRebind){const sha='d'.repeat(64),criteria=codingReceipt(job.task_id).coding_pathway_selection.acceptance;hostCandidate={schema_version:1,stage:'candidate',task_id:job.task_id,current_run_id:value.old_run_id,actor:task.claimed_by,repo:job.repo,branch:job.branch,pr_number:value.pr.number,pr_url:value.pr.url,head_sha:value.pr.head,pr_state:'OPEN',merged:false,recorded_at:'2026-12-27T00:00:00Z',facts:['native subagent review'],evidence:[{path:'/isolated/review.txt',sha256:sha,command:'native subagent review',result:'PASS',verifier:'independent',head_sha:value.pr.head,base_sha:value.pr.main}],dod_evidence:Object.fromEntries(criteria.map(k=>[k,sha]))};if(hostRebind==='unreviewed'){hostCandidate.facts=['已核对 PR'];hostCandidate.evidence=[{path:'/isolated/pr.json',sha256:'e'.repeat(64),command:'gh pr view',result:'OBSERVED'}];hostCandidate.dod_evidence={};}oldHostCandidate=structuredClone(hostCandidate);} }, setHostStop(){hostStop=true;}, getHostResult(){const turnFile=join(runDir,'host-model-turns');return {candidate:hostCandidate,oldCandidate:oldHostCandidate,rebindWrites,completion:hostCompletion,completionReads,permitReads,reviewWrites,modelTurns:existsSync(turnFile)?Number(readFileSync(turnFile,'utf8')):0,merged:existsSync(hostMerged),calls:existsSync(hostCalls)?readFileSync(hostCalls,'utf8').trim().split('\n').length:0};}, getResumeReads() { return resumeReads; },
+      setWorkspaceResume(value) { workspaceResume=value;if(hostShipping)writeFileSync(hostPr,JSON.stringify(value.pr));if(hostRebind){
+        const report='earlier independent review',sha=sum(report),file=join(runDir,'..',value.old_run_id,'.managed-pr-review-'+sha+'.txt');
+        if(hostRebind==='allowed')writeFileSync(file,report,{mode:0o400});
+        const criteria=codingReceipt(job.task_id).coding_pathway_selection.acceptance;hostCandidate={schema_version:1,stage:'candidate',task_id:job.task_id,current_run_id:value.old_run_id,actor:task.claimed_by,repo:job.repo,branch:job.branch,pr_number:value.pr.number,pr_url:value.pr.url,head_sha:value.pr.head,pr_state:'OPEN',merged:false,recorded_at:'2026-12-27T00:00:00Z',facts:['native subagent review'],evidence:[{path:file,sha256:sha,command:'native subagent review',result:'PASS',verifier:'independent',head_sha:value.pr.head,base_sha:value.pr.main}],dod_evidence:Object.fromEntries(criteria.map(k=>[k,sha]))};if(hostRebind==='unreviewed'){hostCandidate.facts=['已核对 PR'];hostCandidate.evidence=[{path:'/isolated/pr.json',sha256:'e'.repeat(64),command:'gh pr view',result:'OBSERVED'}];hostCandidate.dod_evidence={};}oldHostCandidate=structuredClone(hostCandidate);} }, setHostStop(){hostStop=true;}, getHostResult(){const turnFile=join(runDir,'host-model-turns');return {candidate:hostCandidate,oldCandidate:oldHostCandidate,rebindWrites,completion:hostCompletion,completionReads,permitReads,reviewWrites,modelTurns:existsSync(turnFile)?Number(readFileSync(turnFile,'utf8')):0,merged:existsSync(hostMerged),calls:existsSync(hostCalls)?readFileSync(hostCalls,'utf8').trim().split('\n').length:0};}, getResumeReads() { return resumeReads; },
       setScopeAuthority(value) { scopeAuthority = value; },
       setPilot(value) {
         const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
