@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { currentRelease } from '../poteto-playbooks.js';
 import { verifyDirectorDelivery } from '../director-delivery.js';
 
 const task = { id:'507868e0-5757-4330-9b48-50fdede319a5', project_id:null, area_id:null,
@@ -27,7 +28,7 @@ it.each([
   expect(standalone).not.toHaveBeenCalled();
 });
 
-it('Brain 完成入口锁定原路由并返回已绑定的运行证明', async () => {
+it.each(['shipping', 'native'])('Brain 完成入口锁定原路由并返回已绑定的运行证明 %s', async mode => {
   const base='b'.repeat(40);
   const route={id:task.payload.routing_receipt_id,task_id:task.id,superseded:false,has_v2_run:false,
     router_version:'work-router-v1',map_scope_validation_version:'active-business-node-v1',work_kind:'coding_mutation',canonical_task_type:'dev',pipeline:'headed_development',
@@ -44,8 +45,18 @@ it('Brain 完成入口锁定原路由并返回已绑定的运行证明', async (
   const patch={ship_terminal:{...identity,pr_state:'MERGED',merge_sha:pr.mergeCommit.oid,pending_criteria:[]},
     handoff:{schema_version:1,task_id:task.id,verdict:'PASS',artifacts:{pr_urls:[pr.url]}}};
   const verify=(t,p,opts)=>verifyDirectorDelivery(t,p,{...opts,changes:async()=>true});
-  const result=await directorCompletion(full,merged,patch,verify,{db:{query}});
-  expect(result).toMatchObject({director_runtime:{task_id:task.id},...patch});
+  const native = { ...full, result: {
+    actor:'owner', head_sha:pr.headRefOid, pr_url:pr.url, facts:['已核验现役输入'],
+    coding_pathway_selection:{actor:'owner', playbook:'feature', source_revision:currentRelease.revision,
+      intent:'交付原单', acceptance:['验证同一版本']},
+    evidence:[{head_sha:pr.headRefOid, base_sha:base, verifier:'reviewer', result:'PASS',
+      command:'npm test', path:pr.url+'#issuecomment-123'}],
+  }};
+  const result = mode === 'native'
+    ? await directorCompletion(native, merged, undefined, verify, {db:{query}})
+    : await directorCompletion(full, merged, patch, verify, {db:{query}});
+  expect(result).toEqual({director_runtime:{task_id:task.id},...(mode === 'native' ? {} : patch)});
+  expect(native.result).not.toHaveProperty('ship_candidate');
   expect(result).not.toHaveProperty('director_delivery');
   expect(query).toHaveBeenCalledTimes(3);
   expect(query.mock.calls[1][0]).toContain('FOR UPDATE OF receipt NOWAIT');
