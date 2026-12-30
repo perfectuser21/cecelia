@@ -94,10 +94,11 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   const modelSelection={model:'gpt-6.1-terra',reasoning_effort:'high',coding_task_type:'general'};
   const emptyPayload={...emptyTask.payload,...modelSelection,director_request_options:{},base_ref:'refs/heads/main',map_scope:['F1'],change_kind:'code',branch:emptyBranch,
    director_coding_scope:emptyScope,director_request_hash:digest(emptyRequest)};
+  const {seedMachineResult}=await import('./managed-machine-result-cases.js');
   const emptyRoute={director_model_selection:modelSelection,branch:emptyBranch,base_sha:emptyPayload.base_sha,base_repo:emptyPayload.base_repo,base_ref:emptyPayload.base_ref,director_coding_scope:emptyScope,
-   director_machine:{request_hash:emptyPayload.director_request_hash,task_id:empty.input.task_id,request_id:emptyPayload.director_request_id,area_id:area,project_id:project}};
+   director_machine:await seedMachineResult(pool,emptyRequest,grant,emptyScope,empty.input.task_id)};
   await pool.query('UPDATE tasks SET area_id=$2,project_id=$3,payload=$4,title=$5,description=$6 WHERE id=$1',[empty.input.task_id,area,project,emptyPayload,emptyRequest.title,emptyRequest.goal]);
-  await pool.query(`UPDATE work_routing_receipts SET source_id=$2,evidence=$3,router_version='work-router-v1',pipeline='agent_development',
+  await pool.query(`UPDATE work_routing_receipts SET source_id=$2,evidence=$3,anchor_generation=1,router_version='work-router-v1',pipeline='agent_development',
    change_kind='code',impact_contract_required=false,map_scope='["F1"]',map_scope_validation_version='active-business-node-v1' WHERE task_id=$1`,
    [empty.input.task_id,`director:${area}:${project}:${emptyPayload.director_request_id}`,emptyRoute]);
   await pool.query(`UPDATE task_runs SET context=jsonb_set(context,'{coding_launch,branch}',to_jsonb($2::text)),result=jsonb_set(result,'{managed_coding_exit,branch}',to_jsonb($2::text)) WHERE task_id=$1`,[empty.input.task_id,emptyBranch]);

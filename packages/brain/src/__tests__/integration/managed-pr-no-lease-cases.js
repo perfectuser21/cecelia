@@ -61,9 +61,12 @@ export async function checkNoLeaseDelivery({pool,f,run,remote,setLive}) {
    expect(response.body.managed_delivery).toMatchObject({state,worker_status:worker});
   } finally {clearTimeout(timer);await held.query('ROLLBACK');held.release();}
  }
- await pool.query('UPDATE task_runs SET result=$3 WHERE task_id=$1 AND run_id=$2',[taskId,run,originalRun.result]);setLive(false);
- const fresh=await reconcileManagedCodingExit({pool,taskId},{emit:async()=>{},reconcileMerge:args=>reconcileVerifiedMerge({...args,...options,readPr:async()=>pr})});
- expect(fresh,JSON.stringify(fresh)).toMatchObject({status:'released',delivery:{status:'completed'}});
+ await pool.query('UPDATE task_runs SET result=$3 WHERE task_id=$1 AND run_id=$2',[taskId,run,originalRun.result]);setLive(true);
+ const {withMachineResult}=await import('./managed-machine-result-cases.js');
+ await withMachineResult(pool,original,pr,verifyDirector=>{
+  setLive(false);
+  return reconcileManagedCodingExit({pool,taskId},{emit:async()=>{},reconcileMerge:args=>reconcileVerifiedMerge({...args,...options,verifyDirector,readPr:async()=>pr})});
+ });
  expect((await pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId])).rows[0]).toMatchObject({status:'completed',result:{handoff:{verdict:'PASS'},director_delivery:{task_id:taskId}}});
  const endedFresh=(await pool.query('SELECT status,ended_at,result FROM task_runs WHERE task_id=$1 AND run_id=$2',[taskId,run])).rows[0];
  expect(endedFresh.status).toBe('failed');expect(endedFresh.ended_at).toBeTruthy();expect(endedFresh.result.managed_coding_exit.exit_code).toBe(1);expect(endedFresh.result.artifacts).toEqual(artifacts);

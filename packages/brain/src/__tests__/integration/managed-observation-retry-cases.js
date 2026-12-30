@@ -131,16 +131,21 @@ export async function checkObservationRetries({pool,f,run,remote,options,report,
   }
   if(verifyMerge)await verifyMerge(current,async merge=>{
    const {deliveryFixture}=await import('./managed-pr-no-lease-cases.js');
-   const {pr,verifyDirector,verifyDelivery}=await deliveryFixture(id,remote,merge);
-   exitedRuns.add(current);exited.push(current);
-   const result=await reconcileManagedCodingExit({pool,taskId:id},{emit:async()=>{},reconcileMerge:args=>reconcileVerifiedMerge({
-    ...args,readPr:async()=>pr,verifyDelivery,verifyDirector,emitRun:async()=>{},terminalHook:async()=>{}})});
-   expect(result).toMatchObject({status:'released',delivery:{status:'completed'}});
+   const {pr,verifyDelivery}=await deliveryFixture(id,remote,merge);
+   const {withMachineResult}=await import('./managed-machine-result-cases.js');
+   const {checkMachineReview}=await import('./managed-machine-review-cases.js');
+   await withMachineResult(pool,await read(),pr,async verifyDirector=>{
+    exitedRuns.add(current);exited.push(current);
+    let pending;
+    const exit=await reconcileManagedCodingExit({pool,taskId:id},{emit:async()=>{},reconcileMerge:args=>{pending=args;}});
+    return {...exit,delivery:await checkMachineReview({
+    ...pending,readPr:async()=>pr,verifyDelivery,verifyDirector,emitRun:async()=>{},terminalHook:async()=>{}})};
+   });
    expect(await read()).toMatchObject({status:'completed',result:{ship_terminal:{merge_sha:merge},handoff:{verdict:'PASS'},director_delivery:{task_id:id}}});
    const history=await pool.query(`SELECT event_type,count(*)::int AS count FROM task_events WHERE task_id=$1
     AND event_type IN ('managed_delivery_deferred','managed_delivery_rejected','managed_initial_pr_archived') GROUP BY event_type`,[id]);
    expect(Object.fromEntries(history.rows.map(r=>[r.event_type,r.count]))).toEqual({
-    managed_delivery_deferred:3,managed_delivery_rejected:3,managed_initial_pr_archived:3});
+    managed_delivery_deferred:13,managed_delivery_rejected:3,managed_initial_pr_archived:3});
   });
  } finally {
   Object.assign(remote,snapshot);
