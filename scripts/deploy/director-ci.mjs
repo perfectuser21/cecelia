@@ -5,6 +5,7 @@ import { record } from '../ci/deploy-evidence.mjs';
 import { directorChanged } from '../../packages/brain/src/lib/director-inputs.js';
 
 const { GITHUB_SHA: target, BRAIN_URL, DEPLOY_TOKEN } = process.env;
+const verifyF1 = process.argv[3] === '--verify-f1';
 const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value) && !/^0+$/.test(value);
 
 function verifyEquivalent(actual, sha) {
@@ -28,7 +29,7 @@ async function settledTarget(reportPath) {
   return report.actual_runtime_sha;
 }
 
-const failureStages = new Set(['identity', 'runtime', 'settlement_busy', 'settlement', 'host', 'host_busy', 'version']);
+const failureStages = new Set(['identity', 'runtime', 'settlement_busy', 'settlement', 'host', 'host_busy', 'version', 'f1']);
 
 const attempts = [];
 async function reconcile(sha) {
@@ -39,7 +40,7 @@ async function reconcile(sha) {
       const response = await fetch(BRAIN_URL + '/api/brain/deploy', {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(540_000),
         headers: { Authorization: 'Bearer ' + DEPLOY_TOKEN, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'director', sha }),
+        body: JSON.stringify({ mode: 'director', sha, ...(verifyF1 && {verify_f1:true}) }),
       });
       const observation = {http:response.status};
       attempts.push(observation);
@@ -68,8 +69,9 @@ async function reconcile(sha) {
   }
 }
 
-let directorSha;
+let directorSha, f1;
 try {
+  if (process.argv.length > 4 || (process.argv[3] && !verifyF1)) throw Error('发布参数无效');
   if (!validSha(target) || !DEPLOY_TOKEN || !BRAIN_URL) throw new Error('缺少发布身份');
   const sha = await settledTarget(process.argv[2]);
   const result = await reconcile(sha);
@@ -79,6 +81,14 @@ try {
       verifyEquivalent(result.director_sha, sha);
     } else if (result.status !== 'verified' || result.director_sha !== sha) {
       throw new Error('未确认 Director 现役版本');
+    }
+    if (verifyF1) {
+      const proof = result.f1;
+      if (proof?.status !== 'verified' || proof.runtime_sha !== sha || !validSha(proof.revision)
+          || typeof proof.digest !== 'string' || !/^[a-f0-9]{64}$/.test(proof.digest)) {
+        throw Error('未确认 F1 现役授权');
+      }
+      f1 = {status:'verified', runtime_sha:sha, revision:proof.revision, digest:proof.digest};
     }
     directorSha = result.director_sha;
     process.stdout.write(`Director 已核对运行版本 ${result.director_sha}，主线目标 ${target}，Brain ${sha}\n`);
@@ -90,6 +100,7 @@ try {
   record(process.argv[2], target, report => {
     report.stages ??= {};
     report.stages.director = directorSha ? 'passed' : 'failed';
+    if (verifyF1) report.f1 = f1 ?? {status:'failed'};
     report.director = {attempts, actual_sha:directorSha ?? null};
   });
 }

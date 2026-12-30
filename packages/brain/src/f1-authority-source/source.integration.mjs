@@ -170,9 +170,10 @@ test('正式发布只认已结算的运行版本，核实 push main 证明，登
     head_branch:'main',head_sha:revision,event:'workflow_dispatch',status:'completed',conclusion:'success',repository:{full_name:I.repo}};
   await fs.writeFile(path.join(repository,'head.json'),JSON.stringify(snapshot));
   const zip=execFileSync('zip',['-q','-','head.json'],{cwd:repository});
+  let corrupted=false;
   const fetch=t.mock.method(globalThis,'fetch',async (url,init)=>{
     if(url==='https://fixture.blob.core.windows.net/file'){
-      assert.equal(init.headers,undefined);return new Response(zip);
+      assert.equal(init.headers,undefined);return new Response(corrupted ? Buffer.alloc(8) : zip);
     }
     const prefix='https://api.github.com/repos/'+I.repo+'/';
     assert.ok(url.startsWith(prefix));
@@ -204,6 +205,12 @@ test('正式发布只认已结算的运行版本，核实 push main 证明，登
   run.conclusion='success';run.head_sha='0'.repeat(40);
   await assert.rejects(deploy());
   run.head_sha=revision;
+  corrupted=true;
+  await assert.rejects(deploy());
+  corrupted=false;
+  receipt.outcome='failed';
+  await assert.rejects(deploy());
+  receipt.outcome='success';
   assert.equal(await countVersions(),before);
   const result=await deploy();
   const authority=await readF1AuthorityForTask(pool,{canonical_f1_required:true});
