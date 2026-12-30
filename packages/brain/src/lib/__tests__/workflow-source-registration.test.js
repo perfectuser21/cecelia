@@ -1,6 +1,10 @@
 import { it, expect, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { registerWorkflowSource } from '../workflow-source-registration.js';
+import { readCentralWorkflow } from '../central-workflow-bundle.js';
+vi.mock('../central-workflow-bundle.js',async importOriginal=>({
+ ...await importOriginal(), readCentralWorkflow:vi.fn(),
+}));
 const id='11111111-1111-4111-8111-111111111111', capability='22222222-2222-4222-8222-222222222222';
 const input=()=>({workflow_id:id,capability_id:capability,revision:'a'.repeat(40),actor:'Codex',
  source_repo:'perfectuser21/zenithjoy-workspace',source_capability:'douyin_video_publish',source_path:'product-map/contracts/douyin_video_publish.yaml',source_workflow:'douyin-video-publish',
@@ -48,4 +52,72 @@ it('Git树内blob引用必须是固定SHA，路径或查询污染在第三次网
   await expect(registerWorkflowSource(f.pool,input(),{fetchFn,resolveToken:async()=> 'test-only'})).rejects.toMatchObject({code:'WORKFLOW_SOURCE_GIT_REFERENCE_INVALID'});
   expect(fetchFn).toHaveBeenCalledTimes(2);expect(f.pool.connect).not.toHaveBeenCalled();
  }
+});
+
+const centralRequest = () => ({
+ ...input(), source_repo:'perfectuser21/zenithjoy-skills', source_capability:'douyin_inbox_review',
+ source_path:'distribution/workflows/douyin_inbox_review.json', source_workflow:'douyin-inbox-review',
+});
+function centralFixture() {
+ const request=centralRequest();
+ const key=request.source_capability, repo=request.source_repo, revision=request.revision;
+ const document={version:1,contract_key:key,brain_workflow_key:key,workflow:request.source_workflow,capability:'keyword_acquisition',activities:[{key:'review'}]};
+ const workflow={key,workflow:key,contract_source:{repo,revision,path:request.source_path,digest:'sha256:'+'b'.repeat(64)}};
+ const bundle={repo,revision,workflows:[workflow]};
+ return {...fixture({key,capability_code:document.capability}),request,proof:{document,workflow,bundle}};
+}
+it('中央合同由固定包确认仓库，登记回读提交与合同摘要，保留原始 JSON',async()=>{
+ const {pool,request,proof,row}=centralFixture();
+ readCentralWorkflow.mockResolvedValueOnce(proof);
+ const receipt=await registerWorkflowSource(pool,request);
+ expect(readCentralWorkflow).toHaveBeenCalledWith(request.source_capability,request.revision,expect.anything());
+ expect(receipt).toMatchObject({source_repo:request.source_repo,source_path:request.source_path,source_workflow:request.source_workflow,
+  source_capability:request.source_capability,source_commit:request.revision,contract_sha256:'b'.repeat(64),contract_sync_revision:1,readback_verified:true});
+ expect(row).toMatchObject({key:'douyin_inbox_review',source_repo:request.source_repo,status:'active'});
+ expect(proof.document).not.toHaveProperty('source_repo');
+});
+it.each([
+ {source_repo:'other/zenithjoy-skills'}, {source_path:'product-map/contracts/douyin_inbox_review.yaml'},
+ {source_path:'distribution/workflows/other.json'}, {source_capability:'../other'}, {revision:'main'}, {revision:['a'.repeat(40)]},
+ {source_capability:'sample-flow',source_path:'distribution/workflows/sample-flow.json',source_workflow:'sample-flow'},
+ {source_workflow:'douyin_inbox_review'},
+ {readArtifact:'local'}, {source_repo:'perfectuser21/zenithjoy-workspace'},
+])('拒绝非法来源或可变版本 %j',async change=>{
+ const {pool,request}=centralFixture();
+ await expect(registerWorkflowSource(pool,{...request,...change})).rejects.toMatchObject({code:'WORKFLOW_SOURCE_INPUT_INVALID',status:400});
+ expect(pool.connect).not.toHaveBeenCalled();
+});
+it.each([
+ ['bundle','repo','fake/repo'], ['bundle','revision','b'.repeat(40)],
+ ['source','repo','fake/repo'], ['source','revision','b'.repeat(40)], ['source','path','other.json'], ['source','digest','b'.repeat(64)],
+ ['workflow','key','other'], ['workflow','workflow','other'], ['document','contract_key','other'],
+ ['document','capability_id',id], ['document','version',2], ['document','capability',null], ['document','activities',[]],
+ ['document','brain_workflow_key','other'], ['document','workflow','other'], ['document','source_repo','fake/repo'],
+])('中央包 %s.%s 身份冲突，事务前拒绝',async (object,field,value)=>{
+ const {pool,request,proof}=centralFixture();
+ const part=object==='source'?proof.workflow.contract_source:proof[object];
+ part[field]=value;
+ readCentralWorkflow.mockResolvedValueOnce(proof);
+ await expect(registerWorkflowSource(pool,request)).rejects.toMatchObject({code:'WORKFLOW_SOURCE_CONTRACT_IDENTITY_INVALID',status:409});
+ expect(pool.connect).not.toHaveBeenCalled();
+});
+it('中央提交未发布时不回退到 Workspace 读取器',async()=>{
+ const {pool,request}=centralFixture(),readContract=vi.fn();
+ const error=Object.assign(Error('未发布'),{status:409});
+ readCentralWorkflow.mockRejectedValueOnce(error);
+ await expect(registerWorkflowSource(pool,request,{readContract})).rejects.toBe(error);
+ expect(readContract).not.toHaveBeenCalled();
+ expect(pool.connect).not.toHaveBeenCalled();
+});
+it.each([
+ [{source_repo:input().source_repo},'WORKFLOW_SOURCE_CAS_CONFLICT'],
+ [{contract_sync_revision:1},'WORKFLOW_SOURCE_CAS_CONFLICT'],
+ [{capability_code:'other'},'WORKFLOW_SOURCE_OWNER_CONFLICT'],
+ [{status:'retired'},'WORKFLOW_SOURCE_OWNER_CONFLICT'],
+])('中央登记复用原 CAS 和归属检查 %j',async (changed,code)=>{
+ const {pool,request,proof,row}=centralFixture();
+ Object.assign(row,changed);
+ readCentralWorkflow.mockResolvedValueOnce(proof);
+ await expect(registerWorkflowSource(pool,request)).rejects.toMatchObject({code});
+ expect(row.source_path).toBeNull();
 });

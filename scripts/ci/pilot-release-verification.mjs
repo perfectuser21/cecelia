@@ -11,7 +11,8 @@ import {buildPilotReleasePlan,assertPilotReleaseReport} from '../../packages/bra
 import {isAuthoringReleaseSnapshot} from '../../packages/brain/src/workflow-authoring/ci-adapter.js';
 import {prepareAuthoringReleaseProof} from '../../packages/brain/src/workflow-authoring/release-proof.js';
 import {runRegisteredAssertions} from './implementation-gate.mjs';
-import {readFixedImplementationBinding} from '../../packages/brain/src/workflow-authoring/fixed-git-source.js';
+import {createFixedGitReadSession,readFixedImplementationBinding} from '../../packages/brain/src/workflow-authoring/fixed-git-source.js';
+import {CENTRAL_REPO} from '../../packages/brain/src/lib/central-workflow-bundle.js';
 const fail=code=>{throw Object.assign(Error(code),{code});};
 const sha=v=>createHash('sha256').update(v).digest('hex');
 export async function runPilotReleaseVerification({repoRoot,snapshot,outputDir,event,ref,authoringSourceOptions}){
@@ -20,10 +21,11 @@ export async function runPilotReleaseVerification({repoRoot,snapshot,outputDir,e
   if(!['push','workflow_dispatch'].includes(event)||ref!=='refs/heads/main')fail('PILOT_RELEASE_MAIN_REQUIRED');
   const s=validateImplementationSnapshot(snapshot);
   if(s.status!=='verified'||s.gaps?.length)fail('PILOT_RELEASE_SNAPSHOT_UNKNOWN');
-  if(![['zenithjoy','perfectuser21/zenithjoy-workspace'],['cecelia-kr','perfectuser21/cecelia']].some(([scope,repo])=>s.scope===scope&&s.repo===repo)&&!isAuthoringReleaseSnapshot(s))fail('PILOT_RELEASE_SCOPE_UNSUPPORTED');
+  if(![['zenithjoy','perfectuser21/zenithjoy-workspace'],['zenithjoy',CENTRAL_REPO],['cecelia-kr','perfectuser21/cecelia']].some(([scope,repo])=>s.scope===scope&&s.repo===repo)&&!isAuthoringReleaseSnapshot(s))fail('PILOT_RELEASE_SCOPE_UNSUPPORTED');
   const git=(...args)=>fixedLocalGit(repoRoot,args,{encoding:'utf8'}).trim();
   if(git('rev-parse','HEAD')!==s.revision||git('rev-parse','refs/remotes/origin/main')!==s.revision||git('status','--porcelain=v1','--untracked-files=no'))fail('PILOT_RELEASE_SOURCE_MISMATCH');
-  const sourceOptions=fixedLocalSourceOptions(repoRoot,s.repo,authoringSourceOptions);
+  const sourceOptions=fixedLocalSourceOptions(repoRoot,s.repo,s.repo===CENTRAL_REPO
+   ?{...authoringSourceOptions,gitSession:createFixedGitReadSession()}:authoringSourceOptions);
   const authoring=isAuthoringReleaseSnapshot(s)?{authoringSnapshot:s,authoringProof:await prepareAuthoringReleaseProof(s,sourceOptions)}:{};
   const report={...buildPilotReleasePlan({scope:s.scope,repo:s.repo,revision:s.revision,definitions:s.definitions,assertions:s.assertions,...authoring}),snapshot_sha256:s.snapshot_sha256};
   save('head.json',{snapshot:s});save('report.json',report);assertPilotReleaseReport(report);

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { beforeAll, afterAll, it, expect } from 'vitest';
 import { registerWorkflowSource } from '../../lib/workflow-source-registration.js';
+import { centralFixture } from '../fixtures/central-workflow.js';
 import { DB_DEFAULTS } from '../../db-config.js';
 const database=DB_DEFAULTS.database;
 if(database!=='cecelia_scratch'&&!(database==='cecelia_test'&&process.env.CI==='true'&&process.env.GITHUB_ACTIONS==='true'))throw Error('只允许scratch或正式CI测试库');
@@ -24,4 +25,27 @@ it('双连接同旧版本只能成功一次；真实来源回读，不激活、�
  expect(outcomes.find(r=>r.status==='rejected').reason.code).toBe('WORKFLOW_SOURCE_CAS_CONFLICT');
  const row=(await pool.query(`SELECT * FROM ${schema}.workflows WHERE id=$1`,[id])).rows[0];
  expect(row).toMatchObject({source_repo:request.source_repo,source_path:request.source_path,source_workflow:request.source_workflow,source_capability:request.source_capability,contract_sync_revision:1,status:'paused',version:'1.0'});
+});
+it('中央与 Workspace 共享活动身份，禁止跨仓重复归属；同一流程能按 CAS 切换并回退',async()=>{
+ const {registration,document,readArtifact,key}=centralFixture(request.revision);
+ const {id:target,capability_id:owner,source_repo,source_workflow,source_capability,source_path}=registration;
+ const legacy={source_repo:request.source_repo,source_capability:key,source_path:`product-map/contracts/${key}.yaml`,source_workflow};
+ const next={source_repo,source_path,source_capability,source_workflow};
+ await pool.query(`INSERT INTO ${schema}.capabilities VALUES($1,$2)`,[owner,document.capability]);
+ await pool.query(`INSERT INTO ${schema}.workflows(id,key,capability_id,status,version) VALUES($1,$2,$3,'paused','2.0')`,[target,key,owner]);
+ const base={...request,workflow_id:target,capability_id:owner};
+ const readContract=async()=>({sha256:'a'.repeat(64),document:{...document,source_repo:legacy.source_repo}});
+ await registerWorkflowSource(scoped,{...base,...legacy},{readContract});
+ const migrate={...base,...next,expected:{...legacy,contract_sync_revision:1}};
+ await registerWorkflowSource(scoped,migrate,{readArtifact});
+ await expect(registerWorkflowSource(scoped,migrate,{readArtifact})).rejects.toMatchObject({code:'WORKFLOW_SOURCE_CAS_CONFLICT'});
+ const read=async()=>(await pool.query(`SELECT * FROM ${schema}.workflows WHERE id=$1`,[target])).rows[0];
+ expect(await read()).toMatchObject({...next,contract_sync_revision:2,status:'paused',version:'2.0'});
+ const other=randomUUID();
+ await pool.query(`INSERT INTO ${schema}.workflows(id,key,capability_id,status) VALUES($1,'other',$2,'paused')`,[other,owner]);
+ await expect(registerWorkflowSource(scoped,{...base,...legacy,workflow_id:other},
+  {readContract:async()=>({sha256:'d'.repeat(64),document:{...document,brain_workflow_key:'other',source_repo:legacy.source_repo}})}))
+  .rejects.toMatchObject({code:'WORKFLOW_SOURCE_ALREADY_OWNED'});
+ await registerWorkflowSource(scoped,{...base,...legacy,expected:{...next,contract_sync_revision:2}},{readContract});
+ expect(await read()).toMatchObject({...legacy,contract_sync_revision:3,status:'paused',version:'2.0'});
 });

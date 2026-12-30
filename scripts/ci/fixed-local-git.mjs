@@ -2,6 +2,7 @@
 import {execFileSync} from 'node:child_process';
 import {isAbsolute,join} from 'node:path';
 import {lstatSync} from 'node:fs';
+const CENTRAL_REPO='perfectuser21/zenithjoy-skills';
 export function fixedLocalGit(root,args,{encoding,localClone=false,deadline,timeoutMs=15000}={}){
  if(localClone&&(!isAbsolute(root)||args.length!==6||args.slice(0,4).join(' ')!=='clone --shared --no-checkout --quiet'||args[4]!==root||!isAbsolute(args[5])))throw Error('INVALID_LOCAL_CLONE');
  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_')&&key!=='SKILLS_SOURCE_SSH_KEY'));
@@ -30,24 +31,24 @@ export function readFixedLocalGitBlob(root,{revision,path},{allowMissing=false,d
  return fixedLocalGit(root,['show',`${revision}:${path}`],{deadline});
 }
 
-/** Only the fixed business lock authorizes local central objects; never cache HEAD or generated files. */
+/** 跨仓读取只接受业务仓固定锁授权，直接核验中央仓时只读自身提交。 */
 export function createFixedLocalSourceReader(root,repo,{readBusinessFile,centralSourceDir=process.env.IMPLEMENTATION_SKILLS_SOURCE_DIR}={}){
- if(!['perfectuser21/cecelia','perfectuser21/zenithjoy-workspace'].includes(repo))throw Error('FIXED_LOCAL_REPO_UNSUPPORTED');
+ if(!['perfectuser21/cecelia','perfectuser21/zenithjoy-workspace',CENTRAL_REPO].includes(repo))throw Error('FIXED_LOCAL_REPO_UNSUPPORTED');
  const revisions=new Set();
  return (location,options={})=>{
   if(location.repo===repo){
    const bytes=readBusinessFile?readBusinessFile(location,options):readFixedLocalGitBlob(root,location,options);
    const remember=value=>{
-    if(location.path==='.skills-source.json'&&value!==null){
+    if(repo!==CENTRAL_REPO&&location.path==='.skills-source.json'&&value!==null){
      const lock=JSON.parse(Buffer.from(value).toString('utf8'));
-     if(lock.version!==1||lock.repository!=='perfectuser21/zenithjoy-skills'||! /^[0-9a-f]{40}$/.test(lock.revision||''))throw Error('FIXED_LOCAL_SKILL_LOCK_INVALID');
+     if(lock.version!==1||lock.repository!==CENTRAL_REPO||! /^[0-9a-f]{40}$/.test(lock.revision||''))throw Error('FIXED_LOCAL_SKILL_LOCK_INVALID');
      revisions.add(lock.revision);
     }
     return value;
    };
    return bytes?.then?bytes.then(remember):remember(bytes);
   }
-  if(location.repo!=='perfectuser21/zenithjoy-skills')throw Error('FIXED_LOCAL_CROSS_REPO_UNAVAILABLE');
+  if(location.repo!==CENTRAL_REPO)throw Error('FIXED_LOCAL_CROSS_REPO_UNAVAILABLE');
   if(!revisions.has(location.revision))throw Error('FIXED_LOCAL_CENTRAL_LOCK_REQUIRED');
   if(centralSourceDir!==undefined&&!isAbsolute(centralSourceDir))throw Error('FIXED_LOCAL_CENTRAL_CACHE_INVALID');
   const central=centralSourceDir||join(root,'.skills-source');
