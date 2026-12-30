@@ -76,3 +76,42 @@ test('事实入口仍拒绝不存在的schema地板', t => {
   writeFileSync(schema, original);
 
 });
+
+test('事实入口提前显示已提交候选的测试认证漂移，只读且不影响原门禁', t => {
+  const f = fixture(t);
+  const git = (...args) => {
+    const r = f.run('git', '-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', ...args);
+    assert.equal(r.status, 0, r.output);
+    return r.stdout.trim();
+  };
+  const commit = () => { git('add', '-A'); git('commit', '-qm', 'fixture'); };
+  const cert = 'scripts/ci/brain-deploy-certification.json';
+  const tests = ['concurrency', 'native-agent-deploy', 'managed-pr-resume', 'managed-investigation-release']
+    .map(name => 'scripts/ci/__tests__/basic-' + name + '.test.mjs');
+  mkdirSync(join(f.directory, 'scripts/ci/__tests__'), {recursive:true});
+  for (const path of [cert, 'scripts/ci/brain-deploy-preflight.mjs', ...tests])
+    cpSync(join(root, path), join(f.directory, path));
+  git('init', '-q');
+  commit();
+  const result = f.facts();
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /测试认证已漂移/);
+  assert.ok(result.output.includes(git('rev-parse', 'HEAD')));
+  const digest = result.output.match(/test_consumer_tree_sha256=([a-f0-9]{64})/)[1];
+  assert.equal(git('status', '--porcelain'), '');
+  const path = join(f.directory, cert);
+  const data = JSON.parse(readFileSync(path));
+  writeFileSync(path, JSON.stringify({...data, test_consumer_tree_sha256:digest}));
+  commit();
+  writeFileSync(join(f.directory, tests[0]), 'changed');
+  commit();
+  assert.match(f.facts().output, /测试认证摘要一致/);
+  writeFileSync(join(f.directory, 'packages/brain/server.js'), '// changed\n' + readFileSync(join(f.directory, 'packages/brain/server.js')));
+  git('add', '-A');
+  assert.doesNotMatch(f.facts().output, /测试认证摘要一致|test_consumer_tree_sha256=/);
+  commit();
+  assert.match(f.facts().output, /测试认证已漂移/);
+  writeFileSync(join(f.directory, tests[1]), '');
+  commit();
+  assert.doesNotMatch(f.facts().output, /测试认证摘要一致|test_consumer_tree_sha256=/);
+});
