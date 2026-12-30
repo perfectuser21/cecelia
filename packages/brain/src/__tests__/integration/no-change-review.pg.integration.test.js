@@ -164,11 +164,11 @@ it.each([1,2])('第 %s 次外部核验期间真实取消先行应用，后续结
  expect((await pool.query('SELECT status FROM projection_commands WHERE entity_id=$1',[input.task_id])).rows).toEqual([{status:'applied'}]);
  expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[input.task_id])).rows[0].status).toBe('cancelled');
 });
-it.each(['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol'].flatMap(model=>['medium','high','xhigh'].map(effort=>[model,effort])))('冻结 %s 与 %s 强度的原请求仍可按相同授权完成',async(model,effort)=>{
+it.each(['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol','gpt-6.3-astra','gpt-6.2-astra','gpt-6-astra'].flatMap(model=>['medium','high','xhigh'].map(effort=>[model,effort])))('冻结 %s 与 %s 强度的原请求仍可按相同授权完成',async(model,effort)=>{
  const {input,main,identity}=await fixture();
  const {digest}=await import('../../orchestrator/commander-decision.js');
  const task=(await pool.query('SELECT * FROM tasks WHERE id=$1',[input.task_id])).rows[0];
- const p=task.payload,options={model,reasoning_effort:effort,coding_task_type:'bug_fix'};
+ const p=task.payload,options={model,reasoning_effort:effort,coding_task_type:'bug_fix',...(model.endsWith('-astra')&&{service_tier:'fast'})};
  const original={kind:'coding',area_id:task.area_id,project_id:task.project_id,request_id:p.director_request_id,
   title:task.title,goal:task.description,depends_on:p.depends_on,...options};
  const requestHash=digest(original);

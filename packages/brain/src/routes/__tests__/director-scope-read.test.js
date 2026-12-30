@@ -39,6 +39,16 @@ it('序列任务只从本次派工回执返回绑定型号和强度，篡改或�
     expect((await read()).status).toBe(409);
     Object.assign(task.payload,selection,{work_kind:'coding_mutation'});
   }
+  const explicit={model:'gpt-6.3-astra',service_tier:'fast'};
+  task.payload.service_tier='fast';
+  expect((await read()).status).toBe(409);
+  Object.assign(selection,explicit);
+  Object.assign(task.payload,selection);
+  expect((await read()).status).toBe(409);
+  task.payload.director_request_options=explicit;
+  expect((await read()).body.director_scope_authority.model_selection).toEqual(selection);
+  delete task.payload.service_tier;
+  expect((await read()).status).toBe(409);
   delete receipt.evidence.director_model_selection;
   expect((await read()).status).toBe(409);
   delete task.payload.director_request_options;
