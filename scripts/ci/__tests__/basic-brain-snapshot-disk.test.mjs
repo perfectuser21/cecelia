@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -26,7 +26,20 @@ docker() {
     "--host $BRAIN_CANDIDATE_DOCKER_HOST "*) shift 2 ;;
     *) [[ -z "$BRAIN_CANDIDATE_DOCKER_HOST" ]] || return 1 ;;
   esac
+  if [[ $1 == inspect ]]; then echo inspect >> "$scratch/calls"; fi
   case "$*" in
+    "inspect $db --format {{.Id}} "*staging.request*)
+      local id=$container_id label=admission-v1 request=$request_id
+      if [[ -f "$scratch/measured" ]]; then
+        case "$fault" in
+          container) id=9\${id:1} ;;
+          label) label=other ;;
+          request) request=other ;;
+          duplicate-identity) echo PRIVATE ;;
+        esac
+      fi
+      printf '%s "%s" "%s"\n' "$id" "$label" "$request"
+      [[ $fault != failed-label ]]; return ;;
     "inspect $db --format {{.Id}}") value=$container_id; key=container ;;
     "inspect $db --format "*staging.request*) value=$request_id; key=request ;;
     "inspect $db --format "*staging*) value=admission-v1; key=label ;;
@@ -62,6 +75,7 @@ function run(t, overrides = {}, status = 1) {
   assert.equal(result.status, status, log);
   assert.doesNotMatch(log, /PRIVATE/);
   if (status) assert.doesNotMatch(log, /dump/);
+  if (!status) assert.equal(readFileSync(join(scratch, 'calls'), 'utf8').trim().split('\n').length, 3);
   return log;
 }
 
@@ -98,7 +112,7 @@ test('缺证、错挂载、身份漂移、测量失败和非法容量均不发�
     { bytes: '0512' }, { bytes: '9007199254740991' }, { kib: 'PRIVATE' }, { fault: 'duplicate' },
     { mount: '/' }, { filesystem_id: '0000' }, { daemon_id: 'PRIVATE' }, { request_id: '-'.repeat(36) },
     { sha: 'A'.repeat(40) }, { image_id: 'PRIVATE' },
-    ...['container', 'label', 'request', 'daemon', 'filesystem', 'before-daemon', 'before-filesystem',
+    ...['container', 'label', 'request', 'duplicate-identity', 'daemon', 'filesystem', 'before-daemon', 'before-filesystem',
       'failed-df', 'failed-filesystem', 'failed-daemon', 'failed-label'].map(fault => ({ fault })),
   ]) assert.doesNotMatch(run(t, input), /staging-disk/, JSON.stringify(input));
 });
