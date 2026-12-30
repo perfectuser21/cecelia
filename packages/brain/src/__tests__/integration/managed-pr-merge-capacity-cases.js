@@ -23,6 +23,7 @@ export async function checkMergeCapacity({pool,input,net,shippingOptions}) {
  let writer,queuedStatus;
  const result=await mergeManagedPr({pool,input},{...options,
   readiness:async(...args)=>{
+   await check();
    const ready=await readManagedPrShippingReadiness(...args);
    // 独验审批、原单行锁继续由合并事务持有，外部读取可等待或拒绝，不得阻塞心跳。
    waiting.push(read('managed-pr-shipping-readiness'),read('managed-pr-review-completion'));
@@ -45,7 +46,7 @@ export async function checkMergeCapacity({pool,input,net,shippingOptions}) {
    return verified;
   }});
  await Promise.all([...waiting,writer]);
- expect(observed.map(a=>a.state)).toEqual(['observed_running','observed_running','observed_running']);
+ expect(observed.map(a=>a.state)).toEqual(Array(5).fill('observed_running'));
  for(const authority of observed)expect(authority).toMatchObject({run_id:run,claimer:input.claimer,claim_epoch:input.claim_epoch});
  expect(queuedStatus?.state).toBe('unconfirmed');
  expect(result.status).toBe('verified');
@@ -54,13 +55,15 @@ export async function checkMergeCapacity({pool,input,net,shippingOptions}) {
  const puts=net.state.puts;
  let phase=0,elapsed=0;
  const clock=()=>Date.now()+elapsed;
+ // 读完最新就绪证明后若取令牌已耗尽 15 秒，不发出 PUT。
  const expired=await mergeManagedPr({pool,input},{...options,now:clock,
+  githubOptions:{...options.githubOptions,tokenFn:async(...args)=>{
+   if(phase===2)elapsed=16000;
+   return net.tokenFn(...args);
+  }},
   readiness:async(...args)=>{
    const ready=await readManagedPrShippingReadiness(...args);
-   if(++phase===2) {
-    const readCapability=(await import('../../lib/managed-pr-candidate-write.js')).readManagedPrCandidateCapability;
-    args[3].readCapability=async(...params)=>{elapsed=16000;return readCapability(...params);};
-   }
+   phase++;
    return ready;
   }});
  expect(expired.status).toBe('pending');
