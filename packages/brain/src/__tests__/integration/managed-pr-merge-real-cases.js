@@ -70,9 +70,10 @@ export async function checkRealMergeAction({pool,f,run,remote,net,ready,shipping
    const expiredApp=express();expiredApp.use(express.json(),expiredRouter);
    const expired=await request(expiredApp).post('/managed-pr-merge').set('Authorization','Bearer isolated-test-internal-token').send(input);
    expect(expired.status,JSON.stringify(expired.body)).toBe(202);expect(expired.body.status).toBe('pending');expect(net.state.puts).toBe(4);
-   return success.body.merge_sha;
+   await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type IN ('managed_pr_merge_reserved','managed_pr_merge_verified')",[f.input.task_id]);
+   const landed=await post();expect(landed.body).toMatchObject({status:'verified',merge_sha:success.body.merge_sha});
+   return landed.body.merge_sha;
  } finally {
-  await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type IN ('managed_pr_merge_reserved','managed_pr_merge_verified')",[f.input.task_id]);
   net.state.merged=false;net.state.putMode='success';net.state.putEntered=null;
   if(priorToken===undefined)delete process.env.CECELIA_INTERNAL_TOKEN;else process.env.CECELIA_INTERNAL_TOKEN=priorToken;
  }
