@@ -242,7 +242,8 @@ export async function shipManagedPr({output,root,api,taskId,runId,owner,trusted,
       ||task.managed_delivery?.execution_authority?.state==='blocked'||['expired','released','conflict'].includes(task.managed_delivery?.lease_status)
       ||(task.lease_until!=null&&!(Date.parse(task.lease_until)>Date.now()))||(claimedAt!==undefined&&task.claimed_at!==claimedAt)
       ||createHash('sha256').update(JSON.stringify(canonicalObservation(task.result?.ship_candidate))).digest('hex')!==pinned.candidate_sha256)fail();
-    if(expectedSelection&&(!validCodingModel(task.payload.model,task.payload.reasoning_effort)
+    if(expectedSelection&&(!validCodingModel(task.payload.model,task.payload.reasoning_effort,task.payload.service_tier)
+      ||task.payload.service_tier!==expectedSelection.service_tier
       ||task.payload.model!==expectedSelection.model||task.payload.reasoning_effort!==expectedSelection.effort))fail();
     const auth=task.managed_delivery?.execution_authority;
     if(auth&&(auth.claim_epoch!==trusted.claim_epoch||auth.claimer!==owner||auth.run_id!==runId))fail();
@@ -286,11 +287,11 @@ export async function shipManagedPr({output,root,api,taskId,runId,owner,trusted,
 const runShipping=async args=>(await import('../../fleet-worker/managed-coding-repositories.cjs')).default.runShipping(shipManagedPr,args);
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)&&process.argv[2]==='--ship-managed-pr') {
   const [output,root,api,taskId,runId,owner,raw]=process.argv.slice(3);
-  try{const result=await runShipping({output,root,api,taskId,runId,owner,trusted:JSON.parse(raw),expectedSelection:{model:process.env.CODEX_MODEL,effort:process.env.CODEX_REASONING_EFFORT}});console.log(JSON.stringify(result));if(result.status!=='merged')process.exitCode=1;}
+  try{const result=await runShipping({output,root,api,taskId,runId,owner,trusted:JSON.parse(raw),expectedSelection:{model:process.env.CODEX_MODEL,effort:process.env.CODEX_REASONING_EFFORT,service_tier:process.env.POTETO_SERVICE_TIER||undefined}});console.log(JSON.stringify(result));if(result.status!=='merged')process.exitCode=1;}
   catch{console.error('managed_shipping_unconfirmed');process.exitCode=1;}
 }
 
-export async function attachManagedReview({output,api,taskId,runId,owner,trusted,expectedSelection,waitBudgetMs=600000,pollMs=5000}) {
+export async function attachManagedReview({output,reviewHome,api,taskId,runId,owner,trusted,expectedSelection,waitBudgetMs=600000,pollMs=5000}) {
   const sha=/^[a-f0-9]{64}$/,oid=/^[a-f0-9]{40}$/,uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   const fail=()=>{throw Error('managed_review_unconfirmed');};let fd,request;
   try{fd=fs.openSync(output,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);const st=fs.fstatSync(fd);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||st.size>1024)fail();const raw=fs.readFileSync(fd,'utf8');request=JSON.parse(raw);let compact='',quoted=false,escaped=false;for(const ch of raw){if(quoted){compact+=ch;if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')quoted=false;}else if(ch==='"'){quoted=true;compact+=ch;}else if(!/\s/.test(ch))compact+=ch;}if(compact!==JSON.stringify(request))fail();}
@@ -314,10 +315,10 @@ export async function attachManagedReview({output,api,taskId,runId,owner,trusted
     ||(claimedAt!==undefined&&task.claimed_at!==claimedAt)||task.payload?.current_run_id!==runId||task.payload?.stop_requested||task.payload?.cancel_requested||task.payload?.owner_hold
     ||task.managed_delivery?.execution_authority?.state==='blocked'||['expired','released','conflict'].includes(task.managed_delivery?.lease_status)
     ||(task.lease_until!=null&&!(Date.parse(task.lease_until)>Date.now())))fail();
-    const {model,reasoning_effort:effort}=task.payload;
-    if(!validCodingModel(model,effort)
-      ||(selection&&(selection.model!==model||selection.effort!==effort)))fail();
-    selection??={model,effort};
+    const {model,reasoning_effort:effort,service_tier}=task.payload;
+    if(!validCodingModel(model,effort,service_tier)
+      ||(selection&&(selection.model!==model||selection.effort!==effort||selection.service_tier!==service_tier)))fail();
+    selection??={model,effort,service_tier};
     claimedAt=task.claimed_at;return task;};
   const hash=x=>createHash('sha256').update(JSON.stringify(canonicalObservation(x))).digest('hex');
   try {
@@ -352,7 +353,7 @@ export async function attachManagedReview({output,api,taskId,runId,owner,trusted
       }
       await new Promise(resolve=>{const done=()=>{clearTimeout(timer);controller.signal.removeEventListener('abort',done);resolve();},timer=setTimeout(done,Math.min(Math.max(30000,pollMs),Math.max(0,deadline-Date.now())));controller.signal.addEventListener('abort',done,{once:true});});}
     checkReviewPermit(permit,{...trusted,task_id:taskId,run_id:runId,claimed_by:owner},request.head,request.base,
-      old.candidate_sha256,selection,initial.result?.coding_pathway_selection?.acceptance);
+      old.candidate_sha256,selection,initial.result?.coding_pathway_selection?.acceptance,reviewHome);
     const current=await read(capUrl);if(JSON.stringify(canonicalObservation(current))!==JSON.stringify(canonicalObservation(cap))||hash((await taskRead()).result?.ship_candidate)!==old.candidate_sha256)fail();
     if(old.pr_base_sha!==request.base)fail();
     const report=path.join(runDirectory,`.managed-pr-review-${permit.report_sha256}.txt`);let reportFd,bytes;
@@ -389,7 +390,7 @@ export async function attachManagedReview({output,api,taskId,runId,owner,trusted
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)&&process.argv[2]==='--managed-pr-request') {
   const [output,root,api,taskId,runId,owner,raw]=process.argv.slice(3);let fd;
   try{fd=fs.openSync(output,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);const st=fs.fstatSync(fd);if(!st.isFile()||st.uid!==process.getuid()||st.nlink!==1||st.size>1024)throw Error();const action=JSON.parse(fs.readFileSync(fd,'utf8')).action;fs.closeSync(fd);fd=undefined;
-    const args={output,root,api,taskId,runId,owner,trusted:JSON.parse(raw)};const expectedSelection={model:process.env.CODEX_MODEL,effort:process.env.CODEX_REASONING_EFFORT};
+    const args={output,root,api,taskId,runId,owner,trusted:JSON.parse(raw)};const expectedSelection={model:process.env.CODEX_MODEL,effort:process.env.CODEX_REASONING_EFFORT,service_tier:process.env.POTETO_SERVICE_TIER||undefined};
     const result=action==='request_attach_review'?await attachManagedReview({...args,expectedSelection}):action==='request_merge'?await runShipping({...args,expectedSelection}):null;
     if(result?.status==='review_attached')fs.writeFileSync(path.join(path.dirname(output),'.review-attached'),result.candidate_sha256+'\n',{flag:'wx',mode:0o600});
     else process.exitCode=1;console.log(JSON.stringify(result));
