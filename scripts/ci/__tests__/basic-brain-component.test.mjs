@@ -6,9 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { chmod, readFile, rm, symlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { commandsFor } from '../run-basic-check.mjs';
 import { fixture, git, runtime, certificatePath, consumerDigest } from './helpers/brain-deploy-preflight-fixture.mjs';
 
-const files = ['native-agent-deploy', 'managed-pr-resume', 'managed-investigation-release']
+const files = ['native-agent-deploy', 'managed-pr-resume', 'managed-investigation-release', 'concurrency']
   .map(name => 'scripts/ci/__tests__/basic-' + name + '.test.mjs');
 
 async function reviewed(t) {
@@ -36,6 +37,24 @@ async function reviewed(t) {
   }
   return Object.assign(f, { base, check });
 }
+
+test('#7600 单改并发测试须留在必需检查，混改工作流或相邻测试仍部署', async t => {
+  const f = await reviewed(t);
+  const path = 'scripts/ci/__tests__/basic-concurrency.test.mjs';
+  const scripts = commandsFor('scripts').filter(step => step.command === 'node' && step.args.includes('--test'));
+  assert.ok(scripts.some(step => step.args.includes(path)));
+  await f.put(path, await readFile(new URL('./basic-concurrency.test.mjs', import.meta.url)));
+  const proof = await f.check();
+  assert.equal(proof.action, 'no_brain_change');
+  assert.deepEqual(proof.certified_excluded_changed_paths, [path]);
+  assert.equal(proof.stages.snapshot, 'skipped');
+  for (const extra of ['.github/workflows/ci.yml', 'scripts/ci/__tests__/basic-workflow.test.mjs']) {
+    git(f.root, 'reset', '--hard', f.base);
+    await f.put(path, 'changed');
+    await f.put(extra, 'changed');
+    assert.equal((await f.check()).action, 'deploy', extra);
+  }
+});
 
 test('主线独立测试只复用实际原生回执，按组件核对双端认证', async t => {
   const f = await reviewed(t);
