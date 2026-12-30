@@ -604,7 +604,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
 
     studio = await studioParentAdmission(pool, candidate);
     if (studio === false || (studio && !slotBudget?.dispatchAllowed)
-      || (nativeOnly && candidate.task_type === 'research' && !candidate.coding_investigation_selected && !studio)) {
+      || (candidate.studio_invocation_selected === true && !studio)) {
       resourceSkipIds.push(candidate.id);
       const capped = await resourceSkipCapped();
       if (capped) return capped;
