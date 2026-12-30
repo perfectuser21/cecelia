@@ -13,6 +13,10 @@ import { definitionDigest, uuid } from '../workflow-authoring/contracts.js';
 import { independentReviewPrompt } from './independent-review.js';
 
 const protocol = 'native-agent/v1';
+const instructions = [
+  '在管理只读沙盒用 "$CECELIA_MANAGEMENT_NODE" 调用 "$CECELIA_MANAGEMENT_ROOT" 下同版只读脚本。原件相对 "$CECELIA_MANAGEMENT_INPUTS" 目录，仅读取本单文件。禁止写盘或安装依赖。',
+  '逐条核对验收条件。合同要求缺证只报缺口时，用 evidence 列出实际审核发现和原件指针，保留缺失项与限制。没有实证不得宣称已发布、已应用或成本达标。'
+].join('');
 const machine = 'us-mac-m4';
 const unavailable = 'transport_resource_unavailable';
 const terminal = new Set(['completed','failed','timed_out','cancelled']);
@@ -20,7 +24,7 @@ const failure = (code, executionStopped) => Object.assign(Error(code), {executio
 
 function manifest(envelope) {
   assertSkillEnvelope(envelope);
-  if (envelope.tenant_id !== managementOwner.tenant || !envelope.verifier) throw Error(unavailable);
+  if (envelope.mode !== 'released'||envelope.tenant_id !== managementOwner.tenant || !envelope.verifier) throw Error(unavailable);
   const paths = new Map();
   const revision = envelope.verifier.implementation.revision;
   function add(implementation, digest) {
@@ -85,7 +89,9 @@ function checkChild(child, envelope, {request, review}) {
     || a?.activity_contract?.validation?.kind !== 'independent' || !equal(body.contract, a.activity_contract))
     throw Error('studio_activity_binding_invalid');
   if (review) {
-    if (identity.role !== 'validator' || !equal(skill, envelope.verifier) || identity.executed_skill_sha256 !== a.skill_sha256
+    const observation=body.execution_observation;
+    if (!observation || observation.task_id !== identity.execution_task_id || observation.run_id !== identity.execution_run_id
+      || identity.role !== 'validator' || !equal(skill, envelope.verifier) || identity.executed_skill_sha256 !== a.skill_sha256
       || !identity.execution_task_id || !identity.execution_run_id || identity.execution_task_id === child.task_id
       || identity.execution_run_id === child.run_id || identity.contract_sha256 !== definitionDigest(body.contract)
       || identity.outputs_sha256 !== definitionDigest(body.outputs) || identity.evidence_sha256 !== definitionDigest(body.evidence)
@@ -98,6 +104,9 @@ function checkChild(child, envelope, {request, review}) {
 function observe(binding, value) {
   const row = nativeAgentReceipt(binding, value);
   if (row.status === 'rejected') return row;
+  const originals = row.frozen.management_inputs_sha256;
+  if (!/^[a-f0-9]{64}$/.test(originals) || (binding.review && (binding.review.input_set !== binding.request.input_set
+    || binding.review.management_inputs_sha256 !== originals))) throw Error('studio_inputs_changed');
   if (row.actual_cli_model !== binding.request.model || row.frozen.management_revision !== binding.request.revision
     || row.frozen.management_input_set !== binding.request.input_set
     || row.frozen.management_skills_sha256 !== sha256(JSON.stringify(binding.request.skills))) throw Error('studio_release_changed');
@@ -128,6 +137,9 @@ function finish(row, request, proof) {
   const {task_id, run_id, input_digest, request_nonce, revision, access} = request;
   return {text, receipt:{...proof, protocol, task_id, run_id, input_digest, request_nonce, revision, access,
     actual_cli_model:row.actual_cli_model, status:row.status, execution_stopped:row.execution_stopped,
+    commands:events.filter(e=>e.type==='item.completed'&&e.item?.type==='command_execution').map(({item})=>({
+      command_sha256:sha256(item.command??''), exit_code:item.exit_code??null})),
+    management_inputs_sha256:row.frozen.management_inputs_sha256,
     input_set:request.input_set, management_skills_sha256:row.frozen.management_skills_sha256, output_sha256:sha256(text),
     ...(Object.keys(usage).length ? {usage} : {})}};
 }
@@ -152,12 +164,13 @@ export async function submitStudioActivity(child, envelope, options = {}) {
     const deadline = Math.min(options.deadline ?? Infinity, now + limit);
     remaining(deadline, signal);
     checkChild(child, envelope, options);
-    const {task_id, run_id, prompt} = child;
+    const {task_id, run_id} = child;
+    const prompt=instructions+'\n\n'+child.prompt;
     studio = await resolveStudio(envelope, {...options, deadline});
     const request = {protocol, action:'start', ...managementOwner, ...studio.source, access:managementAccess, skill_ids:[],
       task_id, run_id, request_nonce:randomUUID(), prompt, input_set:inputSet, input_digest:sha256(prompt),
       model:studio.proof.model, thinking:studio.thinking, timeout_ms:remaining(deadline, signal), deadline_ms:Math.floor(deadline)};
-    binding = {host:studio.host, request};
+    binding = {host:studio.host, request, review:options.review ? options.request.subject.execution_observation : null};
   } catch {
     throw failure('studio_activity_not_started', true);
   }

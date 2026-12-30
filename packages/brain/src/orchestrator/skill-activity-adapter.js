@@ -4,7 +4,7 @@ import { definitionDigest, requireCondition, object } from '../workflow-authorin
 import { validateImplementationBindings } from '../lib/implementation-bindings.js';
 import { CENTRAL_REPO } from '../lib/central-workflow-bundle.js';
 import { createFixedGitReadSession, readInvocationFile } from '../workflow-authoring/fixed-git-source.js';
-import { managementReadHint, assertManagementVerifier, checkManagementPlan, MAX_INVOCATION_SKILL_BYTES, readManagementVerifier, verifyManagementSkill } from '../workflow-authoring/management-source.js';
+import { assertManagementVerifier, checkManagementPlan, MAX_INVOCATION_SKILL_BYTES, readManagementVerifier, verifyManagementSkill } from '../workflow-authoring/management-source.js';
 import { validateInvocationOutput } from './invocation-plan.js';
 import {runActivityContract} from './activity-runtime.js';
 import {createCommanderBridge} from './runner-commander-bridge.js';
@@ -103,7 +103,6 @@ export function activityInvocationPrompt(request){
   ? '将 outputs 替换为符合 output_schema 的实际产物。顶层 evidence 必须列出至少一条本次实际原件的非空引用字符串，禁止虚构或照抄示例。顶层 side_effects 如实列出副作用，无副作用返回空数组。缺证返回 error。'
   : '仅将 outputs 替换为符合 output_schema 的实际产物。';
  return ['只执行下方单个固定Skill合同。禁止派生任务、/dev、写文件、发布、发送消息或其他外部写入；不得决定工作流顺序或通过与否。',
-  ...(review&&request.identity.tenant_id==='default'&&request.skill.implementation?.repo===CENTRAL_REPO?[managementReadHint]:[]),
   '只返回一个完整 JSON 对象。照抄下面的回执模板，'+fields+'所有身份字段保持在顶层，键名、值和类型原样保留，禁止嵌套在 identity 中。失败如实返回 error。',
   JSON.stringify({protocol:'skill-activity-result-v1',...request.identity,outputs:{},...(review?{side_effects:[],evidence:['本次实际原件引用']}:{})}),
   `固定Skill sha256=${request.skill.sha256}：\n${request.skill.content}`,JSON.stringify(request)].join('\n\n');

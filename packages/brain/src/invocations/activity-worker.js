@@ -102,6 +102,7 @@ export function createInvocationActivityExecutor(db,{task,runId,submitActivity,c
  const executeSkill=async(request,options)=>{
   const child=await runChild(request,options);
   if(envelope?.verifier&&request.contract?.validation?.kind==='independent'){
+   if(submitActivity.readEvidence)child.observation=await submitActivity.readEvidence(child);
    executions.set(request.identity.activity,{identity:request.identity,...child});
   }
   return child.result;
