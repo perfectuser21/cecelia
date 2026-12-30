@@ -59,6 +59,8 @@ if('${ciCase}'==='failed')process.exit(2);
 
 
  if(context.hostShipping){
+   Object.assign(snapshot.payload,{model:'gpt-6.1-terra',reasoning_effort:'medium'});
+   snapshot.managed_delivery={execution_authority:{state:'observed_running',run_id:run,claimer:'worker',claim_epoch:epoch}};
    context.env.PSTACK_HOME=path.join(adapter,'.pstack-home');
    fs.mkdirSync(path.join(context.env.PSTACK_HOME,'.local/share/pstack-upstream-20261108/.git'),{recursive:true});
    const auth=path.join(script,'../coding-workflow/lib/codex-auth.mjs');fs.mkdirSync(path.dirname(auth),{recursive:true});write(auth,fs.readFileSync(fileURLToPath(new URL('../../coding-workflow/lib/codex-auth.mjs',import.meta.url)),'utf8').replace('waitBudgetMs=600000','waitBudgetMs=2000'));
@@ -81,7 +83,7 @@ if('${ciCase}'==='failed')process.exit(2);
  }
  const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');
    if(req.method==='PATCH' && context.hostShipping){let body='';req.on('data',x=>body+=x);return req.on('end',()=>{snapshot.result={...snapshot.result,...JSON.parse(body).result};res.end(JSON.stringify(snapshot));});}
-   if(req.url.includes('managed-pr-review-completion')){res.writeHead(204);return res.end();}
+   if(req.url.includes('managed-pr-review-completion')||req.url.includes('managed-pr-review-permit')){res.writeHead(204);return res.end();}
    if(req.url.includes('managed-pr-shipping-readiness')&&context.hostShipping){const now=Date.now();return res.end(JSON.stringify({schema_version:'managed-pr-shipping-readiness/v1',task_id:task,run_id:run,claimed_by:'worker',claim_epoch:manifest.claim_epoch,repo:manifest.repo,branch:'cp-test',pr_number:42,pr_url:manifest.pr.url,head_sha:manifest.pr.head,main_sha:manifest.pr.main,pr_base_sha:manifest.pr.main,required_checks:['required-check'],checked_at:new Date(now).toISOString(),expires_at:new Date(now+15000).toISOString()}));}
    if(req.url==='/fixture-update'){
      git(current,'config','core.hooksPath','/dev/null');git(current,'config','user.name','fixture');git(current,'config','user.email','fixture@example.test');
