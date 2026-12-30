@@ -141,6 +141,7 @@ it('同一候选只选与执行者读回唯一配对的独验基线，不按证�
   for (const order of [evidence, [...evidence].reverse()]) {
     task.result.evidence = order;
     expect(pathway.readNativeDelivery(task)?.base).toBe(base);
+    expect(pathway.readNativeDelivery({...task,status:'completed',claimed_by:null})?.base).toBe(base);
     expect(pathway.codingPathwayCompletionError(task,'completed')).toBeNull();
   }
   task.result.evidence.push({...evidence[2],base_sha:other});
