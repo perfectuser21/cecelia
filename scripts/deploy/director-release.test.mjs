@@ -342,6 +342,7 @@ test('#7625 等锁与实际核验分别计数，重试仍须同版 F1 原件', a
     for await (const part of req) body += part;
     assert.deepEqual(JSON.parse(body), {mode:'director', sha, verify_f1:true});
     const stage = steps.shift();
+    if (stage === 'disconnect') return res.destroy();
     if (stage === 'ok' || stage === 'missing') {
       res.end(JSON.stringify({status:'verified',target_sha:sha,director_sha:sha,...(stage === 'ok' && {f1})}));
     } else {
@@ -356,6 +357,8 @@ test('#7625 等锁与实际核验分别计数，重试仍须同版 F1 原件', a
   const busy = Array(8).fill('host_busy');
   for (const [sequence, count, pass] of [
     [[...busy, 'f1', 'ok'], 10, true],
+    [[...busy, 'disconnect', 'ok'], 10, true],
+    [['disconnect', ...busy, 'f1', 'disconnect', 'ok'], 11, false],
     [['f1', ...busy, 'f1', 'f1', 'ok'], 11, false],
     [[...busy, 'forbidden', 'ok'], 9, false],
     [[...busy, 'missing', 'ok'], 9, false],
