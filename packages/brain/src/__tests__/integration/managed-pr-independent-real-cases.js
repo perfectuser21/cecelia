@@ -108,7 +108,7 @@ async function prepareImpactFacts(pool,main) {
  await pool.query("INSERT INTO map_projection_nodes SELECT $1,node_id,node_type,node_key,name,source_refs,attributes FROM map_projection_nodes WHERE run_id<>$1",[id]);
 }
 
-export async function checkRealIndependentReadiness({pool,f,run,remote,prepared,setReal}) {
+export async function checkRealIndependentReadiness({pool,f,run,remote,prepared,setReal,checkDelivery}) {
  const {registerTaskStatusRoutes}=await import('../../routes/tasks-status.js');
  const originalResult=(await pool.query('SELECT result FROM tasks WHERE id=$1',[f.input.task_id])).rows[0].result;
  const app=express();app.use(express.json());registerTaskStatusRoutes(app);
@@ -143,10 +143,12 @@ export async function checkRealIndependentReadiness({pool,f,run,remote,prepared,
   const ready=await read();expect(ready.status,JSON.stringify(ready.body)).toBe(200);
   expect(ready.body).toMatchObject({task_id:f.input.task_id,run_id:run,head_sha:remote.head,main_sha:remote.main,required_checks:['test']});
   const {checkRealMergeAction}=await import('./managed-pr-merge-real-cases.js');
-  await checkRealMergeAction({pool,f,run,remote,net,ready:ready.body,shippingOptions,review});
+  const merge=await checkRealMergeAction({pool,f,run,remote,net,ready:ready.body,shippingOptions,review});
   await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,evidence,0,sha256}',to_jsonb(repeat('0',64))) WHERE id=$1",[f.input.task_id]);expect((await read()).status).toBe(409);
   await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,evidence,0,sha256}',to_jsonb($2::text)) WHERE id=$1",[f.input.task_id,candidate.evidence[0].sha256]);
   net.state.ci='failure';expect((await read()).status).toBe(409);net.state.ci='success';
   net.state.main='9'.repeat(40);expect((await read()).status).toBe(409);
+  net.state.main=remote.main;
+  if(checkDelivery)await checkDelivery(merge);
  } finally {globalThis.fetch=originalFetch;setReal(false);if(priorScope===undefined)delete process.env.CECELIA_MAP_REPO_SCOPES;else process.env.CECELIA_MAP_REPO_SCOPES=priorScope;await pool.query('UPDATE tasks SET result=$2 WHERE id=$1',[f.input.task_id,originalResult]);}
 }

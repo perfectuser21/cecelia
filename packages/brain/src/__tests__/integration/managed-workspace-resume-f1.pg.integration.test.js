@@ -145,7 +145,7 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   state.compareFixture=true;try{await checkCandidateRefresh({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,options:emptyOptions,report:emptyReport,scope:emptyScope,setExited:(id,value)=>value?exitedRuns.add(id):exitedRuns.delete(id)});}finally{state.compareFixture=false;}
   const {checkObservationRetries}=await import('./managed-observation-retry-cases.js');
   const retry=run=>({pool,f:empty,run,remote:emptyRemote,options:emptyOptions,report:emptyReport,exitedRuns});
-  state.compareFixture=true;try{await checkObservationRetries(retry(emptyV2.run_id),async run=>checkRealIndependentReadiness({pool,f:empty,run,remote:emptyRemote,prepared,
+  state.compareFixture=true;try{await checkObservationRetries(retry(emptyV2.run_id),async (run,checkDelivery)=>checkRealIndependentReadiness({checkDelivery,pool,f:empty,run,remote:emptyRemote,prepared,
    setReal:(on,options)=>{state.useReal=on;state.githubOptions=options;}}));}finally{state.compareFixture=false;}
   const {checkSlowF1Candidate}=await import('./managed-pr-candidate-f1-cases.js');
   await checkSlowF1Candidate({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,setDelay:value=>{state.delay=value;},setLive:value=>{candidateLive=value;}});
@@ -164,7 +164,7 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   await pool.query("UPDATE execution_grants SET state='active' WHERE node_version_id=$1",[version]);
   const emptyV3=await activateManagedWorkspaceResume({pool,input:emptyInput},emptyOptions);expect(emptyV3.status).toBe('accepted');
   await checkRealF1Candidate({pool,f:empty,run:emptyV3.run_id,remote:emptyRemote,version,setLive:value=>{candidateLive=value;}});
-  await checkObservationRetries(retry(emptyV3.run_id));
+  state.compareFixture=true;try{await checkObservationRetries(retry(emptyV3.run_id));}finally{state.compareFixture=false;}
   const {checkNoLeaseDelivery}=await import('./managed-pr-no-lease-cases.js');
   await checkNoLeaseDelivery({pool,f:empty,run:emptyV3.run_id,remote:emptyRemote,setLive:value=>{candidateLive=value;}});
   await pool.query("DELETE FROM execution_grants WHERE node_version_id=$1 AND account_id='team1'",[version]);
