@@ -23,7 +23,7 @@ import { assertCommanderImprovementDispatchAllowed,readCommanderDiagnosis } from
 import { trustedInvestigationContinuation } from './coding-investigation-contract.js';
 import { codingInvestigationReceipt, investigationContinuation } from './coding-investigation-relay.js';
 import { createRoutedTask } from '../work-routing-store.js';
-import { buildHandoff, HANDOFF_SCHEMA_VERSION, saveHandoff } from '../handoff.js';
+import { buildHandoff, canRelayHandoff, hasHandoff, saveHandoff } from '../handoff.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
 import { applyHandoffBriefDelta } from './project-brief-apply.js';
 
@@ -136,7 +136,7 @@ export function prepareHandoffForWrite(task, handoff) {
 /** 没有 handoff 的 completed 任务 → 合成最小 handoff（标 synthesized）。返回 handoff 或 null。 */
 export async function ensureHandoffOnComplete(pool, task, { sessionId = null } = {}) {
   const existing = task?.result?.handoff;
-  if (existing && typeof existing === 'object' && !Array.isArray(existing) && Object.keys(existing).length) {
+  if (hasHandoff(existing)) {
     return { handoff: existing, synthesized: false };
   }
   const diagnosis=readCommanderDiagnosis(task);
@@ -348,8 +348,7 @@ export async function relayOnComplete(pool, taskId, { sessionId = null } = {}) {
     if (task.task_type === 'dev' && task.status === 'completed_no_pr') return null;
     const { handoff, synthesized } = await ensureHandoffOnComplete(pool, task, { sessionId });
     // 无版本的交接保留原文，不把其中的建议升级为派发或项目变更。
-    if (![HANDOFF_SCHEMA_VERSION, '1.0', 'v1'].includes(handoff.schema_version)
-      || (handoff.task_id !== undefined && handoff.task_id !== task.id)) return null;
+    if (!canRelayHandoff(handoff, task.id)) return null;
     const spawned = await materializeNextSteps(pool, task, handoff);
     if (spawned.tasks.length || spawned.decisions.length || spawned.resume.length) {
       console.log(`[relay-baton] task=${taskId} 接棒：子任务 ${spawned.tasks.length}，待拍板 ${spawned.decisions.length}，有头待续 ${spawned.resume.length}`);

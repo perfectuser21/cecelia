@@ -18,6 +18,15 @@ import { sanitizeBriefDelta, formatBriefForPrompt } from './lib/project-brief.js
 
 export const HANDOFF_SCHEMA_VERSION = 1;
 
+export function hasHandoff(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length);
+}
+
+export function canRelayHandoff(handoff, taskId) {
+  return [HANDOFF_SCHEMA_VERSION, '1.0', 'v1'].includes(handoff.schema_version)
+    && (handoff.task_id === undefined || handoff.task_id === taskId);
+}
+
 const DEFAULT_DOCS_DIR = '/Users/administrator/perfect21/cecelia/docs/handoffs';
 const MAX_ITEMS = 20;
 const MAX_ITEM_LEN = 200;
@@ -108,7 +117,7 @@ export function formatNextStepLine(s) {
 }
 
 export function renderHandoffMarkdown(h) {
-  const list = (arr, empty) => (arr.length ? arr.map((x) => `- ${formatNextStepLine(x)}`).join('\n') : `- （${empty}）`);
+  const list = (arr, empty) => (Array.isArray(arr) && arr.length ? arr.map((x) => `- ${formatNextStepLine(x)}`).join('\n') : `- （${empty}）`);
   return [
     `# Handoff：${h.title || h.task_id}`,
     '',
@@ -134,10 +143,10 @@ export function renderHandoffMarkdown(h) {
     list(h.decision_refs, '无'),
     '',
     '## 产物指针',
-    list(h.artifacts.pr_urls, '无 PR'),
-    `- sprint_dir: ${h.artifacts.sprint_dir ?? 'N/A'}`,
-    `- branch: ${h.artifacts.branch ?? 'N/A'}`,
-    ...(h.artifacts.docs.length ? h.artifacts.docs.map((d) => `- doc: ${d}`) : []),
+    list(h.artifacts?.pr_urls, '无 PR'),
+    `- sprint_dir: ${h.artifacts?.sprint_dir ?? 'N/A'}`,
+    `- branch: ${h.artifacts?.branch ?? 'N/A'}`,
+    ...(Array.isArray(h.artifacts?.docs) ? h.artifacts.docs.map((d) => `- doc: ${d}`) : []),
     '',
   ].join('\n');
 }
@@ -148,7 +157,7 @@ export function renderHandoffMarkdown(h) {
  * 底层 pushCaptureAtom 吞错，本函数不阻塞任何主流程。
  */
 export async function pushHandoffAtom(pool, taskId, handoff) {
-  if (!handoff || typeof handoff !== 'object' || Array.isArray(handoff) || Object.keys(handoff).length === 0) {
+  if (!hasHandoff(handoff)) {
     return null;
   }
   const asList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()) : []);
@@ -217,7 +226,7 @@ export async function saveHandoff({ pool }, handoff) {
   if (!handoff.synthesized) {
     try {
       const { rows: st } = await pool.query('SELECT id, title, status, priority, task_type, executor_kind, payload, parent_task_id, project_id FROM tasks WHERE id = $1::uuid', [handoff.task_id]);
-      if (st[0]?.status === 'completed') {
+      if (st[0]?.status === 'completed' && canRelayHandoff(handoff, st[0].id)) {
         const { materializeNextSteps } = await import('./lib/relay-baton.js');
         await materializeNextSteps(pool, st[0], handoff);
         // 棒2（决策 ee4842a6/3feeae3e）：task 挂了 project_id 且 handoff 带 brief_delta → 应用到 projects.brief。
@@ -237,9 +246,9 @@ export async function saveHandoff({ pool }, handoff) {
   try {
     const dir = process.env.HANDOFF_DOCS_DIR || DEFAULT_DOCS_DIR;
     fs.mkdirSync(dir, { recursive: true });
-    const stamp = handoff.created_at.replace(/[-:T]/g, '').slice(0, 12);
+    const stamp = new Date(entry.at).toISOString().replace(/[-:T]/g, '').slice(0, 12);
     mirrorPath = path.join(dir, `${stamp}-${String(handoff.task_id).slice(0, 8)}.md`);
-    fs.writeFileSync(mirrorPath, renderHandoffMarkdown(handoff));
+    fs.writeFileSync(mirrorPath, renderHandoffMarkdown({ ...handoff, created_at: entry.at }));
   } catch (err) {
     console.warn(`[handoff] markdown mirror failed (non-fatal): ${err.message}`);
     mirrorPath = null;
