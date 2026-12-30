@@ -1,3 +1,4 @@
+import { studioParentSql } from './invocations/studio-route.js';
 import { verificationTaskSql } from './lib/commander-verification-transport.js';
 /**
  * Brain v2 Phase D Part 1.4 — dispatch helpers 抽出。
@@ -80,6 +81,7 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
     const permitted = [`t.task_type = ANY($${queryParams.length}::text[])`];
     if (options.includeCommanderVerification) permitted.push(verificationTaskSql('t'));
     if (options.includeCodingInvestigations) permitted.push(investigationRoute);
+    if (options.includeStudioInvocations) permitted.push(studioParentSql);
     onlyTypesClause = permitted.length===1 ? `AND ${permitted[0]}` : `AND (${permitted.join(' OR ')})`;
   }
   queryParams.push([...TICK_DISPATCH_EXCLUDED]);

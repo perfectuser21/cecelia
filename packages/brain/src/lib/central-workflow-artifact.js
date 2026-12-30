@@ -18,7 +18,7 @@ function fail(reason) {
   throw Object.assign(Error(code), { code, status: ['UNAVAILABLE', 'DEADLINE'].includes(reason) ? 503 : 422 });
 }
 
-async function findArtifact(revision, request) {
+async function findCentralRun(revision, request) {
   const runs = await request(`workflows/lint-skills.yml/runs?head_sha=${revision}&event=push&branch=main&status=success&per_page=100`);
   const [run] = runs.workflow_runs ?? [];
   if (runs.total_count !== 1 || runs.workflow_runs?.length !== 1 || !validId(run?.id)
@@ -27,6 +27,41 @@ async function findArtifact(revision, request) {
     || run.repository?.full_name !== repo || run.head_repository?.full_name !== repo
     || !validId(run.repository.id) || run.head_repository.id !== run.repository.id) fail('RUN');
 
+  return run;
+}
+
+function actionsReader(fetchFn, headers, signal) {
+  return async path => {
+    signal.throwIfAborted();
+    const response = await fetchFn(`${api}/${path}`, { headers, signal, redirect: 'error' });
+    if (!response.ok) fail('UNAVAILABLE');
+    return response.json();
+  };
+}
+
+/** 管理技能从固定 Git 原件安装，仅复用中央主线运行身份，不借用其他流程的包。 */
+export async function readManagementChecks(revision, runId, {fetchFn = globalThis.fetch, token, signal}) {
+  if (!token || !validId(runId) || !/^[a-f0-9]{40}$/.test(revision)) fail('RUN');
+  const request = actionsReader(fetchFn, { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` }, signal);
+  const run = await findCentralRun(revision, request);
+  if (run.id !== runId || !validId(run.run_attempt)) fail('RUN');
+  const jobs = await request(`runs/${run.id}/jobs?filter=latest&per_page=100`);
+  const matches = jobs.jobs?.filter(j => j.name === 'lint-skills');
+  const job = matches?.[0];
+  if (matches?.length !== 1 || jobs.total_count !== jobs.jobs.length || !validId(job.id)
+    || job.run_id !== run.id || job.run_attempt !== run.run_attempt || job.head_sha !== revision
+    || job.status !== 'completed' || job.conclusion !== 'success') fail('JOB');
+  const checks = ['回读独立核验版本并实测中央工作流包', '工作流组装与活动独立验收', '管理技能同版更新、实载读回与回退'];
+  const steps = checks.map(name => {
+    const found = job.steps?.filter(step => step.name === name);
+    if (found?.length !== 1 || found[0].status !== 'completed' || found[0].conclusion !== 'success') fail('STEP');
+    return { name, number: found[0].number, conclusion: found[0].conclusion };
+  });
+  return { run_id: run.id, run_attempt: run.run_attempt, job_id: job.id, steps };
+}
+
+async function findArtifact(revision, request) {
+  const run = await findCentralRun(revision, request);
   const index = await request(`runs/${run.id}/artifacts?per_page=100`);
   if (!Array.isArray(index.artifacts) || index.total_count !== index.artifacts.length) fail('INDEX');
   const matches = index.artifacts.filter(a => a.name === `workflow-bundles-${revision}`);
@@ -124,12 +159,7 @@ export async function readCentralArtifact(revision, {
     const token = await resolveToken({ signal: budget });
     if (!token) fail('UNAVAILABLE');
     const headers = { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` };
-    const request = async path => {
-      budget.throwIfAborted();
-      const response = await fetchFn(`${api}/${path}`, { headers, signal: budget, redirect: 'error' });
-      if (!response.ok) fail('UNAVAILABLE');
-      return response.json();
-    };
+    const request = actionsReader(fetchFn, headers, budget);
     const artifact = await findArtifact(revision, request);
     budget.throwIfAborted();
     const redirect = await fetchFn(`${api}/artifacts/${artifact.id}/zip`, { headers, signal: budget, redirect: 'manual' });

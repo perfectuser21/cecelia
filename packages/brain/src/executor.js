@@ -1,6 +1,7 @@
 import { hasNativeAgentOwner, nativeAgentOwnerSql } from './lib/native-agent-authority.js';
 import { beginBrainLaunch, ownsBrainLaunch, finishBrainLaunch } from './drain.js';
 import { prepareInvocationDispatch, invocationTaskPrompt, invocationBridgeRequired,runInvocationActivities,reconcileInvocationLiveness } from './invocations/runtime.js';
+import {studioSubmitter} from './invocations/studio-dispatch.js';
 import {createInvocationActivityExecutor} from './invocations/activity-worker.js';
 import {finishRun as finishInvocationRun} from './lib/task-run.js';
 import { isPhoneDispatchTask } from './phone-dispatch/task-ownership.js';
@@ -2147,13 +2148,19 @@ async function triggerCodexBridge(task, forceBridgeUrl = null) {
     if (invocationDispatch) {
       const runInfo=await updateTaskRunInfo(task.id,runId,'triggered');
       if(!runInfo.success)return {success:false,taskId:task.id,runId,error:runInfo.error,executor:'shared-activity-runner'};
-      const bridgeUrl=forceBridgeUrl??await selectBestBridge();
-      const accounts=await selectCodexAccounts();
-      const executeSkill=createInvocationActivityExecutor(pool,{task,runId,submitActivity:async child=>{
-        const response=await withLegacyExecution({pool,provider:'codex',endpoint:bridgeUrl},()=>fetch(`${bridgeUrl}/run`,{
-          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...buildCodexBridgePayload({id:child.task_id,task_type:'research',payload:{}},child.run_id,child.prompt,undefined,accounts),timeout_ms:child.timeout_ms}),signal:AbortSignal.timeout(15000)}));
-        const value=await response.json();if(!response.ok||!value.ok)throw Error('invocation_activity_dispatch_unconfirmed');return value;
-      }});
+      let submitActivity;
+      if(invocationDispatch.studio){
+        submitActivity=studioSubmitter(pool,task,invocationDispatch.envelope);
+      }else{
+        const bridgeUrl=forceBridgeUrl??await selectBestBridge();
+        const accounts=await selectCodexAccounts();
+        submitActivity=async child=>{
+          const response=await withLegacyExecution({pool,provider:'codex',endpoint:bridgeUrl},()=>fetch(`${bridgeUrl}/run`,{
+            method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...buildCodexBridgePayload({id:child.task_id,task_type:'research',payload:{}},child.run_id,child.prompt,undefined,accounts),timeout_ms:child.timeout_ms}),signal:AbortSignal.timeout(15000)}));
+          const value=await response.json();if(!response.ok||!value.ok)throw Error('invocation_activity_dispatch_unconfirmed');return value;
+        };
+      }
+      const executeSkill=createInvocationActivityExecutor(pool,{task,runId,submitActivity});
       // 独立异步Runner持有原run；Agent子callback仅能结束子task。崩溃后预留守卫禁止整包重发。
       const invocationController=runInvocationActivities(pool,task,runId,{executeSkill}).then(async outcome=>{
         if(!outcome.receipt)throw Error(outcome.runtime.reason_code??'invocation_needs_review');

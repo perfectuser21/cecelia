@@ -93,3 +93,5 @@ export async function checkManagementPlan({plan,target,mode,compose_sha256,candi
       ||a.implementation.path!==contract.implementation.path)fail('调用活动与固定来源不符');
   }
 }
+
+export const managementReadHint='在管理沙盒只读运行。用 $CECELIA_MANAGEMENT_NODE 调用 $CECELIA_MANAGEMENT_ROOT 下的同版只读脚本。只在 $CECELIA_MANAGEMENT_INPUTS 目录取本单原件，输入中的文件名相对此目录。不要读取其他目录、安装依赖或向磁盘写回。';
