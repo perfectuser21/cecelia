@@ -46,10 +46,32 @@ export function nativeDelivery(task, selection) {
     || !sha(head_sha) || !sha(payload.base_sha) || head_sha === payload.base_sha
     || !Array.isArray(facts) || !facts.length || !facts.every(text) || !Array.isArray(evidence)) return null;
 
-  const report = evidence.find(item => text(item?.verifier) && item.verifier.trim() !== actor.trim()
+  const reports = evidence.filter(item => text(item?.verifier) && item.verifier.trim() !== actor.trim()
     && item.head_sha === head_sha && sha(item.base_sha) && item.base_sha !== head_sha
     && text(item.path) && text(item.command) && ['PASS','PASS+NOTES'].includes(item.result));
-  return report ? {actor, repo, pr_url, head_sha, verifier:report.verifier, base:report.base_sha} : null;
+  if (!reports.length) return null;
+  const bases = new Map(reports.map(item => [item.base_sha, item]));
+  let report = reports[0];
+  if (bases.size > 1 && payload.delivery_scope !== 'pr_only') {
+    // 同一 HEAD 可跨主线刷新。只有成对的实跑证据才能确定基线。
+    const paired = new Set(ownerReadbacks(result).map(item => item.base_sha).filter(base => bases.has(base)));
+    if (paired.size === 1) report = bases.get([...paired][0]);
+    else if (task.status !== 'completed') return null;
+  }
+  return {actor, repo, pr_url, head_sha, verifier:report.verifier, base:report.base_sha};
+}
+
+function ownerReadbacks({actor, head_sha, evidence}) {
+  const reports = new Map();
+  const owners = [];
+  for (const item of evidence) {
+    if (item?.head_sha !== head_sha || !text(item.command) || !text(item.path) || !text(item.verifier)) continue;
+    if (item.verifier.trim() !== actor.trim()) {
+      if (!reports.has(item.base_sha)) reports.set(item.base_sha, new Set());
+      reports.get(item.base_sha).add(item.path.trim());
+    } else if (item.verifier === actor && item.result === 'PASS') owners.push(item);
+  }
+  return owners.filter(item => !reports.get(item.base_sha)?.has(item.path.trim()));
 }
 
 // 交接仍须能读到失败证据。只有结单时，才判断当前交付是否还有未决项。
@@ -71,12 +93,10 @@ function completionError(task, delivery) {
   if (pending || !delivery || task.status === 'completed' || task.payload.delivery_scope === 'pr_only') return pending;
 
   // 以独验实际基线为准。同步主线后，它可能已经不同于建单时的基线。
-  const current = task.result.evidence.filter(item => item?.head_sha === delivery.head_sha
-    && item.base_sha === delivery.base && text(item.path) && text(item.command) && text(item.verifier));
-  const reports = new Set(current.filter(item => item.verifier.trim() !== delivery.actor.trim())
-    .map(item => item.path.trim()));
-  if (current.some(item => item.verifier === delivery.actor && item.result === 'PASS'
-    && !reports.has(item.path.trim()))) return null;
+  const missingResult = task.result.evidence.some(item => item?.head_sha === delivery.head_sha
+    && (item.base_sha == null || item.base_sha === delivery.base) && item.result == null);
+  if (missingResult) return {code:'NATIVE_DELIVERY_INCOMPLETE', error:'原单同版实跑记录缺少结果，请在原单复验补齐'};
+  if (ownerReadbacks(task.result).some(item => item.base_sha === delivery.base)) return null;
   return {
     code:'NATIVE_DELIVERY_INCOMPLETE',
     error:'原执行者须在原单实跑并读回约定交付结果，在 result.evidence 补充同一候选和基线的 PASS 记录，verifier 使用原 actor，保留命令和独立报告以外的原件路径',
