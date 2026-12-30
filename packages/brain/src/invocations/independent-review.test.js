@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { it, expect, vi } from 'vitest';
 import { runInvocationActivities } from './runtime.js';
 import { createInvocationActivityExecutor } from './activity-worker.js';
+import { buildLastRunResult } from '../lib/callback-utils.js';
 import { definitionDigest } from '../workflow-authoring/contracts.js';
 import { INVOCATION_RUNNER_POLICY, SKILL_INVOCATION_PROTOCOL } from '../orchestrator/skill-activity-adapter.js';
 
@@ -130,6 +131,10 @@ it.each([
   ['正文报错',r=>r.error='unable_to_verify'],
   ['核验未停止',r=>r.execution_stopped=false],
   ['核验有副作用',r=>r.side_effects=['write']],
+  ['内层核验影响不明',r=>r.review.external_effect='unknown'],
+  ['内层核验有副作用',r=>r.review.side_effects=['write']],
+  ['内层核验报错',r=>r.review.error='evidence_missing'],
+  ['内层核验未停止',r=>r.review.execution_stopped=false],
   ['漏验',r=>r.review.assertions.pop()],
   ['重复断言',r=>r.review.assertions[1]=r.review.assertions[0]],
   ['断言未知',r=>r.review.assertions[0].result='unknown'],
@@ -174,6 +179,11 @@ it('没有独立核验声明的旧合同继续待审，不自动增加研究子�
 it.each([
   ['串父任务',row=>row.parent_task_id='other'],
   ['错回调',row=>row.payload.last_run_result.run_id='other'],
+  ['核验已换运行',row=>row.payload.current_run_id='replacement'],
+  ['核验失败配旧结果',row=>row.payload.last_run_result.status='failed'],
+  ['核验失败回调',row=>row.payload.last_run_result.status='AI Failed'],
+  ['核验超时回调',row=>row.payload.last_run_result.status='timeout'],
+  ['核验配额耗尽',row=>row.payload.last_run_result.status='AI Quota Exhausted'],
   ['子任务绑错执行',row=>row.payload.invocation_activity.execution_task_id='other'],
   ['运行账错角色',(_,run)=>run.context.source='skill-invocation-activity'],
   ['运行账错子单',(_,run)=>run.context.invocation_activity.execution_run_id='other'],
@@ -183,6 +193,56 @@ it.each([
   const f=fixture({editReadback:(row,run,r)=>{if(r.identity.role==='validator')change(row,run);}});
   expect((await f.invoke()).receipt).toBeNull();
   expect(f.submits).toHaveLength(2);
+});
+
+it.each(['AI Done','success'])('使用正式 %s 回调，终态当前运行字段清空或缺失仍能读回',async status=>{
+  const f=fixture({editReadback:({payload},_,request)=>{
+    const {run_id,result_summary}=payload.last_run_result;
+    payload.last_run_result=buildLastRunResult({run_id,status,result:{result:result_summary}});
+    if(request.identity.role==='validator')payload.current_run_id=null;
+    else delete payload.current_run_id;
+  }});
+  expect((await f.invoke()).receipt?.outputs).toEqual(outputs);
+  expect(f.submits).toHaveLength(2);
+});
+
+it.each(['current_run_id','status'])('执行子任务 %s 冲突应在核验派发前阻断',async field=>{
+  const f=fixture({editReadback:({payload},_,request)=>{
+    if(request.identity.role==='validator')return;
+    if(field==='status')payload.last_run_result.status='failed';
+    else payload.current_run_id='replacement';
+  }});
+  expect((await f.invoke()).receipt).toBeNull();
+  expect(f.submits).toHaveLength(1);
+});
+
+it.each([
+  '/path/feedback.json中的结果与输出一致',
+  '已检查/path/feedback.json，目标符合',
+  '/path/feedback.json-old 未引用，本次只核对 /path/feedback.json 完整交件',
+])('完整引用在中文正文或近似指针之后仍可识别 %s',async basis=>{
+  const f=fixture({
+    editExecution:r=>r.evidence=['/path/feedback.json'],
+    editReview:r=>r.review.assertions.forEach(a=>a.basis=basis),
+  });
+  expect((await f.invoke()).receipt?.outputs).toEqual(outputs);
+});
+
+it('正式执行器已绑定独立角色，显式 validator 不能替换它',async()=>{
+  const validator=vi.fn(async()=>({verdict:'pass',evidence:['外部替代核验']}));
+  const f=fixture({editReview:r=>r.review.verdict='fail'});
+  expect((await f.invoke({validator})).receipt).toBeNull();
+  expect(f.submits).toHaveLength(2);
+  expect(validator).not.toHaveBeenCalled();
+});
+
+it('没有正式执行器的隔离调用仍可显式提供 validator',async()=>{
+  const validator=vi.fn(async()=>({verdict:'pass',evidence:['隔离断言']}));
+  const executeSkill=async request=>({protocol:'skill-activity-result-v1',...request.identity,outputs,evidence,side_effects:[]});
+  const f=fixture();
+  expect((await f.invoke({executeSkill,validator})).receipt?.outputs).toEqual(outputs);
+  expect(validator).toHaveBeenCalledOnce();
+  expect(f.submits).toHaveLength(0);
 });
 
 it('核验提交后取消不能借用已写的回调',async()=>{
