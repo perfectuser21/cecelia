@@ -116,6 +116,36 @@ test.each(['medium','high','xhigh'])('接续独验绑定真实子线程、当前
   const prompt=execFileSync('bash',['-euc','source ./coding-skill.sh; prepare_managed_pr_observation; echo "$MANAGED_PR_OBSERVATION_PROMPT"'],
    {encoding:'utf8',cwd:path.dirname(new URL(import.meta.url).pathname)+'/..',env:{PATH:process.env.PATH,SCRIPT_DIR:'.',
     TASK_ID:id,BOUND_RUN:run,WORKTREE_BASE:root,MANAGED_CECELIA_RESUME:'true',CODEX_MODEL:'gpt-6.1-terra',CODEX_REASONING_EFFORT:effort}});
-  for(const word of ['spawn_agent','model=gpt-6.1-terra','reasoning_effort='+effort+'、','fork_turns=none','turn_context','request_attach_review','独验报告','当前主线'])expect(prompt).toContain(word);
+  for(const word of ['watch-pr --status-only','TLS','managed-pr-review-completion','已消费','过期','spawn_agent','model=gpt-6.1-terra','reasoning_effort='+effort+'、','fork_turns=none','turn_context','request_attach_review','独验报告','当前主线'])expect(prompt).toContain(word);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test.each(['required','consumed','changed report','wrong epoch','stale'])('接续只在匹配的新观察和受保护独验读回后启动 %s',async mode=>{
+ const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'review-watch-')),file=path.join(root,'status.json');
+ const task=initialTask(),digest=crypto.createHash('sha256').update('review').digest('hex'),prior='dddddddd-dddd-dddd-dddd-dddddddddddd';
+ const dir=path.join(root,id,prior),report=path.join(dir,'.managed-pr-review-'+digest+'.txt');
+ fs.mkdirSync(dir,{recursive:true,mode:0o700});fs.writeFileSync(report,mode==='changed report'?'other':'review',{mode:0o400});
+ const trusted={task_id:id,run_id:run,claimed_by:'worker',claim_epoch:epoch,repo,branch,pr_number:42,pr_url:'https://github.com/'+repo+'/pull/42'};
+ const candidate={task_id:id,current_run_id:run,actor:'worker',repo,branch,pr_number:42,pr_url:trusted.pr_url,head_sha:head,pr_state:'OPEN',merged:false,evidence:[],dod_evidence:{}};
+ if(mode!=='required'){
+  candidate.evidence.push({command:'native subagent review',path:report,sha256:digest,verifier:'independent',head_sha:head,base_sha:main,result:'PASS'});
+  candidate.dod_evidence.criterion=digest;
+ }
+ task.result={ship_candidate:candidate,coding_pathway_selection:{acceptance:['criterion']}};
+ const candidate_sha256=crypto.createHash('sha256').update(JSON.stringify(sort(candidate))).digest('hex');
+ const proof={...trusted,schema_version:'managed-pr-review-completed/v1',permit_id:prior,head_sha:head,main_sha:main,candidate_sha256,report_sha256:digest};
+ if(mode==='wrong epoch')proof.claim_epoch='other';
+ const snapshot={schema_version:'managed-pr-observation/v1',status:'observed',task_id:id,run_id:run,repo,branch,pr_number:42,head_sha:head,main_sha:main,candidate_sha256};
+ const publish=t=>fs.writeFileSync(file,JSON.stringify({...snapshot,checked_at:new Date(t).toISOString(),expires_at:new Date(t+20000).toISOString()}),{mode:0o600});
+ publish(Date.now()-30000);let fresh=false;const timer=setTimeout(()=>{if(mode!=='stale'){publish(Date.now());fresh=true;}},80);
+ const server=http.createServer((req,res)=>{
+  if(req.url!=='/api/brain/tasks/'+id+'/managed-pr-review-completion?run_id='+run){res.writeHead(404);return res.end();}
+  if(mode==='required'){res.writeHead(204);return res.end();}res.end(JSON.stringify(proof));
+ });await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ try{
+  const manager=await import('../../fleet-worker/managed-coding-repositories.cjs');
+  const result=await manager.default.waitManagedObservation({file,task,trusted,api:`http://127.0.0.1:${server.address().port}`,taskDirectory:path.join(root,id),pid:process.pid,budget:400,interval:10});
+  expect(result).toBe(['required','consumed'].includes(mode)?mode:'unconfirmed');
+  if(result!=='unconfirmed')expect(fresh).toBe(true);
+ } finally {clearTimeout(timer);server.close();fs.rmSync(root,{recursive:true,force:true});}
 });

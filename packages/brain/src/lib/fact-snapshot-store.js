@@ -50,23 +50,41 @@ async function upsertRows(client, config, snapshot) {
   const conflictColumns = ['repo', ...config.keys];
   const updateColumns = [...factColumns, 'source_revision', 'scanner_version', 'scanned_at'];
 
-  for (const row of snapshot.rows) {
-    const params = [
-      snapshot.repo,
-      ...config.columns.map((column) => valueForColumn(row, column, config)),
-      snapshot.sourceRevision,
-      snapshot.scannerVersion,
-    ];
-    const placeholders = params.map((_, index) => `$${index + 1}`);
+  const batch = [];
+  const keys = new Set();
+  async function flush() {
+    const params = [];
+    const tuples = batch.map((row) => {
+      const values = [
+        snapshot.repo,
+        ...config.columns.map((column) => valueForColumn(row, column, config)),
+        snapshot.sourceRevision,
+        snapshot.scannerVersion,
+      ];
+      const placeholders = values.map((_, index) => `$${params.length + index + 1}`);
+      params.push(...values);
+      return `(${placeholders.join(', ')}, NOW())`;
+    });
     await client.query(
       `INSERT INTO ${config.table} (${insertColumns.join(', ')}, scanned_at)
-       VALUES (${placeholders.join(', ')}, NOW())
+       VALUES ${tuples.join(', ')}
        ON CONFLICT (${conflictColumns.join(', ')}) DO UPDATE SET
          ${updateColumns.map((column) => `${column} = EXCLUDED.${column}`).join(', ')},
          updated_at = NOW()`,
       params,
     );
+    batch.length = 0;
+    keys.clear();
   }
+
+  for (const row of snapshot.rows) {
+    const key = JSON.stringify(config.keys.map(column => row[column]));
+    // 同一条 ON CONFLICT 不能两次更新同一行。遇重复键先写前批，保留逐行校验及末值。
+    if (batch.length === 500 || keys.has(key)) await flush();
+    keys.add(key);
+    batch.push(row);
+  }
+  if (batch.length) await flush();
 }
 
 async function deleteMissingRows(client, config, snapshot) {

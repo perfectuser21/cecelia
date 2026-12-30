@@ -91,3 +91,14 @@ describe('真实POST部署handler互斥合同，全部部署/磁盘/账本边界
     expect(boundary.forbidden).not.toHaveBeenCalled();
   });
 });
+
+it('F1 仅允许部署令牌触发，拒绝客户端指定来源、运行号或 actor', async () => {
+  const endpoint=()=>request(app).post('/api/brain/deploy');
+  const body={mode:'director',sha:'a'.repeat(40),verify_f1:true};
+  expect((await endpoint().send(body)).status).toBe(401);
+  for (const fields of [{source_path:'another'}, {main_run_id:123}, {actor:'caller'}, {verify_f1:'true'}, {mode:'staging'}]) {
+    const result=await endpoint().set('Authorization','Bearer fixture-token').send({...body,...fields});
+    expect(result.status).toBe(400);
+  }
+  expect(boundary.spawn).not.toHaveBeenCalled();
+});

@@ -20,6 +20,8 @@ import { reviewLinkLabels, TOONFLOW_LINK_REVIEW_PENDING } from './toonflow-link-
  *       待拍板决策按 (source_ref, topic) 去重，pending_resume 按 handoff.created_at 去重。
  */
 import { assertCommanderImprovementDispatchAllowed,readCommanderDiagnosis } from './commander-improvement.js';
+import { readNativeDelivery } from './coding-pathway-completion.js';
+import { ordinaryHeadedTask } from './poteto-playbooks.js';
 import { trustedInvestigationContinuation } from './coding-investigation-contract.js';
 import { codingInvestigationReceipt, investigationContinuation } from './coding-investigation-relay.js';
 import { createRoutedTask } from '../work-routing-store.js';
@@ -144,20 +146,30 @@ export async function ensureHandoffOnComplete(pool, task, { sessionId = null } =
     const handoff=buildHandoff({task_id:task.id,title:task.title,verdict:'PASS',done:['完成只读诊断'],next_steps:diagnosis.next_steps});
     await saveHandoff({pool},handoff);return {handoff,synthesized:false};
   }
-  const summary = task?.result?.summary || task?.summary || null;
+  const summary = task.result?.summary || task.summary;
+  const ordinary = ordinaryHeadedTask(task);
+  const delivery = ordinary && readNativeDelivery(task);
+  const artifacts = delivery ? {
+    pr_urls: [delivery.pr_url],
+    branch: task.payload.branch,
+    docs: task.result.evidence
+      .filter(item => item?.head_sha === delivery.head_sha && item.base_sha === delivery.base
+        && [item.command, item.verifier, item.result].every(value => typeof value === 'string' && value.trim()))
+      .map(item => item.path),
+  } : undefined;
   const handoff = buildHandoff({
     task_id: task.id,
     title: task.title,
-    verdict: task?.result?.verdict === 'FAIL' ? 'FAIL' : 'PASS',
-    done: [summary || `完成：${task.title || task.id}`],
-    not_done: [],
-    next_steps: [],
-    data_sources: [],
+    verdict: ordinary ? task.result?.verdict : (task.result?.verdict === 'FAIL' ? 'FAIL' : 'PASS'),
+    done: delivery ? [...task.result.facts, summary] : [summary || `完成：${task.title || task.id}`],
+    not_done: ordinary ? task.result?.not_done : [],
+    data_sources: ordinary ? [`GET /api/brain/tasks/${task.id}`] : [],
+    artifacts,
   });
   handoff.synthesized = true;
   handoff.session_id = sessionId;
   await saveHandoff({ pool }, handoff);
-  console.warn(`[relay-baton] task=${task.id} 转 completed 无 handoff → 已合成（synthesized）。有头会话应自己写。`);
+  if (!delivery) console.warn(`[relay-baton] task=${task.id} 转 completed 无 handoff → 已合成（synthesized）。有头会话应自己写。`);
   return { handoff, synthesized: true };
 }
 
@@ -339,7 +351,7 @@ async function markPendingResume(pool, task, handoff, items) {
 export async function relayOnComplete(pool, taskId, { sessionId = null } = {}) {
   try {
     const { rows } = await pool.query(
-      `SELECT id, title, status, priority, task_type, executor_kind, payload, parent_task_id, project_id, result, summary FROM tasks WHERE id = $1::uuid`,
+      `SELECT id, title, status, priority, task_type, executor_kind, payload, parent_task_id, project_id, result, summary, claimed_by, pr_url FROM tasks WHERE id = $1::uuid`,
       [taskId]
     );
     const task = rows[0];

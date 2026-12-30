@@ -48,7 +48,8 @@ function inspect(mode){
 test('PR现役PG入口仍可选；汇总叶合同在 deep 只登记一次',()=>{
  const {files}=inspect('glob');
  const pr=commandsFor('brain-integration').find(step=>step.ciScratchDatabase).args.filter(arg=>arg.endsWith('.test.js'));
- assert.equal(pr.length,67);
+ assert.equal(pr.length,68);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/fact-snapshot-store.integration.test.js').length,1,'快照批量读写真实 PG 回归必须执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/health-monitor.pg.integration.test.js').length,1,'健康事件的真实 PG 回归必须由必需 CI 执行一次');
  for(const name of ['mcp-result-dedup.pg.integration','task-lifecycle.pg.integration','recurring-engine.pg.integration','script-settlement.pg.integration','agent-lifecycle.integration','brain-endpoint-contracts','retired-qa-cancel.pg.integration','skill-registry-binding.pg.integration','managed-run-metrics.pg.integration','studio-coding.pg.integration']){
   assert.equal(pr.filter(file=>file===`src/__tests__/integration/${name}.test.js`).length,1);

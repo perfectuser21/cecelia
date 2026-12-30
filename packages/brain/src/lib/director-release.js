@@ -51,7 +51,7 @@ async function waitForSettlement(ledger, sha, checkIdentity) {
 }
 
 export async function releaseDirector(sha, state, {
-  env = process.env, loadRuntime = loadDeploymentRetentionRuntime, publish = install,
+  env = process.env, loadRuntime = loadDeploymentRetentionRuntime, publish = install, f1Pool,
 } = {}) {
   function checkIdentity() {
     if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha) || sha !== env.GIT_SHA ||
@@ -79,9 +79,21 @@ export async function releaseDirector(sha, state, {
   checkIdentity();
   if (actual === 'locked ' + sha) throw new DirectorFailure('host_busy', 'Director 等待宿主发布锁');
   const match = typeof actual === 'string' && /^equivalent ([a-f0-9]{40})$/.exec(actual);
-  if (match && match[1] !== sha && !/^0+$/.test(match[1])) {
-    return { status: 'equivalent', target_sha: sha, director_sha: match[1] };
+  const equivalent = match && match[1] !== sha && !/^0+$/.test(match[1]);
+  if (!equivalent && actual !== sha) throw new DirectorFailure('version', 'Director 运行版本不符');
+  const result = equivalent
+    ? { status:'equivalent', target_sha:sha, director_sha:match[1] }
+    : { status:'verified', target_sha:sha, director_sha:actual };
+  if (f1Pool) {
+    try {
+      const { confirmDeployedF1 } = await import('../f1-authority-source/deployment.js');
+      result.f1 = await confirmDeployedF1(f1Pool, sha, async () => {
+        await waitForSettlement(runtime.ledger, sha, checkIdentity);
+        checkIdentity();
+      });
+    } catch {
+      throw new DirectorFailure('f1', 'F1 现役授权未确认');
+    }
   }
-  if (actual !== sha) throw new DirectorFailure('version', 'Director 运行版本不符');
-  return { status: 'verified', target_sha: sha, director_sha: actual };
+  return result;
 }

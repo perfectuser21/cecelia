@@ -50,6 +50,10 @@ echo "$CUR_SHA|1000" > "$STATE"; rm -f "$MARK"
 RC=0; RESCAN_NOW_EPOCH=1200 RESCAN_STATE_FILE="$STATE" RESCAN_SCAN_CMD="$STUB_OK" bash "$SCRIPT" >/dev/null 2>&1 || RC=$?
 if [[ $RC -eq 0 && ! -f "$MARK" ]]; then pass "SHA 未变:exit 0 且未触发扫描"; else fail "SHA 未变却触发了扫描或退出码非 0(rc=$RC)"; fi
 
+# 定时任务提前几秒启动时也应在下个窗口刷新。
+RC=0; RESCAN_NOW_EPOCH=1295 RESCAN_STATE_FILE="$STATE" RESCAN_SCAN_CMD="$STUB_OK" bash "$SCRIPT" >/dev/null 2>&1 || RC=$?
+if [[ $RC -eq 0 && -f "$MARK" && "$(cat "$STATE")" == "$CUR_SHA|1295" ]]; then pass "同 SHA 在下一次调度刷新"; else fail "同 SHA 错过下一次调度"; fi
+
 # 2b GNU stat 的 `-f %m` 会成功返回非数字；legacy 单 SHA 记账仍必须用 `-c %Y`
 GNU_STAT_DIR="$TMPD/gnu-bin"; mkdir -p "$GNU_STAT_DIR"
 cat > "$GNU_STAT_DIR/stat" <<'STAT'

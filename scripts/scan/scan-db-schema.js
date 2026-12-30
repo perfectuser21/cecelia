@@ -15,46 +15,68 @@ function stableTableName(schema, table) {
   return schema === 'public' ? table : `${schema}.${table}`;
 }
 
-async function describeTable(pool, tableSchema, tableName) {
-  const { rows: columns } = await pool.query(
-    `SELECT column_name AS name, data_type AS type,
-            is_nullable = 'YES' AS nullable, column_default AS default_val,
-            EXISTS(
-              SELECT 1 FROM information_schema.key_column_usage k
-              JOIN information_schema.table_constraints tc
-                ON k.constraint_name=tc.constraint_name AND k.constraint_schema=tc.constraint_schema
-             WHERE k.table_schema=$1 AND k.table_name=$2 AND k.column_name=c.column_name
-               AND tc.constraint_type='PRIMARY KEY'
-            ) AS primary_key
-       FROM information_schema.columns c
-      WHERE table_schema=$1 AND table_name=$2
-      ORDER BY ordinal_position`,
-    [tableSchema, tableName],
+async function readSchema(sourcePool) {
+  const { rows: tables } = await sourcePool.query(
+    `SELECT table_schema, table_name
+       FROM information_schema.tables
+      WHERE table_type='BASE TABLE'
+        AND table_schema NOT IN ('pg_catalog','information_schema')
+      ORDER BY table_schema, table_name`,
   );
-  const { rows: indexes } = await pool.query(
-    `SELECT indexname AS name, indexdef AS def, indexdef LIKE '%UNIQUE%' AS "unique"
-       FROM pg_indexes WHERE schemaname=$1 AND tablename=$2`,
-    [tableSchema, tableName],
-  );
-  const { rows: foreignKeys } = await pool.query(
-    `SELECT kcu.column_name AS col,
-            ccu.table_schema || '.' || ccu.table_name AS ref_table,
-            ccu.column_name AS ref_col
-       FROM information_schema.table_constraints tc
-       JOIN information_schema.key_column_usage kcu
-         ON tc.constraint_name=kcu.constraint_name AND tc.constraint_schema=kcu.constraint_schema
-       JOIN information_schema.constraint_column_usage ccu
-         ON tc.constraint_name=ccu.constraint_name AND tc.constraint_schema=ccu.constraint_schema
-      WHERE tc.constraint_type='FOREIGN KEY' AND tc.table_schema=$1 AND tc.table_name=$2`,
-    [tableSchema, tableName],
-  );
-  return {
-    table_name: stableTableName(tableSchema, tableName),
-    columns,
-    indexes,
-    foreign_keys: foreignKeys,
-    area: tableSchema,
-  };
+  // 只接纳源连接可见的基表。分组键保留 schema，避免同名表或含点的标识符串表。
+  const facts = new Map();
+  const key = (schema, table) => JSON.stringify([schema, table]);
+  for (const { table_schema: schema, table_name: table } of tables) {
+    facts.set(key(schema, table), {
+      table_name: stableTableName(schema, table),
+      columns: [], indexes: [], foreign_keys: [], area: schema,
+    });
+  }
+
+  async function collect(field, sql) {
+    const { rows } = await sourcePool.query(sql);
+    for (const { table_schema, table_name, ...item } of rows) {
+      facts.get(key(table_schema, table_name))?.[field].push(item);
+    }
+  }
+
+  await collect('columns', `
+    WITH pk AS (
+      SELECT k.table_schema, k.table_name, k.column_name
+        FROM information_schema.key_column_usage k
+        JOIN information_schema.table_constraints tc
+          USING (constraint_schema, constraint_name, table_schema, table_name)
+       WHERE tc.constraint_type='PRIMARY KEY'
+    )
+    SELECT c.table_schema, c.table_name, c.column_name AS name, c.data_type AS type,
+           c.is_nullable='YES' AS nullable, c.column_default AS default_val,
+           pk.column_name IS NOT NULL AS primary_key
+      FROM information_schema.columns c
+      LEFT JOIN pk USING (table_schema, table_name, column_name)
+     WHERE c.table_schema NOT IN ('pg_catalog','information_schema')
+     ORDER BY c.table_schema, c.table_name, c.ordinal_position`);
+  await collect('indexes', `
+    SELECT schemaname AS table_schema, tablename AS table_name,
+           indexname AS name, indexdef AS def, indexdef LIKE '%UNIQUE%' AS "unique"
+      FROM pg_indexes
+     WHERE schemaname NOT IN ('pg_catalog','information_schema')
+     ORDER BY schemaname, tablename, indexname`);
+  // 同一 schema 可有多个同名外键。按来源表及约束定位，再按序号配对复合键。
+  await collect('foreign_keys', `
+    SELECT k.table_schema, k.table_name, k.column_name AS col,
+           ns.nspname || '.' || target.relname AS ref_table, a.attname AS ref_col
+      FROM information_schema.key_column_usage k
+      JOIN information_schema.table_constraints tc
+        USING (constraint_schema, constraint_name, table_schema, table_name)
+      JOIN pg_namespace src ON src.nspname=k.table_schema
+      JOIN pg_class t ON t.relnamespace=src.oid AND t.relname=k.table_name
+      JOIN pg_constraint fk ON fk.conrelid=t.oid AND fk.conname=k.constraint_name AND fk.contype='f'
+      JOIN pg_class target ON target.oid=fk.confrelid
+      JOIN pg_namespace ns ON ns.oid=target.relnamespace
+      JOIN pg_attribute a ON a.attrelid=target.oid AND a.attnum=fk.confkey[k.ordinal_position]
+     WHERE tc.constraint_type='FOREIGN KEY' AND pg_has_role(target.relowner, 'USAGE')
+     ORDER BY k.table_schema, k.table_name, k.constraint_name, k.ordinal_position`);
+  return [...facts.values()];
 }
 
 async function main() {
@@ -66,17 +88,7 @@ async function main() {
   const targetPool = new pg.Pool({ connectionString: TARGET_DATABASE_URL });
   const sourcePool = new pg.Pool({ connectionString: SOURCE_DATABASE_URL });
   try {
-    const { rows: tables } = await sourcePool.query(
-      `SELECT table_schema, table_name
-         FROM information_schema.tables
-        WHERE table_type='BASE TABLE'
-          AND table_schema NOT IN ('pg_catalog','information_schema')
-        ORDER BY table_schema, table_name`,
-    );
-    const facts = [];
-    for (const { table_schema: tableSchema, table_name: tableName } of tables) {
-      facts.push(await describeTable(sourcePool, tableSchema, tableName));
-    }
+    const facts = await readSchema(sourcePool);
     const sourceRevision = readGitRevision(SCAN_REPO_ROOT);
     await replaceFactSnapshot(targetPool, 'db_schema', {
       repo: SCAN_REPO_NAME,
@@ -90,4 +102,5 @@ async function main() {
   }
 }
 
-main().catch((error) => { console.error(error); process.exit(1); });
+module.exports = { readSchema };
+if (require.main === module) main().catch((error) => { console.error(error); process.exit(1); });

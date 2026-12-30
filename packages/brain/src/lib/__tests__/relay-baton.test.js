@@ -137,6 +137,39 @@ describe('ensureHandoffOnComplete', () => {
   });
 });
 
+describe('普通有头开发任务的自动交接', () => {
+  const head = 'a'.repeat(40), base = 'b'.repeat(40);
+  const pr = 'https://github.com/perfectuser21/zenithjoy-workspace/pull/2999';
+  const report = { head_sha: head, base_sha: base, verifier: 'reviewer', command: 'npm test', result: 'PASS', path: pr + '#issuecomment-1' };
+
+  it.each([null, 'FAIL'])('保留原单事实和同版实跑出处，不从独立测试推断业务结论（%s）', async verdict => {
+    const task = {
+      id: SELF, status: 'completed', task_type: 'dev', executor_kind: 'headed-session',
+      payload: { repo: 'zenithjoy-workspace', branch: 'cp-test', base_sha: base, routing_receipt_id: ROOT,
+        work_kind: 'coding_mutation', headed_manual: 'true' },
+      result: {
+        actor: 'owner', head_sha: head, pr_url: pr, facts: ['预发通过', '未切生产'], not_done: ['手机业务未验收'],
+        ...(verdict && { verdict }), next_steps: [{ kind: 'decision', title: '扩大范围' }],
+        evidence: [report, { ...report, verifier: 'owner', path: '/tmp/readback' },
+          { ...report, head_sha: base, path: '/old-head' }, { ...report, base_sha: head, path: '/old-base' }],
+      },
+    };
+    let handoff, log;
+    const pool = { query: vi.fn(async (sql, params) => {
+      if (sql.includes('SELECT id, title, status')) return { rows: [task] };
+      if (sql.includes('handoff_log')) [handoff, log] = params.slice(1).map(item => JSON.parse(item));
+      return { rows: [], rowCount: 1 };
+    }) };
+    expect(await relayOnComplete(pool, SELF)).toMatchObject({ synthesized: true, tasks: [], decisions: [], resume: [] });
+    expect(handoff).toMatchObject({
+      verdict, done: task.result.facts, not_done: task.result.not_done, next_steps: [],
+      data_sources: [`GET /api/brain/tasks/${SELF}`],
+      artifacts: { branch: 'cp-test', pr_urls: [pr], docs: [report.path, '/tmp/readback'] },
+    });
+    expect(log).toMatchObject({ verdict, done: task.result.facts, not_done: task.result.not_done });
+  });
+});
+
 describe('终态保留原交接', () => {
   it.each([
     ['无版本', {}],
