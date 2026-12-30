@@ -237,3 +237,38 @@ it.each([
   expect(result.gaps).toContainEqual({code:'implementation_source_unverified'});
   expect(result.envelope).toBeNull();
 });
+
+it('核验角色和执行技能一同冻结，缺少独立原件不登记',async()=>{
+  const d=definition(),path='run-verify/SKILL.md';
+  d.activities[0].validation={kind:'independent'};
+  const docs=files(d);
+  const readFile=async s=>docs[s.path];
+  await expect(prepareDefinitionFreeze(d,{readFile})).rejects.toThrow();
+  docs[path]=skill('run-verify');
+  const proof=await prepareDefinitionFreeze(d,{readFile});
+  expect(proof.bindings.get('read')).toContainEqual(expect.objectContaining({
+    field:'validation',repo,path,revision,status:'verified',digest:'sha256:'+digest(docs[path]),
+  }));
+  expect(proof.bindings.get('verify')).toHaveLength(1);
+});
+
+it('发布核对拒绝遗漏或更换冻结的独立核验原件',async()=>{
+  const d=definition(),path='run-verify/SKILL.md';
+  d.activities[0].validation={kind:'independent'};
+  const {db,workflow}=frozenCatalog(d);
+  const docs={...files(d),[path]:skill('run-verify')};
+  const components=d.activities.map(a=>a.implementation.path).map(p=>({kind:'skill',path:p,repo,revision,digest:'sha256:'+digest(docs[p])}));
+  const target={kind:'workflow',id:workflow.workflow_id,definition_version_id:workflow.id};
+  const reader={query:(sql,args)=>sql.includes('FROM release_versions')?
+    {rows:[{id:skillId,payload:{workflows:[workflow],components}}]}:db.query(sql,args)};
+  const gate=vi.spyOn(await import('../lib/release-index.js'),'getReleaseGate').mockResolvedValue({deployed:true});
+  try{
+    const run=()=>resolveInvocation(reader,{target,input:{text:'原件'},mode:'released'},'default',
+      {readFile:async s=>docs[s.path],probeRuntime:async()=>({ready:true})});
+    expect((await run()).gaps).toEqual([{code:'verified_release_missing'}]);
+    components.push({kind:'skill',path,repo,revision,digest:'sha256:'+digest('wrong')});
+    expect((await run()).gaps).toEqual([{code:'verified_release_missing'}]);
+    components.at(-1).digest='sha256:'+digest(docs[path]);
+    expect((await run()).readiness).toBe('ready');
+  }finally{gate.mockRestore();}
+});
