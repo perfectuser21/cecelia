@@ -8,6 +8,7 @@ import {createInvocationActivityExecutor} from './activity-worker.js';
 import {runInvocationActivities} from './runtime.js';
 import {submitStudioActivity} from './studio.js';
 import {studioSubmitter} from './studio-dispatch.js';
+import {studioWorkResult} from './studio-work.js';
 
 const hash=text=>createHash('sha256').update(text).digest('hex');
 const revision='a'.repeat(40);
@@ -17,7 +18,7 @@ const work=()=>({protocol:'studio-activity-work-v1',outputs,evidence:['ledger:fa
 const report=()=>({protocol:'studio-review-work-v1',verdict:'pass',overreach:'无',missing:[],agrees_with_claim:true,external_cause:null,
   assertions:acceptance.map((_,i)=>({index:i+1,result:'pass',basis:'ledger:fact 实际读回本次原件第'+(i+1)+'项'}))});
 
-function snapshot(){
+function snapshot(criteria=acceptance){
   const schema={type:'object',properties:{ref:{type:'string'}},required:['ref'],additionalProperties:false};
   const input={ref:'ledger:input'};
   const skill=name=>{
@@ -28,7 +29,7 @@ function snapshot(){
   const a=skill('activity-authoring');
   const slot={key:'draft',implementation:a.implementation,skill_content:a.content,skill_sha256:a.sha256,
     skill_name:'activity-authoring',skill_version:'1.0.0',input_schema:schema,output_schema:schema,input_mapping:{ref:'$input.ref'},
-    activity_contract:{acceptance,input_schema:schema,output_schema:schema,validation:{kind:'independent'},mutation_intent:'none'}};
+    activity_contract:{acceptance:criteria,input_schema:schema,output_schema:schema,validation:{kind:'independent'},mutation_intent:'none'}};
   const body={protocol:SKILL_INVOCATION_PROTOCOL,mode:'released',tenant_id:'default',release_id:randomUUID(),verifier:skill('run-verify'),
     runner_policy:INVOCATION_RUNNER_POLICY,target:{kind:'activity',id:randomUUID(),definition_version_id:randomUUID()},
     input,input_sha256:definitionDigest(input),output_schema:schema,output_mapping:{ref:'$activity.draft.ref'},activities:[slot]};
@@ -36,8 +37,8 @@ function snapshot(){
 }
 
 // 仅隔离数据库、HTTP 与原生进程。复用 Runner、请求生成、原生回执检查及原文读回。
-function fixture({change=()=>{},editProof=()=>{},legacy=false,copyDrift=false}={}){
-  const envelope=snapshot();
+function fixture({change=()=>{},editProof=()=>{},legacy=false,copyDrift=false,criteria}={}){
+  const envelope=snapshot(criteria);
   const task={id:randomUUID(),payload:{invocation:{envelope,request_key:'studio-proof',tenant_id:'default',target:envelope.target,input_sha256:envelope.input_sha256}}};
   const runId=randomUUID();
   const children=new Map(),runs=new Map(),proofs=new Map(),requests=[],texts=[],callbacks=[],reserved=new Map();
@@ -177,4 +178,57 @@ it('独验缺证与冲突保留 unknown 原件，由核验明确判 fail',async(
   expect(result.receipt).toBeNull();
   expect(f.callbacks).toEqual(f.texts);
   expect(result.runtime.activities[0].validator_verdict).toMatchObject({verdict:'fail',reason:'independent_review_failed'});
+});
+
+it('核验必须给出独立完整指针，补充字段路径不能直接拼接在原指针上',async()=>{
+  const glued=fixture({change:(r,v)=>{if(v)r.assertions[0].basis='读回 ledger:fact#/record 证实同单';}});
+  expect((await glued.invoke()).receipt).toBeNull();
+  expect(glued.callbacks).toEqual(glued.texts);
+  const separated=fixture({change:(r,v)=>{
+    if(v)r.assertions[0].basis='读回 ledger:fact #/record 证实同单';
+  }});
+  expect((await separated.invoke()).receipt?.outputs).toEqual(outputs);
+  const [execute,review]=separated.requests;
+  expect(review.prompt).toMatch(/basis.*原样.*独立.*空格.*中文标点/);
+  expect(review.prompt).toContain(' evidence[n] #/');
+  expect(execute.prompt).not.toContain(' evidence[n] #/');
+});
+
+it('合同要求报告缺口时，已核实的成本缺口是发现，独验自身缺证仍拒收',async()=>{
+  const criteria=[acceptance[0],'核对运行记录并如实报告被查对象的成本缺口'];
+  const finding='独立读回 ledger:fact ，确认被查对象缺少成本原件，不能确认成本达标';
+  const mixed=fixture({criteria,change:(r,v)=>{if(v){
+    r.assertions[1].basis=finding;
+    r.missing=['已按合同报告被查对象的成本缺口'];
+  }}});
+  expect((await mixed.invoke()).receipt).toBeNull();
+  const checked=fixture({criteria,change:(r,v)=>{if(v)r.assertions[1].basis=finding;}});
+  const result=await checked.invoke();
+  expect(result.receipt?.outputs).toEqual(outputs);
+  expect(result.runtime.activities[0].validator_verdict.evidence[1]).toMatchObject({claim:criteria[1],basis:finding});
+  const prompt=checked.requests[1].prompt;
+  expect(prompt).toMatch(/合同.*报告缺口.*独立原件.*成本缺口.*basis.*不.*missing/);
+  expect(prompt).toMatch(/本次核验.*原件.*缺失.*unknown.*missing.*非空.*fail/);
+  expect(prompt).toContain('单方声明');
+});
+
+it('只有单方声明或本次核验缺原件，不能靠总评通过',async()=>{
+  const f=fixture({change:(r,v)=>{
+    if(v)Object.assign(r.assertions[1],{result:'unknown',basis:'仅有单方声明，未取得可验证原件'});
+  }});
+  expect((await f.invoke()).receipt).toBeNull();
+  expect(f.requests).toHaveLength(2);
+});
+
+it('升级前的动态独验请求仍按原始指纹读回，改动冻结材料不能复用',()=>{
+  const request={identity:{role:'validator',tenant_id:'default',execution_task_id:'task',execution_run_id:'run'},
+    skill:{implementation:{revision},sha256:'b'.repeat(64),content:'只读核验'},subject:{contract:{acceptance},evidence:['ledger:fact']}};
+  const child={task_id:'review-task',run_id:'review-run',result:JSON.stringify(report())};
+  // 此摘要取自升级前相同请求的实际原生提示。
+  const proof={protocol:'native-agent/v1',machine_id:'us-mac-m4',access:'management-read-only/v1',revision,
+    input_digest:'388c260f72f94bca5009f7141809a62a7fe9e1ff505243ea82b74e5c593ebeb6'};
+  const read=()=>studioWorkResult(child,{request,review:true},proof);
+  expect(read().review.assertions.map(a=>a.claim)).toEqual(acceptance);
+  request.subject.evidence=['ledger:other'];
+  expect(read).toThrow(/原生请求/);
 });
