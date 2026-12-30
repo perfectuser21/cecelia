@@ -17,6 +17,7 @@ docker() {
 candidate_docker() {
   case "$1:$2" in
     inspect:*) case "$4" in
+      *Id*request*) printf '%064d "admission-v1" "%s"' 1 "$request_id" ;;
       *Id*) printf '%064d' 1 ;;
       *request*) echo "$request_id" ;;
       *) echo admission-v1 ;;

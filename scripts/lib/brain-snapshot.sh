@@ -12,13 +12,13 @@ stage_timing_end() {
     timing_phase=''
 }
 stage_snapshot_identity() {
-    local value
-    value=$(candidate_docker inspect "$db" --format '{{.Id}}') || return 1
-    [[ "$value" == "$snapshot_container" ]] || return 1
-    value=$(candidate_docker inspect "$db" --format '{{index .Config.Labels "cecelia.staging"}}') || return 1
-    [[ "$value" == admission-v1 ]] || return 1
-    value=$(candidate_docker inspect "$db" --format '{{index .Config.Labels "cecelia.staging.request"}}') || return 1
-    [[ "$value" == "$request_id" ]]
+    local value id
+    # 一次读取同一容器的 ID 和两个归属标签，JSON 引号保留字段边界。
+    value=$(candidate_docker inspect "$db" --format '{{.Id}} {{json (index .Config.Labels "cecelia.staging")}} {{json (index .Config.Labels "cecelia.staging.request")}}') || return 1
+    id=${value%% *}
+    [[ "$id" =~ ^[a-f0-9]{64}$ && "$value" == "$id \"admission-v1\" \"$request_id\"" ]] || return 1
+    if [[ ${1:-} == capture ]]; then snapshot_container=$id; fi
+    [[ "$id" == "$snapshot_container" ]]
 }
 stage_snapshot_disk_identity() {
     local daemon filesystem uuid='^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
@@ -134,9 +134,7 @@ stage_capacity_probe() {
 stage_snapshot_restore() {
     local estimated available reserve before after sample budget
     phase=disk-budget
-    snapshot_container=$(candidate_docker inspect "$db" --format '{{.Id}}' 2>/dev/null) || return 1
-    [[ "$snapshot_container" =~ ^[a-f0-9]{64}$ ]] || return 1
-    stage_snapshot_identity 2>/dev/null || return 1
+    stage_snapshot_identity capture 2>/dev/null || return 1
     estimated=$(stage_database_bytes) || return 1
     before=$(stage_snapshot_disk_identity 2>/dev/null) || before=''
     sample=$(candidate_docker exec "$snapshot_container" df -Pk /var/lib/postgresql/data 2>/dev/null) || return 1
