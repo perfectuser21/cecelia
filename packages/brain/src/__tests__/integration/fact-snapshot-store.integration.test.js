@@ -36,6 +36,7 @@ beforeAll(async () => {
   await pool.query('DELETE FROM api_registry WHERE repo = $1', [REPO]);
   await pool.query('DELETE FROM api_registry WHERE repo = $1', [CONCURRENT_REPO]);
   await pool.query('DELETE FROM test_registry WHERE repo = $1', [REPO]);
+  await pool.query('DELETE FROM db_schema_registry WHERE repo = $1', [REPO]);
   await pool.query('DELETE FROM fact_snapshot_headers WHERE repo = ANY($1)', [[REPO, CONCURRENT_REPO]]);
 });
 
@@ -43,6 +44,7 @@ afterAll(async () => {
   await pool.query('DELETE FROM api_registry WHERE repo = $1', [REPO]);
   await pool.query('DELETE FROM api_registry WHERE repo = $1', [CONCURRENT_REPO]);
   await pool.query('DELETE FROM test_registry WHERE repo = $1', [REPO]);
+  await pool.query('DELETE FROM db_schema_registry WHERE repo = $1', [REPO]);
   await pool.query('DELETE FROM fact_snapshot_headers WHERE repo = ANY($1)', [[REPO, CONCURRENT_REPO]]);
   await pool.end();
 });
@@ -263,6 +265,13 @@ it('多 schema 扫描查询数固定，保留列序、同名表、复合外键�
     expect(tables[1].foreign_keys.map(fk => fk.col)).toEqual(['l','k']);
     expect(tables[0].foreign_keys).toEqual([]);
     expect(facts.some(row => row.area === 'public' && row.table_name === 'api_registry')).toBe(true);
+    await replaceFactSnapshot(pool, 'db_schema', {
+      repo: REPO, sourceRevision: 'schema-rev', scannerVersion: 'db-schema-v2', rows: tables,
+    });
+    const stored = await pool.query(`SELECT table_name, area, columns, indexes, foreign_keys
+      FROM db_schema_registry WHERE repo=$1 AND source_revision='schema-rev'
+      AND scanner_version='db-schema-v2' ORDER BY area, table_name`, [REPO]);
+    expect(stored.rows).toEqual(tables);
   } finally {
     await client.query('ROLLBACK');
     client.release();
