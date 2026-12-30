@@ -180,7 +180,7 @@ stage_snapshot_restore() {
       fi
       export PGPASSWORD="$DB_PASSWORD"
       exec pg_dump -h "$DB_HOST" -p "${DB_PORT:-5432}" -U "$DB_USER" -d "$DB_NAME" -Fc --no-owner --no-acl --compress="$compression"
-    ' sh "$compression" | candidate_docker exec -i "$snapshot_container" pg_restore -h 127.0.0.1 --exit-on-error --no-owner --no-acl -U cecelia -d cecelia_staging || return $?
+    ' sh "$compression" | candidate_docker exec -i "$snapshot_container" pg_restore -h 127.0.0.1 --transaction-size=250 --exit-on-error --no-owner --no-acl -U cecelia -d cecelia_staging || return $?
     stage_snapshot_identity || return 1
     stage_timing_end
 }
