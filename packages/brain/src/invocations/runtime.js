@@ -1,7 +1,7 @@
 /** 复用现有派发/回执进程；未知派发不重发，回执先核身份和结构再允许完成。 */
 import { definitionDigest, requireCondition } from '../workflow-authoring/contracts.js';
 import { assertSkillEnvelope,validateSkillReceipt,invocationPrompt,runSkillInvocation } from '../orchestrator/skill-activity-adapter.js';
-import { matchesInvocationRelease, probeInvocationRuntime } from './resolve.js';
+import { isStudioInvocation, matchesInvocationRelease, probeInvocationRuntime } from './resolve.js';
 import { startRun } from '../lib/task-run.js';
 import { normalizeCallbackStatus } from '../lib/callback-utils.js';
 import {normalizeSpan,writeSpans} from '../lib/span-ingestion.js';
@@ -42,7 +42,7 @@ export async function assertInvocationAuthority(db,inv,{probeRuntime=probeInvoca
     const live=(await db.query('SELECT id FROM warehouse_items WHERE id=ANY($1::uuid[]) AND active',[dependencies.map(d=>d.item_id)])).rows;
     requireCondition(dependencies.every(d=>live.some(v=>v.id===d.item_id)),'仓库资源已停用',409);
   }
-  requireCondition((await probeRuntime()).ready,'执行体离线或资源不足',409);
+  requireCondition((await probeRuntime({envelope:e})).ready,'执行体离线或资源不足',409);
 }
 export async function prepareInvocationDispatch(db,task,proposedRunId,options={}){
   if(!task.payload?.invocation)return null;
@@ -53,6 +53,8 @@ export async function prepareInvocationDispatch(db,task,proposedRunId,options={}
     const inv=row?.payload?.invocation;requireCondition(inv,'调用记录缺失',409);
     if(inv.dispatch){await client.query('COMMIT');return {runId:inv.dispatch.run_id,already:true};}
     requireCondition(['queued','in_progress','dispatched'].includes(row.status),'调用不是可执行状态',409);
+    const studio=isStudioInvocation(inv.envelope);
+    if(studio)requireCondition(definitionDigest(inv)===definitionDigest(task.payload.invocation),'调用与登记版本不符',409);
     await assertInvocationAuthority(client,inv,options);
     const run=await startRun({taskId:task.id,runId:proposedRunId,source:'skill-invocation',context:{tenant_id:inv.tenant_id,target:inv.target,input_sha256:inv.input_sha256,envelope_sha256:inv.envelope.envelope_sha256,
       ...(inv.envelope.candidate_trace?{candidate_trace:inv.envelope.candidate_trace,workflow_id:inv.envelope.candidate_trace.workflow_id}:{})}},{pool:client});
@@ -60,7 +62,7 @@ export async function prepareInvocationDispatch(db,task,proposedRunId,options={}
     const dispatch={run_id:proposedRunId,at:new Date().toISOString(),state:'submitted_or_unknown'};
     await client.query("UPDATE tasks SET payload=jsonb_set(payload,'{invocation,dispatch}',$2::jsonb),updated_at=NOW() WHERE id=$1",[task.id,JSON.stringify(dispatch)]);
     await client.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'invocation_dispatch_reserved',$2::jsonb)",[task.id,JSON.stringify({actor:'brain',run_id:proposedRunId,target:inv.target,tenant_id:inv.tenant_id,input_sha256:inv.input_sha256,envelope_sha256:inv.envelope.envelope_sha256})]);
-    await client.query('COMMIT');return {runId:proposedRunId,already:false,envelope:inv.envelope};
+    await client.query('COMMIT');return {runId:proposedRunId,already:false,envelope:inv.envelope,...(studio?{studio}:{})};
   }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}
   finally{client.release();}
 }
@@ -106,7 +108,7 @@ export async function guardInvocationCallback(db,{task_id,run_id,status,result})
       await writeObservedCandidateSpans(client,inv,receipt,task_id,run_id);
       await client.query("UPDATE tasks SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('skill_invocation',$2::jsonb) WHERE id=$1",[task_id,JSON.stringify(receipt)]);
       const inputs=invocationSlotInputs(inv.envelope,receipt);
-      for(const [index,activity]of receipt.activities.entries())await client.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'invocation_activity_completed',$2::jsonb)",[task_id,JSON.stringify({actor:'codex-bridge',run_id,tenant_id:inv.tenant_id,target:inv.target,input_sha256:inv.input_sha256,
+      for(const [index,activity]of receipt.activities.entries())await client.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'invocation_activity_completed',$2::jsonb)",[task_id,JSON.stringify({actor:isStudioInvocation(inv.envelope)?'native-agent':'codex-bridge',run_id,tenant_id:inv.tenant_id,target:inv.target,input_sha256:inv.input_sha256,
         envelope_sha256:inv.envelope.envelope_sha256,slot_input_sha256:inputs[index].input_sha256,...activity})]);
       await client.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'invocation_result_verified',$2::jsonb)",[task_id,JSON.stringify({actor:'brain',run_id,tenant_id:inv.tenant_id,target:inv.target,input_sha256:inv.input_sha256,envelope_sha256:inv.envelope.envelope_sha256,receipt_sha256:digest})]);
     }

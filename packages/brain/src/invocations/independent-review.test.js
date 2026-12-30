@@ -324,3 +324,9 @@ it('相同尝试的执行回执被替换后，不能重发核验或借用旧的�
   expect((await f.invoke()).receipt).toBeNull();
   expect(f.submits).toHaveLength(2);
 });
+
+it('默认租户的管理调用不能拿其他机器的隔离发布替代正式安装',async()=>{
+  const {dispatch,envelope}=released();
+  envelope.tenant_id='default';
+  await expect(dispatch()).rejects.toThrow(/发布/);
+});

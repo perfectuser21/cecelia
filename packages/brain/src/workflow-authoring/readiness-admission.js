@@ -1,5 +1,5 @@
 import {readInvocationFile} from './fixed-git-source.js';
-import {probeInvocationRuntime} from '../invocations/resolve.js';
+import {isStudioInvocation,probeInvocationRuntime} from '../invocations/resolve.js';
 /** 仅本轮缓存固定Git字节与即时资源探测，不能跨轮延长权限有效期。 */
 export function readinessAdmission(options={}){
  const deadline=options.deadline??Date.now()+15000;
@@ -17,5 +17,9 @@ export function readinessAdmission(options={}){
   }
   return files.get(key);
  };
- return {...options,deadline,signal,readFile,probeRuntime:()=>{check();return runtime??=(options.probeRuntime??probeInvocationRuntime)({signal,deadline});}};
+ return {...options,deadline,signal,readFile,probeRuntime:({envelope}={})=>{
+   check();const probe=options.probeRuntime??probeInvocationRuntime;
+   if(isStudioInvocation(envelope))return probe({signal,deadline,envelope});
+   return runtime??=probe({signal,deadline});
+ }};
 }

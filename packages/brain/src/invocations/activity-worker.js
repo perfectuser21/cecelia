@@ -1,4 +1,4 @@
-/** 复用真实异步Bridge；每Activity独立任务/运行账，只有匹配终态读回才返回。 */
+/** 复用运行终态读回；每Activity独立任务/运行账，只有匹配终态读回才返回。 */
 import {randomUUID} from 'node:crypto';
 import {createRoutedTask} from '../work-routing-store.js';
 import {startRun} from '../lib/task-run.js';
@@ -52,7 +52,7 @@ export function createInvocationActivityExecutor(db,{task,runId,submitActivity,c
   if(signal?.aborted||Date.now()>=deadline)throw Object.assign(Error('activity_child_abort_before_submit'),{executionStopped:false});
   // commit先预留；HTTP错误也只读回，不重复/run。
   try{if(!child.deduplicated)await submitActivity({...childRef,prompt:review?independentReviewPrompt(request,childRef):activityInvocationPrompt(request),
-    task_type:'research',timeout_ms:Math.max(1,Math.floor(deadline-Date.now()))});}
+    task_type:'research',timeout_ms:Math.max(1,Math.floor(deadline-Date.now()))},{signal,budget,request,review,onHeartbeat});}
   catch(error){await onAgentEvent({type:'error',message:error.message,child_task_id:child.task_id,dispatch:'submitted_or_unknown'});}
   let progressAt=Date.now(),stallAt=0,heartbeatAt=Date.now();const observed=new Set();
   try{
@@ -102,6 +102,7 @@ export function createInvocationActivityExecutor(db,{task,runId,submitActivity,c
  const executeSkill=async(request,options)=>{
   const child=await runChild(request,options);
   if(envelope?.verifier&&request.contract?.validation?.kind==='independent'){
+   if(submitActivity.readEvidence)child.observation=await submitActivity.readEvidence(child);
    executions.set(request.identity.activity,{identity:request.identity,...child});
   }
   return child.result;
@@ -109,6 +110,7 @@ export function createInvocationActivityExecutor(db,{task,runId,submitActivity,c
  if(envelope?.verifier)executeSkill.independentReview=async(check,{signal,remaining_ms})=>{
   const request=independentReviewRequest(envelope,executions.get(check.activity),check);
   const child=await runChild(request,{signal,budget:{max_duration_s:remaining_ms/1000}},true);
+  if(submitActivity.readEvidence)await submitActivity.readEvidence(child);
   return independentReviewResult(request,child);
  };
  return executeSkill;

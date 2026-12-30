@@ -6,6 +6,7 @@
   "investigation_profile": "/Users/administrator/.config/cecelia/native-agent/coding-investigation-profile.json",
   "default_account_ref": "brain-default",
   "default_model": "gpt-6.2-sol",
+  "management_model": "gpt-6.2-astra",
   "default_thinking": "medium",
   "default_timeout_sec": 1800,
   "default_department": "main",

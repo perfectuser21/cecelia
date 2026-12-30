@@ -89,3 +89,15 @@ it('自动 KR 通道排除代码通道的同一批确定性脚本，原有调用
   expect(params).toContainEqual(['done']);
   expect(manual).not.toContain(`AND NOT ${predicate}`);
 });
+
+it('无活跃目标时仅显式加入服务端正式管理父单，不能放开研究类型',async()=>{
+  await selectNextDispatchableTask(null,[],{onlyTaskTypes:['qiumi_task'],includeCodingInvestigations:true,includeStudioInvocations:true});
+  const [sql,params]=mockQuery.mock.calls[0];
+  expect(params).toContainEqual(['qiumi_task']);
+  expect(sql).toContain('AS studio_invocation_selected');
+  expect(sql).toContain("t.payload#>>'{invocation,envelope,mode}'='released'");
+  expect(sql).toContain("t.payload#>>'{invocation,envelope,tenant_id}'='default'");
+  expect(sql).toContain('t.parent_task_id IS NULL');
+  expect(sql).toContain("t.trigger_source='api'");
+  expect(sql).toContain("(t.tenant_id IS NULL OR t.tenant_id='default')");
+});

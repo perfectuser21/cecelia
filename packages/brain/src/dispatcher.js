@@ -11,6 +11,7 @@
  * 保持原 [tick]/[dispatch] 日志前缀不变。
  */
 
+import { sameStudioParent, studioParentAdmission } from './invocations/studio-route.js';
 import { isCommanderVerification } from './lib/commander-verification-transport.js';
 import { isRetiredDecomposition, isRetiredDecompositionReview, parkRetiredTask, parkClaimedRetiredDecomposition, RETIRED_DECOMPOSITION } from './lib/retired-decomposition.js';
 import pool from './db.js';
@@ -499,7 +500,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   const resourceSkipIds = [];  // IDs skipped because a referenced resource is offline/restricted（不计入 HOL 上限）
   let nextTask = null;
   let scopedFleet;
-  let investigation;
+  let investigation, studio;
   let claimStamp = null;
 
   const resourceSkipCapped = async () => {
@@ -565,6 +566,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       ...(codeOnly ? {codeOnly:true} : {}),
       ...(options.excludeCode ? { excludeCode: true } : {}),
       ...(nativeOnly ? { onlyTaskTypes: ['qiumi_task'], includeCodingInvestigations: true } : {}),
+      ...(nativeOnly && slotBudget?.dispatchAllowed ? {includeStudioInvocations:true} : {}),
       ...(poolLimitedTaskTypes ? { onlyTaskTypes: poolLimitedTaskTypes, includeCommanderVerification: true, includeCodingInvestigations: true } : {}),
     });
     if (!candidate) {
@@ -598,6 +600,16 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       }
       await recordDispatchResult(pool, false, reason, undefined, candidate.id);
       return { dispatched: false, reason, task_id: candidate.id, parked: didPark, actions };
+    }
+
+    studio = await studioParentAdmission(pool, candidate);
+    if (studio === false || (studio && !slotBudget?.dispatchAllowed)
+      || (candidate.studio_invocation_selected === true && !studio)) {
+      resourceSkipIds.push(candidate.id);
+      const capped = await resourceSkipCapped();
+      if (capped) return capped;
+      attempt--;
+      continue;
     }
 
     let host;
@@ -927,7 +939,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   // 5. Check executor availability and trigger
   scopedFleet = requestsScopedFleetCoding(nextTask);
   investigation = nextTask.task_type === 'research' && nextTask.coding_investigation_selected === true;
-  const needsBridgeCheck = !investigation && !scopedFleet && !toonflowClaim && !isOpenclawSurface(nextTask)
+  const needsBridgeCheck = !studio && !investigation && !scopedFleet && !toonflowClaim && !isOpenclawSurface(nextTask)
     && !isScriptSurface(nextTask.task_type);
 
   // 注意：此检查在 atomic claim 和 mark in_progress 之后，
@@ -1002,6 +1014,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   }
 
   let taskToDispatch = fullTaskResult.rows[0];
+  if (studio && !sameStudioParent(nextTask, taskToDispatch)) throw Error('route_violation');
   if (scopedFleet && (!requestsScopedFleetCoding(taskToDispatch)
     || taskToDispatch.payload.routing_receipt_id !== nextTask.payload.routing_receipt_id
     || taskToDispatch.payload.base_repo !== nextTask.payload.base_repo)) throw Error('route_violation');
@@ -1217,7 +1230,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       console.warn(`[dispatch] spawn_deduplicated detected — skipping cecelia-run breaker count`);
 
     } else {
-      if (!scopedFleet) {
+      if (!scopedFleet && !studio) {
         await recordFailure(isOpenclawSurface(nextTask) ? 'openclaw-agent' : isScriptSurface(nextTask.task_type) ? SCRIPT_BREAKER_KEY : 'cecelia-run');
       }
 

@@ -1,3 +1,4 @@
+import { studioParentSql } from './invocations/studio-route.js';
 import { verificationTaskSql } from './lib/commander-verification-transport.js';
 /**
  * Brain v2 Phase D Part 1.4 — dispatch helpers 抽出。
@@ -80,6 +81,7 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
     const permitted = [`t.task_type = ANY($${queryParams.length}::text[])`];
     if (options.includeCommanderVerification) permitted.push(verificationTaskSql('t'));
     if (options.includeCodingInvestigations) permitted.push(investigationRoute);
+    if (options.includeStudioInvocations) permitted.push(studioParentSql);
     onlyTypesClause = permitted.length===1 ? `AND ${permitted[0]}` : `AND (${permitted.join(' OR ')})`;
   }
   queryParams.push([...TICK_DISPATCH_EXCLUDED]);
@@ -88,6 +90,7 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
     SELECT t.id, t.title, t.description, t.prd_content, t.status, t.priority, t.started_at, t.updated_at, t.payload,
            t.queued_at, t.task_type, t.created_at, t.metadata, t.project_id, t.xmin::text AS task_version
            ${codeOnly ? '' : `, ${projectDispatchFields}, ${investigationRoute} AS coding_investigation_selected`}
+           ${options.includeStudioInvocations ? `, ${studioParentSql} AS studio_invocation_selected` : ''}
     FROM tasks t
     WHERE ${goalCondition}
       AND t.status = 'queued'

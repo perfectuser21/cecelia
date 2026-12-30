@@ -38,3 +38,20 @@ it.each(['wrong-task','wrong-run','wrong-status','wrong-digest','not-queued'])('
  await fn({id:taskId,task_type:'research',payload:{invocation:{}}}); await activeProcesses.get(taskId).invocationController;
  expect(db.query).toHaveBeenCalledOnce(); expect(String(db.query.mock.calls[0][0])).toContain("status='blocked'"); expect(finish).toHaveBeenCalledOnce();
 });
+
+it('正式管理子发起只走已核对的 Studio，禁止探测西安或切换编程账号',async()=>{
+ const source=readFileSync(new URL('../executor.js',import.meta.url),'utf8');
+ const expression=source.match(/async function triggerCodexBridge\([^]*?^\}/m)[0];
+ const activeProcesses=new Map(), stale=vi.fn(()=>{throw Error('旧桥已经退役');});
+ const envelope={mode:'released',tenant_id:'default',verifier:{}},task={id:'parent',task_type:'research',payload:{invocation:{envelope}}};
+ const submit=vi.fn(),studioSubmitter=vi.fn(()=>submit),run=vi.fn(()=>new Promise(()=>{}));
+ const fn=vm.runInNewContext(`(${expression})`,{isRetiredDecomposition,RETIRED_DECOMPOSITION,assertExternalExecutionAllowed(){},
+  generateRunId:()=> 'parent-run',console:{log(){},error(){}},process:{env:{}},activeProcesses,
+  prepareInvocationDispatch:async()=>({already:false,envelope,studio:true}),updateTaskRunInfo:async()=>({success:true}),
+  selectBestBridge:stale,selectCodexAccounts:stale,studioSubmitter,createInvocationActivityExecutor:(_db,options)=>options.submitActivity,
+  runInvocationActivities:run,pool:{},finishInvocationRun:stale});
+ const result=await fn(task);
+ expect(stale).not.toHaveBeenCalled();
+ expect(result.executor).toBe('shared-activity-runner');
+ expect(run.mock.calls[0][3].executeSkill).toBe(submit);
+});

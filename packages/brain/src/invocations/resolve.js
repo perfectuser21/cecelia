@@ -91,7 +91,13 @@ async function catalogFor(db,definition){
   const warehouse_items=keys.length?(await db.query('SELECT id,key,active,shelf FROM warehouse_items WHERE key=ANY($1::text[])',[keys])).rows:[];
   return {activity_versions,skills,warehouse_items};
 }
-export async function probeInvocationRuntime({fetchFn=globalThis.fetch,signal,deadline=Date.now()+3000}={}){
+// 仅中央仓冻结的只读独立核验合同可使用管理通道。候选和其他租户保持原路径。
+export function isStudioInvocation(envelope){
+  return envelope?.mode==='released'&&envelope.tenant_id==='default'&&!!envelope.verifier;
+}
+export async function probeInvocationRuntime({envelope,studio,fetchFn=globalThis.fetch,signal,deadline}={}){
+  if(isStudioInvocation(envelope))return (studio??(await import('./studio.js')).probeStudio)(envelope,{signal,deadline});
+  deadline??=Date.now()+3000;
   const entries=legacyExecutorEntries().filter(e=>e.executor==='codex');
   const results=await Promise.allSettled(entries.map(async e=>{
     const response=await fetchFn(`${e.url}/health`,{signal:AbortSignal.any([AbortSignal.timeout(Math.max(1,Math.min(3000,deadline-Date.now()))),...(signal?[signal]:[])])});
@@ -104,6 +110,12 @@ export async function probeInvocationRuntime({fetchFn=globalThis.fetch,signal,de
 }
 export function matchesInvocationRelease(release,envelope){
   const {target,activities,verifier}=envelope;
+  const proof=release.payload.management_verification;
+  if(isStudioInvocation(envelope)){
+    if(release.environment!=='production'||release.target!=='us-mac-m4/management'
+      ||proof?.source?.head_revision!==verifier.implementation?.revision||!proof?.registrations?.length
+      ||(target.kind==='workflow'&&!proof.registrations.some(r=>r.workflow_definition_version_id===target.definition_version_id)))return false;
+  }else if(proof||release.target==='us-mac-m4/management')return false;
   const versions=release.payload[target.kind==='activity'?'activities':'workflows'];
   const includesSkill=(impl,sha256)=>release.payload.components?.some(c=>c.kind==='skill'&&c.repo===impl.repo
     &&c.path===impl.path&&c.revision===impl.revision&&c.digest===`sha256:${sha256}`);
@@ -113,7 +125,9 @@ export function matchesInvocationRelease(release,envelope){
 }
 async function releaseFor(db,envelope){
   const rows=(await db.query(`SELECT r.* FROM release_versions r
-    WHERE r.payload->'verification'->>'status'='verified' ORDER BY r.created_at DESC LIMIT 100`)).rows;
+    WHERE r.payload->'verification'->>'status'='verified'
+      AND (NOT $1::boolean OR (r.environment='production' AND r.target='us-mac-m4/management'))
+    ORDER BY r.created_at DESC LIMIT 100`,[isStudioInvocation(envelope)])).rows;
   for(const r of rows){
     if(matchesInvocationRelease(r,envelope)&&(await (await import('../lib/release-index.js')).getReleaseGate(db,r.id)).deployed)return r;
   }
@@ -132,7 +146,7 @@ export async function resolveInvocation(db,body,tenantId='default',options={}){
       candidateWorkflowIds:loaded.candidateWorkflowIds,candidateTrace:loaded.candidateTrace},options);}
     catch {gaps.push({code:'implementation_source_unverified'});}
   }
-  const runtime=await (options.probeRuntime??probeInvocationRuntime)();
+  const runtime=await (options.probeRuntime??probeInvocationRuntime)({envelope});
   if(!runtime.ready)gaps.push({code:runtime.code??'runtime_admission_unverified'});
   if(body.mode==='released'&&envelope){
     release=await releaseFor(db,envelope);
@@ -140,5 +154,5 @@ export async function resolveInvocation(db,body,tenantId='default',options={}){
     else {envelope.release_id=release.id;const {envelope_sha256:_hash,...raw}=envelope;envelope.envelope_sha256=definitionDigest(raw);}
   }
   return {target,readiness:gaps.length?'blocked':'ready',gaps,input_schema:definition.input_schema??null,
-    output_schema:definition.output_schema??null,transport:'codex-bridge',runtime,plan,envelope,release_id:release?.id??null};
+    output_schema:definition.output_schema??null,transport:isStudioInvocation(envelope)?'native-agent':'codex-bridge',runtime,plan,envelope,release_id:release?.id??null};
 }

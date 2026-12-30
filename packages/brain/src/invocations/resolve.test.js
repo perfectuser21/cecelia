@@ -39,3 +39,12 @@ it('仅有slot key的新建活动可解析确定性候选身份，两slot不合�
  expect(two.target.id).not.toBe(one.target.id);
  await expect(resolveInvocation(db,{...body,target:{...body.target,id:'22222222-2222-4222-8222-222222222222'}},'company-a',options)).rejects.toThrow();
 });
+
+it('已冻结的中央只读核验包在 Studio 不可用时不回退到旧节点',async()=>{
+ const envelope={mode:'released',tenant_id:'default',verifier:{},activities:[]};
+ const studio=vi.fn(async()=>({ready:false,code:'studio_offline'}));
+ const fetchFn=vi.fn();
+ expect(await probeInvocationRuntime({envelope,studio,fetchFn})).toEqual({ready:false,code:'studio_offline'});
+ expect(studio).toHaveBeenCalledOnce();
+ expect(fetchFn).not.toHaveBeenCalled();
+});

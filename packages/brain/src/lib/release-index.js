@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import defaultPool from '../db.js';
 import { assertImplementationReport } from './implementation-report.js';
 import { releaseLineGapsForRelease } from './release-line.js';
+import { requiresManagementProof,prepareManagementRelease,confirmManagementRelease } from './management-release.js';
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA = /^[0-9a-f]{40}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -111,12 +112,15 @@ function governanceChecksMatch(expected,observed){
   if(new Set(expected.map(key)).size!==expected.length||new Set(observed.map(key)).size!==observed.length)return false;
   return expected.every(c=>observed.some(r=>r&&r.exit_code===0&&!r.error&&key(r)===key(c)));
 }
-async function validateCiEvidence(db, items, definitions, components,prepared=[]) {
+async function validateCiEvidence(db, items, definitions, components,prepared=[],management) {
   const valid = [], gaps = [], assertionPlans = [];
   const covered = {workflows:new Set(),activities:new Set()};
   const recordCoverage = subset => { for(const kind of ['workflows','activities'])for(const row of subset[kind])covered[kind].add(row.id); };
   for (const [index, { report, receipt }] of items.entries()) {
     const repo = report?.source?.repo, revision = report?.source?.head_revision;
+    if(management){
+      valid.push(management.source.repo);recordCoverage(definitions);continue;
+    }
     if(report?.protocol==='pilot_release_verification_v1'){
       try {
         // 完整报告仍逐项验证；只有报告实际拥有的Workflow及其完整依赖可投影到本release。
@@ -181,6 +185,17 @@ export async function createRelease(pool, input,options={}) {
       return {definitions,enablers,snapshots};
     },{readOnly:true});
     if(before.existing)return before.existing;
+    let management;
+    if(requiresManagementProof(input)){
+      try{
+        management=await budget.wait(prepareManagementRelease(input,before.definitions,{
+          signal:budget.signal,deadline:budget.deadline,fetchFn:options.fetchFn,resolveToken:options.resolveToken,
+        }));
+      }catch{
+        budget.check();
+        throw new ReleaseEvidenceError('MANAGEMENT_UNVERIFIED','管理发布的来源或主线 CI 未核实');
+      }
+    }
     const prepared=[];
     for(const [index,snapshot] of before.snapshots.entries()){
       budget.check();
@@ -193,13 +208,22 @@ export async function createRelease(pool, input,options={}) {
       const definitions = await readDefinitions(db, input);
       const allowed_enabler_calls = await readEnablerCalls(db, definitions.activities, input.components);
       requireEvidence(same(definitions,before.definitions)&&same(allowed_enabler_calls,before.enablers),'来源核验期间定义或实现登记发生变化','REGISTRATION_CHANGED',409);
-      const ci = await validateCiEvidence(db, input.ci_evidence, definitions, input.components,prepared);
+      if(management){
+        try{
+          management=await confirmManagementRelease(db,definitions,input.ci_evidence[0].report.authoring_task_ids,management);
+        }catch(error){
+          if(error.code)throw error;
+          throw new ReleaseEvidenceError('MANAGEMENT_UNVERIFIED','管理发布的原生登记或独立验收未核实');
+        }
+      }
+      const ci = await validateCiEvidence(db, input.ci_evidence, definitions, input.components,prepared,management);
       budget.check();
       const stepGaps = definitions.activities.flatMap(a => (a.payload.steps || []).filter(s => !s.step_id || !UUID.test(s.step_id) || s.locator?.activity_id !== a.activity_id).map(s => ({code:'step_identity_missing',activity_definition_version_id:a.id,step_key:s.locator?.step_key || null})));
       // 发布线把关（RELEASE_LINE_ENFORCE_RELEASE 默认 off → 零查询、返回 []；打开也只查受保护的生产版，出错放行）
       const releaseLineGaps = await releaseLineGapsForRelease(db, input.environment, definitions.activities);
       const gaps = [...stepGaps, ...releaseLineGaps, ...ci.gaps, ...allowed_enabler_calls.filter(c => c.source_status !== 'verified').map(c => ({ code: 'enabler_source_unknown', enabler_call_id: c.id }))];
       const payload = { schema_version: 1, ...definitions, components: input.components, ci_evidence: input.ci_evidence, allowed_enabler_calls,
+        ...(management?{management_verification:management}:{}),
         ...(ci.assertionPlans.length ? {assertion_plans:ci.assertionPlans} : {}),
         verification: { definition_status: stepGaps.length ? 'unknown' : 'verified', step_coverage_status: stepGaps.length ? 'unknown' : 'verified', ci_status: ci.status, status: gaps.length ? 'unknown' : 'verified', gaps } };
       const manifestHash = evidenceHash({ environment: input.environment, target: input.target, payload });

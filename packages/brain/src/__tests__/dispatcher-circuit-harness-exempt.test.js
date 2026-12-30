@@ -262,3 +262,96 @@ describe('dispatcher circuit-breaker通用拒绝与队头阻塞恢复', () => {
   });
 
 });
+
+describe('正式只读管理调用的原生派发', () => {
+  async function run({nativeOnly=true,available=true,success=true,change=()=>{},breaker=false}={}) {
+    const {createHash,randomUUID}=await import('node:crypto');
+    const {definitionDigest}=await import('../workflow-authoring/contracts.js');
+    const hash=text=>createHash('sha256').update(text).digest('hex');
+    const revision='a'.repeat(40);
+    const skill=(name)=>{
+      const content='---\nname: '+name+'\nversion: 1.0.0\n---\n只读复核';
+      return {implementation:{kind:'skill',repo:'perfectuser21/zenithjoy-skills',revision,version:'1.0.0',path:name+'/SKILL.md'},
+        content,sha256:hash(content)};
+    };
+    const target={kind:'workflow',id:randomUUID(),definition_version_id:randomUUID()};
+    const activity=skill('activity-authoring'),verifier=skill('run-verify');
+    const envelope={protocol:'skill-invocation-v1',mode:'released',tenant_id:'default',target,input:{},input_sha256:definitionDigest({}),
+      release_id:randomUUID(),verifier,activities:[{key:'draft',implementation:activity.implementation,
+        skill_content:activity.content,skill_sha256:activity.sha256,activity_contract:{validation:{kind:'independent'}}}]};
+    envelope.envelope_sha256=definitionDigest(envelope);
+    const invocation={protocol:'invocation-request-v1',mode:'released',tenant_id:'default',target,request_key:'readonly-002',
+      operator:'operator',runner:'shared-activity-runner',input_sha256:envelope.input_sha256,envelope};
+    const task={id:randomUUID(),task_type:'research',status:'queued',title:'管理调用',studio_invocation_selected:nativeOnly,parent_task_id:null,trigger_source:'api',
+      coding_investigation_selected:false,payload:{invocation,tenant_id:'default',routing_receipt_id:randomUUID(),work_kind:'research'}};
+    const release={id:envelope.release_id,environment:'production',target:'us-mac-m4/management',
+      payload:{management_verification:{source:{head_revision:revision},registrations:[{workflow_definition_version_id:target.definition_version_id}]},
+        verification:{status:'verified'},workflows:[{workflow_id:target.id,id:target.definition_version_id}],
+        components:[activity,verifier].map(s=>({...s.implementation,digest:'sha256:'+s.sha256}))}};
+    const record={source:'api',source_id:'invocation:default:readonly-002',work_kind:'research',canonical_task_type:'research',release,
+      accepted:{actor:invocation.operator,tenant_id:'default',target,input_sha256:envelope.input_sha256,envelope_sha256:envelope.envelope_sha256}};
+    const full={...structuredClone(task),status:'in_progress',tenant_id:null};
+    change({task,invocation,envelope,record,release,full});
+    vi.clearAllMocks();
+    const {calculateSlotBudget}=await import('../slot-allocator.js');
+    calculateSlotBudget.mockResolvedValueOnce({dispatchAllowed:available,taskPool:{budget:available?3:0},user:{mode:'absent'}});
+    mockSelectNextDispatchableTask.mockReset().mockImplementationOnce(async(_goals,_exclude,opts)=>
+      nativeOnly&&!opts.includeStudioInvocations ? null : task).mockResolvedValue(null);
+    mockQuery.mockReset().mockImplementation(async sql=>{
+      if(sql.includes('invocation_accepted'))return {rows:[record]};
+      if(sql.includes('UPDATE tasks SET claimed_by'))return {rows:[{id:task.id}],rowCount:1};
+      if(sql.includes('SELECT * FROM tasks WHERE id'))return {rows:[full]};
+      return {rows:[]};
+    });
+    mockIsAllowed.mockReturnValue(breaker);
+    mockTriggerCeceliaRun.mockResolvedValue({success,executor:'shared-activity-runner',runId:randomUUID()});
+    const {dispatchNextTask}=await import('../dispatcher.js');
+    return dispatchNextTask(nativeOnly?null:[],{nativeOnly});
+  }
+
+  it.each([true,false])('无活跃 KR=%s，已登记的正式调用不依赖旧桥',async nativeOnly=>{
+    const result=await run({nativeOnly});
+    expect(result.dispatched).toBe(true);
+    expect(mockIsAllowed).not.toHaveBeenCalledWith('cecelia-run');
+    expect(mockTriggerCeceliaRun).toHaveBeenCalledOnce();
+    expect(mockTriggerCeceliaRun.mock.calls[0][1].selectedInvestigation).toBe(false);
+  });
+
+  it('任务表明确指定默认租户仍可派发',async()=>{
+    const result=await run({change:({full})=>{full.tenant_id='default';}});
+    expect(result.dispatched).toBe(true);
+  });
+
+  it('未派发成功也不会给旧桥累积故障',async()=>{
+    const result=await run({nativeOnly:false,success:false,breaker:true});
+    expect(result.dispatched).toBe(false);
+    expect(mockTriggerCeceliaRun).toHaveBeenCalledOnce();
+    const {recordFailure}=await import('../circuit-breaker.js');
+    expect(recordFailure).not.toHaveBeenCalledWith('cecelia-run');
+  });
+
+  it('通用池满时不占用其他原生任务的专用名额',async()=>{
+    await run({available:false});
+    expect(mockSelectNextDispatchableTask.mock.calls[0][2].includeStudioInvocations).not.toBe(true);
+    expect(mockTriggerCeceliaRun).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['伪造来源',({record})=>{record.source='conversation';}],
+    ['不同原单',({record})=>{record.source_id='invocation:default:another';}],
+    ['缺受理证据',({record})=>{record.accepted=null;}],
+    ['已换摘要',({record})=>{record.accepted.envelope_sha256='b'.repeat(64);}],
+    ['旧版发布',({release})=>{release.payload.management_verification.source.head_revision='b'.repeat(40);}],
+    ['其他租户',({task})=>{task.payload.tenant_id='customer';}],
+    ['子调用',({task})=>{task.payload.invocation_activity={};}],
+    ['候选',({envelope})=>{envelope.mode='candidate';}],
+    ['选中后丢失管理调用身份',({task})=>{delete task.payload.invocation;}],
+    ['已有派发',({invocation})=>{invocation.dispatch={run_id:'existing'};}],
+    ['领取后任务租户变更而请求仍为默认租户',({full})=>{full.tenant_id='customer';}],
+    ['领取后调换请求',({full})=>{full.payload.invocation.request_key='changed';}],
+  ])('无活跃 KR 时拒绝%s',async(_,change)=>{
+    const result=await run({change,breaker:true});
+    expect(result.dispatched).toBe(false);
+    expect(mockTriggerCeceliaRun).not.toHaveBeenCalled();
+  });
+});
