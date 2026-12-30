@@ -1,3 +1,4 @@
+import { matchesDirectorSelection } from './director-model-selection.js';
 import { workspaceInspectLaunchSql } from './workspace-resume-launch-evidence.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -146,9 +147,7 @@ export async function lockNoChangeSource(db, input, {prResume=false} = {}) {
   if (rows.length !== 1) deny();
   const task=rows[0], p=task.payload, receipt=task.exit_receipt;
   const identity=launchIdentity(task,input.run_id,task.coding_launch,{allowWorkspaceInspect:task.workspace_resume_inspect===true});
-  const modelSelection=task.route_evidence?.director_model_selection;
-  if ((modelSelection || Object.hasOwn(p,'director_request_options')) && (!modelSelection
-    || ['model','reasoning_effort','coding_task_type'].some(key=>modelSelection[key]!==p[key]))) deny();
+  if (!matchesDirectorSelection(p, task.route_evidence?.director_model_selection)) deny();
   if (!identity || task.source_id !== `director:${task.area_id}:${task.project_id}:${p.director_request_id}`
     || task.route_evidence?.director_machine?.request_hash !== p.director_request_hash
     || task.route_evidence?.director_machine?.task_id !== task.id

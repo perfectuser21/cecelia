@@ -91,7 +91,7 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   const empty=await fixture(),emptyTask=(await pool.query('SELECT * FROM tasks WHERE id=$1',[empty.input.task_id])).rows[0];
   const emptyRequest={kind:'coding',area_id:area,project_id:project,request_id:emptyTask.payload.director_request_id,title:'修复 CI 脚本',goal:'修复 CI 脚本问题',depends_on:[]};
   const emptyScope=await resolveF1Scope(pool,emptyRequest,grant),emptyBranch=f1ScopedBranch(emptyRequest,emptyScope);
-  const modelSelection={model:'gpt-6.1-terra',reasoning_effort:'high',coding_task_type:'general'};
+  const modelSelection={model:'gpt-6.2-sol',reasoning_effort:'high',coding_task_type:'general'};
   const emptyPayload={...emptyTask.payload,...modelSelection,director_request_options:{},base_ref:'refs/heads/main',map_scope:['F1'],change_kind:'code',branch:emptyBranch,
    director_coding_scope:emptyScope,director_request_hash:digest(emptyRequest)};
   const {seedMachineResult}=await import('./managed-machine-result-cases.js');
