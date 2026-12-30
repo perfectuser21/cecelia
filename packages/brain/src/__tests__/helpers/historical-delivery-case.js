@@ -15,18 +15,27 @@ export async function historicalDeliveryCase(pool,{input,identity}) {
  const closure='仅原单 '+task_id+'，perfectuser21/cecelia #42，按 '+scope_decision_id+' 已授权范围，核对 7 文件。';
  const hash=text=>createHash('sha256').update('授权\n'+text+'\n证据').digest('hex');
  vi.doMock('../../lib/historical-decision-pins.js',()=>({scopeDigest:hash(scope),deliveryDigest:hash(closure)}));
- await pool.query(`CREATE TABLE decisions(id uuid PRIMARY KEY,topic text,decision text,reason text,status text,made_by text,author text,superseded_by uuid);
-   ALTER TABLE work_routing_receipts ADD pipeline text,ADD anchor_generation int DEFAULT 1,ADD created_at timestamptz DEFAULT now(),
+ await pool.query(`CREATE TABLE projects(id uuid PRIMARY KEY,area_id uuid);CREATE TABLE decisions(id uuid PRIMARY KEY,topic text,decision text,reason text,status text,made_by text,author text,superseded_by uuid);
+   ALTER TABLE work_routing_receipts ADD pipeline text DEFAULT 'agent_development',ADD anchor_generation int DEFAULT 1,ADD created_at timestamptz DEFAULT now(),
+     ADD router_version text DEFAULT 'work-router-v1',ADD change_kind text DEFAULT 'capability_change',
+     ADD impact_contract_required boolean DEFAULT false,ADD map_scope jsonb DEFAULT '["F1"]',
      ADD map_scope_validation_version text DEFAULT 'active-business-node-v1';`);
  await pool.query(`INSERT INTO decisions VALUES ($1,'授权',$2,'证据','active','user','user',NULL),($3,'授权',$4,'证据','active','user','user',NULL)`,
    [scope_decision_id,scope,delivery_decision_id,closure]);
  await pool.query("UPDATE tasks SET result=result-'ci_duplicate_investigation',blocked_at=now() WHERE id=$1",[task_id]);
  const {project_id}= (await pool.query('SELECT project_id FROM tasks WHERE id=$1',[task_id])).rows[0];
+ await pool.query('INSERT INTO projects SELECT project_id,area_id FROM tasks WHERE id=$1',[task_id]);
+ const frozen={model:'gpt-6.1-terra',coding_task_type:'general',reasoning_effort:'medium'};
+ const serial={gap:'request_binding_missing',status:'serial',map_node:'F1',resolver:'director-exact-scope-v1'};
+ await pool.query('UPDATE tasks SET payload=payload||$2::jsonb WHERE id=$1',[task_id,
+   {...frozen,change_kind:'capability_change',director_request_options:{},director_coding_scope:serial,map_scope:['F1']}]);
+ await pool.query("UPDATE work_routing_receipts SET evidence=(evidence-'director_machine')||$2::jsonb WHERE task_id=$1",
+   [task_id,{director_coding_scope:serial,director_model_selection:frozen}]);
  const authority_claimer='interactive-dev-skill';
  await pool.query(`UPDATE tasks SET project_id=$2,claimed_by=$3,task_type='dev',payload=payload||$4::jsonb WHERE id=$1`,
-  [authority_id,project_id,authority_claimer,{branch:'cp-verify',orchestrator:'headed-session',repo:'cecelia',work_kind:'coding_mutation'}]);
+  [authority_id,project_id,authority_claimer,{branch:'cp-verify',change_kind:'capability_change',orchestrator:'headed-session',repo:'cecelia',work_kind:'coding_mutation'}]);
  await pool.query(`UPDATE work_routing_receipts SET canonical_task_type='dev',work_kind='coding_mutation',repo='cecelia',
-   orchestrator='headed-session',pipeline='headed_development',evidence='{"branch":"cp-verify"}' WHERE task_id=$1`,[authority_id]);
+   orchestrator='headed-session',impact_contract_required=true,pipeline='headed_development',evidence='{"branch":"cp-verify"}' WHERE task_id=$1`,[authority_id]);
  const body={task_id,run_id,authority_id,authority_epoch,authority_claimer,scope_decision_id,delivery_decision_id,comment_id:1,ci_run_id:2,deploy_run_id:3};
  const inspect=async()=>({...identity,status:'exited',schema_version:'fleet-coding-inspect/v1',exit_code:1,signal:null});
  const owners={ok:true,ids:new Set(),runs:new Set()};
@@ -57,6 +66,12 @@ export async function historicalDeliveryCase(pool,{input,identity}) {
   await pool.query("UPDATE decisions SET reason='改写' WHERE id=$1",[scope_decision_id]);
   await send('prepare',body).expect(409);
   await pool.query("UPDATE decisions SET reason='证据' WHERE id=$1",[scope_decision_id]);
+  for(const patch of [{director_request_hash:'b'.repeat(64)},{director_request_id:randomUUID()},{director_coding_scope:{...serial,status:'frozen'}},{model:'other'}]){
+   const old=(await pool.query('SELECT payload FROM tasks WHERE id=$1',[task_id])).rows[0].payload;
+   await pool.query('UPDATE tasks SET payload=payload||$2::jsonb WHERE id=$1',[task_id,patch]);
+   await send('prepare',body).expect(409);
+   await pool.query('UPDATE tasks SET payload=$2 WHERE id=$1',[task_id,old]);
+  }
   owners.runs.add(run_id);await send('prepare',body).expect(409);owners.runs.clear();
   await send('prepare',body).expect(200);
   const row=await read(),proof=row.historical_delivery;
