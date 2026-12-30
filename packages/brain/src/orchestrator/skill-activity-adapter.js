@@ -97,10 +97,13 @@ export function validateSkillReceipt(envelope,value,taskId,runId){
 }
 
 /** 只给执行者一个固定Activity；没有后续活动或改路由的能力。 */
-export function activityInvocationPrompt(request){
+export function activityInvocationPrompt(request,{management=false}={}){
  const review=request.contract?.validation?.kind==='independent';
+ const scope=management
+  ? '缺少本次验收必需原件仍返回 error。仅当验收项明确要求查找缺陷并按合同报告缺口时，若独立原件足以证明已完成核对，审核对象自身的缺陷是发现，请在 evidence 如实列明，不填 error，不把该对象判合格。每项断言至少提供一条单独的原件指针，说明另列。'
+  : '缺证返回 error。';
  const fields=review
-  ? '将 outputs 替换为符合 output_schema 的实际产物。顶层 evidence 必须列出至少一条本次实际原件的非空引用字符串，禁止虚构或照抄示例。顶层 side_effects 如实列出副作用，无副作用返回空数组。缺证返回 error。'
+  ? '将 outputs 替换为符合 output_schema 的实际产物。顶层 evidence 必须列出至少一条本次实际原件的非空引用字符串，禁止虚构或照抄示例。顶层 side_effects 如实列出副作用，无副作用返回空数组。'+scope
   : '仅将 outputs 替换为符合 output_schema 的实际产物。';
  return ['只执行下方单个固定Skill合同。禁止派生任务、/dev、写文件、发布、发送消息或其他外部写入；不得决定工作流顺序或通过与否。',
   '只返回一个完整 JSON 对象。照抄下面的回执模板，'+fields+'所有身份字段保持在顶层，键名、值和类型原样保留，禁止嵌套在 identity 中。失败如实返回 error。',

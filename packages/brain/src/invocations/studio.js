@@ -15,7 +15,7 @@ import { independentReviewPrompt } from './independent-review.js';
 const protocol = 'native-agent/v1';
 const instructions = [
   '在管理只读沙盒用 "$CECELIA_MANAGEMENT_NODE" 调用 "$CECELIA_MANAGEMENT_ROOT" 下同版只读脚本。原件相对 "$CECELIA_MANAGEMENT_INPUTS" 目录，仅读取本单文件。禁止写盘或安装依赖。',
-  '逐条核对验收条件。合同要求缺证只报缺口时，用 evidence 列出实际审核发现和原件指针，保留缺失项与限制。没有实证不得宣称已发布、已应用或成本达标。'
+  '逐条核对本次活动的验收条件。区分完成核查和被查对象合格。没有实证不得宣称已发布、已应用或成本达标。'
 ].join('');
 const machine = 'us-mac-m4';
 const unavailable = 'transport_resource_unavailable';
@@ -165,7 +165,7 @@ export async function submitStudioActivity(child, envelope, options = {}) {
     remaining(deadline, signal);
     checkChild(child, envelope, options);
     const {task_id, run_id} = child;
-    const prompt=instructions+'\n\n'+child.prompt;
+    const prompt=instructions+'\n\n'+(options.review?child.prompt:activityInvocationPrompt(options.request,{management:true}));
     studio = await resolveStudio(envelope, {...options, deadline});
     const request = {protocol, action:'start', ...managementOwner, ...studio.source, access:managementAccess, skill_ids:[],
       task_id, run_id, request_nonce:randomUUID(), prompt, input_set:inputSet, input_digest:sha256(prompt),
