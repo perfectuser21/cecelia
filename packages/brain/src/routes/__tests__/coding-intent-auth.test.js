@@ -61,7 +61,10 @@ describe('自然语言编码任务 HTTP 鉴权', () => {
     expect(new Set(createTask.mock.calls.map(([value]) => value.source_id)).size).toBe(1);
   });
 
-  it.each(['只查原因', '不要执行', '先调查', '先给我看，不要直接修改', '先给我看', '不要直接修改', '先调查一下'])(
+  it.each([
+    '只查原因', '不要执行', '先调查', '先给我看，不要直接修改', '先给我看', '不要直接修改', '先调查一下',
+    '只看不改', '只要分析', '先调查下', '先调查问题',
+  ])(
     '已鉴权的写入口和聊天均遵守「%s」', async (limit) => {
       const prompt = '在仓库 perfectuser21/cecelia 修复 DEFINITION.md ' + limit;
       for (const path of endpoints) {
@@ -77,7 +80,7 @@ describe('自然语言编码任务 HTTP 鉴权', () => {
     },
   );
 
-  it.each(['', '先调查再修复', '先调查，再修复'])('明确授权修复并提供范围时允许派发 %s', async (suffix) => {
+  it.each(['', '先调查再修复', '先调查，再修复', '先调查问题再修复'])('明确授权修复并提供范围时允许派发 %s', async (suffix) => {
     const prompt = '在仓库 perfectuser21/cecelia 修复 DEFINITION.md ' + suffix;
     const response = await post('/intent/execute', { input: prompt.trim(), options: { mapScope: ['F1'] } })
       .set('X-Internal-Token', fixtureCredential);
