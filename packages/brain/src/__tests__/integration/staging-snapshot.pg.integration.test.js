@@ -62,7 +62,10 @@ if(kind==='source'){
  run('bash',a.slice(a.indexOf('sh')+1),{...e,DB_NAME:'cecelia',DB_HOST:'unused',DB_USER:'unused',DB_PASSWORD:e.PGPASSWORD});
 }
 if(a[0]==='inspect'){
- const f=a.at(-1);process.stdout.write(f.includes('.Id')?'e'.repeat(64):f.includes('staging.request')?e.SNAPSHOT_REQUEST:'admission-v1');process.exit(0);
+ const f=a.at(-1);
+ if(!f.includes('.Id') || !f.includes('"cecelia.staging"') || !f.includes('"cecelia.staging.request"'))process.exit(97);
+ process.stdout.write(['e'.repeat(64), JSON.stringify('admission-v1'), JSON.stringify(e.SNAPSHOT_REQUEST)].join(' '));
+ process.exit(0);
 }
 if(a[0]!=='exec')process.exit(99);
 const interactive=a[1]==='-i',at=interactive?3:2,args=a.slice(at);
