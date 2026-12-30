@@ -262,10 +262,19 @@ export function createDirectorApp({
         }).catch(() => recordFailure({ component: 'director_mcp', code: 'result_event_record_failed',
           task_id: args.task_id, recorded_at: new Date().toISOString() }));
       }
-      if (name !== 'get_task_result' || candidate?.repo !== 'perfectuser21/cecelia') return answer;
-      if (!answer.result.merge || !directorSha) return answer;
-      const delivery = { ...answer.result.merge, director_sha: directorSha,
-        ...(args.automation && { mode: 'authorized_automation' }) };
+      if (name !== 'get_task_result') return answer;
+      const historical = answer.result?.historical_delivery;
+      let delivery;
+      if (historical) {
+        if (historical.receipt) return answer;
+        if (args.automation || !/^[a-f0-9]{40}$/.test(directorSha ?? '')) throw new Error('历史投递版本不符');
+        const {proof_id, proof_sha256, pr_number, head_sha, merge_sha} = historical;
+        delivery = {mode:'historical_delivery', proof_id, proof_sha256, pr_number, head_sha, merge_sha, director_sha:directorSha};
+      } else {
+        if (candidate?.repo !== 'perfectuser21/cecelia' || !answer.result.merge || !directorSha) return answer;
+        delivery = { ...answer.result.merge, director_sha: directorSha,
+          ...(args.automation && { mode: 'authorized_automation' }) };
+      }
       const receipt_id = randomUUID();
       res.once('finish', () => {
         if (res.statusCode !== 200) return;

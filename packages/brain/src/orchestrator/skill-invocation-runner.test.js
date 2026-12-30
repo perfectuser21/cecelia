@@ -58,3 +58,33 @@ it('真实bridge修复交换写入记录，指导到下一turn，保留独立res
  expect(outcome.runtime.status).toBe('completed');expect(calls[1].guidance).toEqual(['按完成标准补齐!']);expect(events.some(e=>e.event_type==='COMMANDER_EXCHANGE'&&e.phase==='recovery'&&e.accepted)).toBe(true);
  expect(outcome.runtime.activities[0]).toMatchObject({rescued:true,skill_rescues:1,code_failures:0,commander_interventions:1});
 });
+
+it('未配置监督时只运行真实活动与独立检查，不唤醒旧监督或记为不可用',async()=>{
+ const events=[],checked=[];
+ const result=await runSkillInvocation(frozen(),'task','run',{executeSkill:response,
+  validator:async({activity})=>{checked.push(activity);return {verdict:'pass',evidence:['原件']};},
+  onEvent:event=>events.push(event)});
+ expect(result.receipt.outputs).toEqual({text:'input!!'});
+ expect(checked).toEqual(['first','second']);
+ expect(events.filter(e=>e.event_type==='ACTIVITY_FINISHED').map(e=>e.activity)).toEqual(checked);
+ expect(events.filter(e=>e.event_type.startsWith('COMMANDER_')).map(e=>[e.event_type,e.phase,e.error])).toEqual([]);
+ expect(result.runtime.activities.map(a=>a.commander_status)).toEqual(['disabled','disabled']);
+});
+
+it('未配置监督时保留执行故障和待复核状态',async()=>{
+ const events=[];
+ const result=await runSkillInvocation(frozen(),'task','run',{executeSkill:async()=>{throw Error('原件读取失败');},
+  onEvent:event=>events.push(event.event_type)});
+ expect(result.receipt).toBeNull();
+ expect(result.runtime.status).toBe('needs_review');
+ expect(result.runtime.activities).toHaveLength(1);
+ expect(result.runtime.activities[0].attempts[0].reason_code).toBe('原件读取失败');
+ expect(events).not.toContain('COMMANDER_UNAVAILABLE');
+});
+
+it('显式注入监督时唤醒异常仍向上传递并释放监督会话',async()=>{
+ const calls=[];
+ const commander={wake:async()=>{calls.push('wake');throw Error('原生监督唤醒失败');},sleep:async()=>{calls.push('sleep');}};
+ await expect(runSkillInvocation(frozen(),'task','run',{commander,executeSkill:async()=>calls.push('execute')})).rejects.toThrow('原生监督唤醒失败');
+ expect(calls).toEqual(['wake','sleep']);
+});

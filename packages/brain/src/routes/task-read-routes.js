@@ -176,6 +176,11 @@ export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOpt
       if (task.project_id && req.query.director_project === task.project_id && Object.keys(req.query).length === 1) {
         const exit = await verifiedDirectorManagedExit(pool, task, task.project_id);
         if (exit) task.managed_coding_exit = exit;
+        if ((exit && !exit.candidate_registered && task.payload?.director_request===true) || task.result?.historical_delivery) {
+          const {readHistoricalDelivery}=await import('../lib/historical-delivery.js');
+          const historical=await readHistoricalDelivery(pool,task);
+          if(historical)task.historical_delivery=historical;
+        }
         if (task.result?.ship_candidate) {
           const { directorMerge } = await import('../lib/director-delivery.js');
           const { readCompletionPr } = await import('../lib/task-completion-pr.js');

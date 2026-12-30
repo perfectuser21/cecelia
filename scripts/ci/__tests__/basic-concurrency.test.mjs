@@ -139,12 +139,25 @@ test('草稿转正式或改投 main 运行完整 CI，普通编辑不取消旧�
 });
 
 // job.if 是不带 ${{ }} 的原始表达式；always() 模拟 Actions 的状态函数。
-function jobRuns(job, github) {
+function jobRuns(job, github, needs = {}) {
   const expression = parsed.value.find('jobs').find(job).find('if').value;
   const always = {name: 'always', minArgs: 0, maxArgs: 0, call: () => new data.BooleanData(true)};
-  const ast = new Parser(new Lexer(expression).lex().tokens, ['github'], [always]).parse();
-  return new Evaluator(ast, context({github}), new Map([['always', always]])).evaluate().value;
+  const ast = new Parser(new Lexer(expression).lex().tokens, ['github', 'needs'], [always]).parse();
+  return new Evaluator(ast, context({github, needs}), new Map([['always', always]])).evaluate().value;
 }
+
+test('Brain 发布只接受主线 push 且必需检查成功', () => {
+  const push = mainRun('101');
+  const runs = (event, result) => jobRuns('brain-deploy', event, {'ci-passed': {result}});
+  assert.equal(runs(push, 'success'), true);
+  for (const result of ['failure', 'cancelled', 'skipped', undefined]) {
+    assert.equal(runs(push, result), false, String(result));
+  }
+  for (const event of [mainRun('102', 'workflow_dispatch'), mainRun('103', 'schedule'),
+    mainRun('104', 'pull_request'), {...push, ref:'refs/heads/release'}, {...push, ref:'refs/tags/main'}]) {
+    assert.equal(runs(event, 'success'), false, event.event_name + ' ' + event.ref);
+  }
+});
 
 for (const login of ['human', 'dependabot[bot]']) {
   for (const fields of [['title'], ['body'], ['title', 'body']]) test(`${login} 同次修改 base、${fields.join('、')} 运行全部必需检查`, () => {

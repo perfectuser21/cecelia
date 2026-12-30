@@ -181,3 +181,8 @@ it.each(['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol'].flatMap(model=>['medium','
   readOwners:async()=>({ok:true,ids:new Set(),runs:new Set()}),
   inspect:async()=>({...identity,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:1,signal:null})})).status).toBe('completed');
 });
+
+it('历史交付只经双决策、独立证据与现役 Director 新回执完成，保留失败运行',async()=>{
+ const {historicalDeliveryCase}=await import('../helpers/historical-delivery-case.js');
+ await historicalDeliveryCase(pool,await fixture());
+});
