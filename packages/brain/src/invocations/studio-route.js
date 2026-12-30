@@ -2,6 +2,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 
 // 无活跃 KR 时只扩大候选查询。路由收据、原受理事件和冻结发布在认领前另行核对。
 export const studioParentSql = `(t.task_type='research' AND t.parent_task_id IS NULL AND t.trigger_source='api'
+  AND (t.tenant_id IS NULL OR t.tenant_id='default')
   AND t.payload->>'tenant_id'='default' AND t.payload->'invocation_activity' IS NULL
   AND t.payload#>>'{invocation,envelope,mode}'='released'
   AND t.payload#>>'{invocation,envelope,tenant_id}'='default'
@@ -12,6 +13,7 @@ export function sameStudioParent(selected, task) {
   const p = task.payload;
   return task.id === selected.id && task.task_type === 'research'
     && task.trigger_source === 'api' && task.parent_task_id == null
+    && (task.tenant_id === null || task.tenant_id === 'default')
     && p?.tenant_id === 'default' && p.work_kind === 'research' && !Object.hasOwn(p, 'invocation_activity')
     && p.routing_receipt_id === selected.payload.routing_receipt_id
     && equal(p.invocation, selected.payload.invocation);
