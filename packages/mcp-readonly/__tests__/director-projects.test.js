@@ -250,8 +250,43 @@ it('编程目标模型参数限于获授权的模型和推理强度', () => {
   const schema = registry.submit_project_goal.inputSchema;
   const base = { project_id:id, request_id:'3f8aa758-e24f-4be1-b30a-2e8454dcc9af', kind:'coding',
     goal:'修复任务', title:'修复', confirm:'QUEUE_AND_EXECUTE' };
-  expect(schema.safeParse({ ...base, model:'gpt-6.1-terra', reasoning_effort:'xhigh', coding_task_type:'review' }).success).toBe(true);
-  for (const patch of [{model:'gpt-6-astra'}, {reasoning_effort:'high\nmodel=x'}, {kind:'planning',model:'gpt-6.1-terra'}, {coding_task_type:'unexpected'}]) {
+  for (const model of ['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol']) {
+    for (const reasoning_effort of ['medium','high','xhigh']) {
+      expect(schema.safeParse({...base,model,reasoning_effort,coding_task_type:'review'}).success,model).toBe(true);
+    }
+  }
+  for (const patch of [{model:'gpt-6-astra'},{model:'gpt-6.2-astra'},{reasoning_effort:'low'},{director_model_selection:{}}, {reasoning_effort:'high\nmodel=x'}, {kind:'planning',model:'gpt-6.1-terra'}, {coding_task_type:'unexpected'}]) {
     expect(schema.safeParse({ ...base, ...patch }).success).toBe(false);
   }
+});
+
+it('发布的派工工具列出已批准的模型与强度并保留单项显式选择', async () => {
+  const {Client}=await import('@modelcontextprotocol/sdk/client/index.js');
+  const {McpServer}=await import('@modelcontextprotocol/sdk/server/mcp.js');
+  const {InMemoryTransport}=await import('@modelcontextprotocol/sdk/inMemory.js');
+  const {registerManagement}=await import('../src/director-management.js');
+  const server=new McpServer({name:'director-test',version:'1'}),client=new Client({name:'caller',version:'1'});
+  const registry=managementTools({DIRECTOR_MANAGEMENT_READS:'1',DIRECTOR_AREA_ID:areaId,
+    CECELIA_INTERNAL_TOKEN:'isolated-test',DIRECTOR_INTAKE_WRITE:'1'});
+  registerManagement(server,{submit_project_goal:registry.submit_project_goal});
+  const [caller,receiver]=InMemoryTransport.createLinkedPair();
+  await server.connect(receiver);
+  const original=globalThis.fetch;
+  try {
+    await client.connect(caller);
+    const {tools:[tool]}=await client.listTools();
+    expect(tool.inputSchema.properties.model.enum).toEqual(['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol']);
+    expect(tool.inputSchema.properties.reasoning_effort.enum).toEqual(['medium','high','xhigh']);
+    expect(tool.description).toContain('所有编程类型（含 review）默认使用 gpt-6.1-terra 和 medium');
+    const input={project_id:id,request_id:'3f8aa758-e24f-4be1-b30a-2e8454dcc9af',kind:'coding',
+      goal:'审查变更',title:'独立评审',coding_task_type:'review',model:'gpt-6.1-sol'};
+    const calls=[];
+    globalThis.fetch=async(url,options)=>{
+      calls.push([url,JSON.parse(options.body)]);
+      return Response.json({outcome:'queued',reason:'submitted',task_id:id});
+    };
+    const reply=await client.callTool({name:tool.name,arguments:{...input,confirm:'QUEUE_AND_EXECUTE'}});
+    expect(reply.isError).not.toBe(true);
+    expect(calls).toEqual([['http://127.0.0.1:5221/api/brain/workflow-foundation/director/requests',{...input,area_id:areaId}]]);
+  } finally {globalThis.fetch=original;await client.close();await server.close();}
 });

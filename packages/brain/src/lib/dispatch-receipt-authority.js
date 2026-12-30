@@ -1,3 +1,4 @@
+import { matchesDirectorSelection } from './director-model-selection.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import {assertRouteSnapshotLaunchAuthority} from '../orchestrator/route-snapshot-authority.js';
 import {isRetiredDevelopmentTask} from './task-type-registry.js';
@@ -70,6 +71,8 @@ export async function assertHeadedQaRoute(db, task) {
 export function assertDispatchRoutingReceipt(task, receipt, {hasV2Run=false}={}) {
   if(isRetiredDevelopmentTask(task))throw Error('route_violation');
   const coding=task?.task_type==='dev'||task?.payload?.work_kind==='coding_mutation';
+  if(!coding && task?.task_type==='codex_dev'
+    && (task.payload?.director_request===true || receipt?.evidence?.director_model_selection!==undefined))throw Error('route_violation');
   if(!coding)return true;
   const headed=task.task_type==='dev';
   if(!receipt || receipt.id!==task.payload?.routing_receipt_id || receipt.task_id!==task.id
@@ -80,11 +83,7 @@ export function assertDispatchRoutingReceipt(task, receipt, {hasV2Run=false}={})
     || receipt.orchestrator!==(headed?'headed-session':'codex-bridge')
     || receipt.change_kind!==task.payload?.change_kind || receipt.repo!==task.payload?.repo
     || receipt.impact_contract_required!==headed)throw Error('route_violation');
-  if (receipt.evidence?.director_model_selection || Object.hasOwn(task.payload ?? {}, 'director_request_options')) {
-    const selection = receipt.evidence?.director_model_selection;
-    if (!selection || selection.model !== task.payload.model || selection.reasoning_effort !== task.payload.reasoning_effort
-      || selection.coding_task_type !== task.payload.coding_task_type) throw Error('route_violation');
-  }
+  if (!matchesDirectorSelection(task.payload, receipt.evidence?.director_model_selection)) throw Error('route_violation');
   const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
   if (receipt.repo === TOONFLOW.registry && !headed
     && (!matchesToonflowCodingPayload(task.payload) || receipt.evidence?.base_sha !== task.payload.base_sha

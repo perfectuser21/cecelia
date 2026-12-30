@@ -59,6 +59,8 @@ export async function verifyMachineAuthority(fixture) {
         [task_id, current_run_id, { coding_launch }]);
       return row;
     };
+    const {verifyModelPriority}=await import('./director-model-cases.js');
+    await verifyModelPriority(pool,env,send);
     const verify = task => machineAuthority(pool, task, env);
     const old = await create('未获授权的历史任务');
     for (const { id, author, topic, decision, reason } of decisions) {

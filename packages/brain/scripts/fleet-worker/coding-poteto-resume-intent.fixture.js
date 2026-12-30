@@ -9,9 +9,13 @@ import {fixture} from './coding-poteto.fixture.js';
 const git=(repo,...args)=>execFileSync('/usr/bin/git',['-C',repo,...args],{encoding:'utf8'}).trim();
 
 // Runs the fixed launcher against a local Git transport and isolated Brain/GitHub protocol fixture.
-export async function withLegacyRunnerIntent(consume,{review=false,reviewReplay=false,rebind=null,expectNoIntent=false,jobOverrides={},claimOwner='brain-tick-7',claimEpoch='2026-12-27T00:00:00.000Z',scopeOverride,brainHandler,gitFixture,prepare,onStarted,onStop,timeoutMs=20000}={}) {
+export async function withLegacyRunnerIntent(consume,{selection,review=false,reviewReplay=false,rebind=null,expectNoIntent=false,jobOverrides={},claimOwner='brain-tick-7',claimEpoch='2026-12-27T00:00:00.000Z',scopeOverride,brainHandler,gitFixture,prepare,onStarted,onStop,timeoutMs=20000}={}) {
  let captured;
- await fixture(async ({requestFile,release,options,modelOutput,worktrees,job,getBinding,setWorkspaceResume,setWorkspaceShipping,getHostResult,setHostStop})=>{
+ await fixture(async ({requestFile,release,options,modelOutput,worktrees,job,getBinding,setBinding,setModelSelection,setWorkspaceResume,setWorkspaceShipping,getHostResult,setHostStop})=>{
+  if(selection){
+    setModelSelection(selection);
+    setBinding({...getBinding(),...selection,director_request:true,director_request_options:{}});
+  }
   const filename=join(dirname(fileURLToPath(import.meta.url)),'coding-poteto.cjs'),legacy=new Module(filename);legacy.filename=filename;legacy.paths=Module._nodeModulePaths(dirname(filename));
   const original=execFileSync('git',['show','ecbcd50c:packages/brain/scripts/fleet-worker/coding-poteto.cjs'],{encoding:'utf8'}),needle="PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: home";
   assert(original.includes(needle));legacy._compile(original.replace(needle,`PATH: ${JSON.stringify(options.fixtureHostBin+':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin')}, HOME: home`),filename);

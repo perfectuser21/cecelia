@@ -1,3 +1,5 @@
+import { codingDefaults, directorOptions } from '../lib/director-model-selection.js';
+export { directorRequestOptions } from '../lib/director-model-selection.js';
 import { freezeDirectorScope } from './director-scope.js';
 import { f1ScopedBranch } from './director-f1-domains.js';
 import { isF1Request, isLegacyF1Request, resolveF1Scope } from './director-f1.js';
@@ -140,26 +142,11 @@ const requestFields = scope.extend({
 const requestSchema = z.discriminatedUnion('kind', [
   requestFields.extend({ kind: z.literal('workflow'), workflow_id: id }),
   requestFields.extend({ kind: z.literal('coding'), depends_on: id.array().max(10).default([]),
-    model: z.literal('gpt-6.1-terra').optional(), reasoning_effort: z.enum(['medium', 'high', 'xhigh']).optional(),
-    coding_task_type: z.enum(['general', 'feature', 'bug_fix', 'refactor', 'test', 'review', 'ci_followup']).optional() }),
+    ...directorOptions.shape }),
   requestFields.extend({ kind: z.literal('planning') }),
   requestFields.extend({ kind: z.literal('clarify') }),
 ]);
 
-const effortConfig = z.partialRecord(z.enum(['general', 'feature', 'bug_fix', 'refactor', 'test', 'review', 'ci_followup']),
-  z.enum(['medium', 'high', 'xhigh']));
-function codingEffort(env, request) {
-  try { return effortConfig.parse(JSON.parse(env.DIRECTOR_CODING_REASONING_BY_TYPE ?? '{}'))[request.coding_task_type ?? 'general'] ?? 'medium'; }
-  catch { throw Object.assign(new Error('director_coding_effort_invalid'), { code: 'director_coding_effort_invalid' }); }
-}
-const optionSchema = z.strictObject({ model: z.literal('gpt-6.1-terra').optional(),
-  reasoning_effort: z.enum(['medium', 'high', 'xhigh']).optional(),
-  coding_task_type: z.enum(['general', 'feature', 'bug_fix', 'refactor', 'test', 'review', 'ci_followup']).optional() });
-export function directorRequestOptions(payload) {
-  const parsed = optionSchema.safeParse(payload?.director_request_options ?? {});
-  if (!parsed.success || Object.entries(parsed.data).some(([key, value]) => payload[key] !== value)) return null;
-  return parsed.data;
-}
 const unavailable = reason => ({ outcome: 'unavailable', reason });
 const sourceId = ({ area_id, project_id, request_id }) => `director:${area_id}:${project_id}:${request_id}`;
 
@@ -250,7 +237,8 @@ export function directorCodingRoutingRequest(request, grant, context, directorSc
     requested_task_type: 'codex_dev', declared_change_kind: 'capability_change', mutation_intent: 'write',
     repo_hint: 'https://github.com/perfectuser21/cecelia', map_scope_hint: [resolved.map_node],
     metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on,
-      model: request.model ?? 'gpt-6.1-terra', reasoning_effort: request.reasoning_effort ?? context.defaultEffort ?? 'medium',
+      model: request.model ?? context.defaultModel ?? 'gpt-6.1-terra',
+      reasoning_effort: request.reasoning_effort ?? context.defaultEffort ?? 'medium',
       coding_task_type: request.coding_task_type ?? 'general',
       director_request_options: Object.fromEntries(['model', 'reasoning_effort', 'coding_task_type']
         .filter(key => request[key] !== undefined).map(key => [key, request[key]])),
@@ -352,7 +340,7 @@ export async function directorRequest(pool, raw, env = process.env) {
     if (matches.rowCount) return unavailable('request_conflict');
     const context = {
       sourceId: sourceId(request), goal,
-      ...(request.kind === 'coding' ? { defaultEffort: codingEffort(env, request) } : {}),
+      ...(request.kind === 'coding' ? codingDefaults(env, request) : {}),
       task: { project_id, area_id, trigger_source: 'manual' },
       metadata: { director_request_id: request_id, director_request_hash: hash },
     };

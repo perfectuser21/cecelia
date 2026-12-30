@@ -47,7 +47,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
   let currentRunId=job.run_id, workspaceResume=null, resumeReads=0, hostCandidate=null, hostStop=false;
   let hostPermit=null,hostCompletion=null,completionReads=0,permitReads=0,reviewWrites=0,rebindWrites=0,oldHostCandidate=null;
   const hostPr=join(root,'host-pr.json'),hostMerged=join(root,'host-merged'),hostCalls=join(root,'host-calls');
-  let scopeAuthority = true, scopedAuthority = null;
+  let scopeAuthority = true, scopedAuthority = null, modelSelection;
   let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: claimOwner };
   let binding = { base_repo: job.repo, branch: job.branch };
   if (hostShipping) Object.assign(binding, { model: 'gpt-6.1-terra', reasoning_effort: 'medium' });
@@ -73,7 +73,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
 
     if(hostShipping&&req.url.includes('managed-pr-review-permit')){if(!hostReview||!done()||hostCompletion){res.writeHead(204);return res.end();}permitReads++;
       const p=workspaceResume.pr,c=hostCandidate,report=Buffer.from('原生子线程独立报告'),sha=sum(report),file=join(runDir,`.managed-pr-review-${sha}.txt`),sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;
-      if(!hostPermit){writeFileSync(file,report,{mode:0o400});hostPermit={schema_version:'managed-pr-review-permit/v1',permit_id:randomUUID(),task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,repo:job.repo,branch:job.branch,pr_number:p.number,pr_url:p.url,head_sha:p.head,main_sha:p.main,old_candidate_sha256:sum(JSON.stringify(sort(c))),report_sha256:sha,verifier:'independent',thread_id:randomUUID(),parent_thread_id:randomUUID(),depth:1,agent_path:'/root/review',model:'gpt-6.1-terra',effort:'medium',turn_context_sha256:'c'.repeat(64),criteria:codingReceipt(job.task_id).coding_pathway_selection.acceptance,verdict:'PASS',expires_at:new Date(Date.now()+600000).toISOString()};}
+      if(!hostPermit){writeFileSync(file,report,{mode:0o400});hostPermit={schema_version:'managed-pr-review-permit/v1',permit_id:randomUUID(),task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,repo:job.repo,branch:job.branch,pr_number:p.number,pr_url:p.url,head_sha:p.head,main_sha:p.main,old_candidate_sha256:sum(JSON.stringify(sort(c))),report_sha256:sha,verifier:'independent',thread_id:randomUUID(),parent_thread_id:randomUUID(),depth:1,agent_path:'/root/review',model:binding.model,effort:binding.reasoning_effort,turn_context_sha256:'c'.repeat(64),criteria:codingReceipt(job.task_id).coding_pathway_selection.acceptance,verdict:'PASS',expires_at:new Date(Date.now()+600000).toISOString()};}
       res.setHeader('content-type','application/json');return res.end(JSON.stringify(hostPermit));}
 
     if(hostShipping&&req.url.includes('managed-pr-candidate-capability')){const p=workspaceResume.pr,c=hostCandidate,sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;res.setHeader('content-type','application/json');return res.end(JSON.stringify({schema_version:'managed-candidate-patch/v1',task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,candidate:c?.current_run_id===job.run_id?{repo:job.repo,branch:job.branch,pr_number:p.number,pr_url:p.url,head_sha:p.head,main_sha:p.main,pr_base_sha:p.main,candidate_sha256:sum(JSON.stringify(sort(c)))}:null,...(hostRebind?{candidate_rebind:c?.current_run_id!==job.run_id&&hostRebind!=='denied'?{schema_version:'managed-candidate-rebind/v1',old_run_id:c.current_run_id,old_candidate_sha256:sum(JSON.stringify(sort(c))),head_sha:hostRebind==='drift'?'f'.repeat(40):p.head,main_sha:p.main}:null}: {})}));}
@@ -102,7 +102,7 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
     }
     res.end(JSON.stringify({id:job.task_id, status:hostShipping?'in_progress':done()?'completed':'in_progress', ...(hostShipping?{claimed_at:'2026-12-27T00:00:00.000Z',
         managed_delivery:{execution_authority:{state:'observed_running',run_id:currentRunId,claimer:task.claimed_by,claim_epoch:workspaceResume?.claim_epoch}}}:{}), ...task,
-      ...(scopeAuthority ? {director_scope_authority:{run_id:currentRunId,scope:scopedAuthority}} : {}),
+      ...(scopeAuthority ? {director_scope_authority:{run_id:currentRunId,scope:scopedAuthority,model_selection:modelSelection}} : {}),
       payload:{current_run_id:currentRunId,...binding,...(hostStop?{stop_requested:true}:{})}, description:'保留原任务执行',
       result}));
   });
@@ -288,7 +288,7 @@ const runnerSkillRoot = usedDev && require('node:path').dirname(require('node:pa
 const chosen = runnerSkillRoot && ${JSON.stringify(skillFiles)}.map(file => {
   try { return require('node:fs').readFileSync(runnerSkillRoot+'/'+file,'utf8'); } catch { return null; }
 });
-const report = { chosen, cwd:process.cwd(), args, credentialsForwarded:!!process.env.OPENAI_API_KEY,
+const report = { model:process.env.CODEX_MODEL, effort:process.env.CODEX_REASONING_EFFORT, chosen, cwd:process.cwd(), args, credentialsForwarded:!!process.env.OPENAI_API_KEY,
   githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential', gitHelper:process.env.GIT_CONFIG_VALUE_1,
   shellGithubAuthorized:env.GH_TOKEN==='fixture-github-credential', unrelatedForwarded:!!process.env.UNRELATED_SECRET,
   workspaceManaged:process.env.POTETO_WORKSPACE_MANAGED, skillsSource, bootstrapStatus:bootstrap?.status };
@@ -319,6 +319,7 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
         const report='earlier independent review',sha=sum(report),file=join(runDir,'..',value.old_run_id,'.managed-pr-review-'+sha+'.txt');
         if(hostRebind==='allowed')writeFileSync(file,report,{mode:0o400});
         const criteria=codingReceipt(job.task_id).coding_pathway_selection.acceptance;hostCandidate={schema_version:1,stage:'candidate',task_id:job.task_id,current_run_id:value.old_run_id,actor:task.claimed_by,repo:job.repo,branch:job.branch,pr_number:value.pr.number,pr_url:value.pr.url,head_sha:value.pr.head,pr_state:'OPEN',merged:false,recorded_at:'2026-12-27T00:00:00Z',facts:['native subagent review'],evidence:[{path:file,sha256:sha,command:'native subagent review',result:'PASS',verifier:'independent',head_sha:value.pr.head,base_sha:value.pr.main}],dod_evidence:Object.fromEntries(criteria.map(k=>[k,sha]))};if(hostRebind==='unreviewed'){hostCandidate.facts=['已核对 PR'];hostCandidate.evidence=[{path:'/isolated/pr.json',sha256:'e'.repeat(64),command:'gh pr view',result:'OBSERVED'}];hostCandidate.dod_evidence={};}oldHostCandidate=structuredClone(hostCandidate);} }, setHostStop(){hostStop=true;}, getHostResult(){const turnFile=join(runDir,'host-model-turns');return {candidate:hostCandidate,oldCandidate:oldHostCandidate,rebindWrites,completion:hostCompletion,completionReads,permitReads,reviewWrites,modelTurns:existsSync(turnFile)?Number(readFileSync(turnFile,'utf8')):0,merged:existsSync(hostMerged),calls:existsSync(hostCalls)?readFileSync(hostCalls,'utf8').trim().split('\n').length:0};}, getResumeReads() { return resumeReads; },
+      setModelSelection(value) { modelSelection = value; },
       setScopeAuthority(value) { scopeAuthority = value; },
       setPilot(value) {
         const profile = JSON.parse(readFileSync(profileFile, 'utf8'));

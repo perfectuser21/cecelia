@@ -323,7 +323,7 @@ echo "   ProjectRoot: $PROJECT_ROOT"
 RETRY_COUNT=0
 F1_SCOPE_FIXED=""
 KNOWN_PR=false
-BOUND_MODEL_SELECTION=""
+BOUND_MODEL_SELECTION="${POTETO_EXPECTED_SELECTION:-}"
 if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
     finish_verified_task
 fi
@@ -339,7 +339,7 @@ while true; do
             selection=$(jq -er --arg model 'gpt-6.1-terra' --arg effort "$CODEX_REASONING_EFFORT" '
               [(.payload | if has("model") then .model else $model end),
                (.payload | if has("reasoning_effort") then .reasoning_effort else $effort end)] |
-              select(.[0] == "gpt-6.1-terra" and (.[1] | IN("medium", "high", "xhigh"))) | @tsv
+              select((.[0] | IN("gpt-6.1-terra","gpt-6.1-sol","gpt-6.2-sol")) and (.[1] | IN("medium", "high", "xhigh"))) | @tsv
             ' <<< "$TASK_SNAPSHOT") || { echo "coding_managed_model_selection_invalid" >&2; exit 1; }
             if [[ -n "$BOUND_MODEL_SELECTION" && "$selection" != "$BOUND_MODEL_SELECTION" ]]; then
                 echo "coding_managed_model_selection_changed" >&2
@@ -347,7 +347,7 @@ while true; do
             fi
             BOUND_MODEL_SELECTION="$selection"
             IFS=$'\t' read -r CODEX_MODEL CODEX_REASONING_EFFORT <<< "$selection"
-            export CODEX_REASONING_EFFORT
+            export CODEX_MODEL CODEX_REASONING_EFFORT
             if ! require_managed_model_hook; then
                 echo "coding_managed_hook_unavailable" >&2
                 exit 1

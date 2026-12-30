@@ -3,7 +3,7 @@ import crypto from 'node:crypto';import fs from 'node:fs';import os from 'node:o
 import {attachManagedReview} from '../../coding-workflow/lib/codex-auth.mjs';
 const task='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',run='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',epoch='2026-12-27 12:34:56.123456+00',head='a'.repeat(40),main='b'.repeat(40),repo='perfectuser21/cecelia',url=`https://github.com/${repo}/pull/42`,criterion='真实独立验收';
 const sorted=x=>Array.isArray(x)?x.map(sorted):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sorted(x[k])])):x,hash=x=>crypto.createHash('sha256').update(JSON.stringify(sorted(x))).digest('hex');
-async function fixture(kind,{model='gpt-6.1-terra',effort='medium',permitModel=model,permitEffort=effort}={}){
+async function fixture(kind,{model='gpt-6.1-terra',effort='medium',permitModel=model,permitEffort=effort,expectedSelection}={}){
  const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'review-')),dir=path.join(root,task,run),turn=path.join(dir,'.shipping-turn.test');fs.mkdirSync(turn,{recursive:true,mode:0o700});
  const report=Buffer.from('operator verified report'),digest=crypto.createHash('sha256').update(report).digest('hex'),reportPath=path.join(dir,`.managed-pr-review-${digest}.txt`);if(kind==='symlink'){const target=path.join(dir,'target');fs.writeFileSync(target,report,{mode:0o400});fs.symlinkSync(target,reportPath);}else fs.writeFileSync(reportPath,kind==='bad report'?'tampered':report,{mode:0o400});
  let candidate={task_id:task,current_run_id:run,actor:'worker',repo,branch:'cp-test',pr_number:42,pr_url:url,head_sha:head,pr_state:'OPEN',merged:false,recorded_at:'old',facts:['original'],evidence:[],dod_evidence:{}};let writes=0,completionReads=0;
@@ -20,7 +20,7 @@ async function fixture(kind,{model='gpt-6.1-terra',effort='medium',permitModel=m
     model:kind==='unbound model'?undefined:model,
     reasoning_effort:kind==='unbound effort'?undefined:kind==='selection drift'&&completionReads>0?'high':effort,...((kind==='stop'&&completionReads>0)||kind==='reuse stop'?{stop_requested:true}:{})},result:{ship_candidate:candidate,coding_pathway_selection:{acceptance:[criterion]}}}));});await new Promise(r=>server.listen(0,'127.0.0.1',r));
  let result,error,repeatedError,markerMode,pending;
- try{const args={output,root,api:`http://127.0.0.1:${server.address().port}`,taskId:task,runId:run,owner:'worker',trusted,waitBudgetMs:kind==='no permit'?200:3000,pollMs:30};result=await attachManagedReview(args);if(kind==='reuse'){try{await attachManagedReview(args);}catch(e){repeatedError=e.message;}}}catch(e){error=e.message;}finally{
+ try{const args={output,root,api:`http://127.0.0.1:${server.address().port}`,taskId:task,runId:run,owner:'worker',trusted,expectedSelection,waitBudgetMs:kind==='no permit'?200:3000,pollMs:30};result=await attachManagedReview(args);if(kind==='reuse'){try{await attachManagedReview(args);}catch(e){repeatedError=e.message;}}}catch(e){error=e.message;}finally{
  const receipt=path.join(dir,`.managed-review-request-${hash(candidate)}.json`);
  if(fs.existsSync(receipt))pending={...JSON.parse(fs.readFileSync(receipt,'utf8')),mode:fs.statSync(receipt).mode&0o777};
  const marker=path.join(dir,`.managed-pr-review-reused-${hash(candidate)}`);if(fs.existsSync(marker)&&!fs.lstatSync(marker).isSymbolicLink())markerMode=fs.statSync(marker).mode&0o777;await new Promise(r=>server.close(r));fs.rmSync(root,{recursive:true,force:true});}return {result,error,writes,repeatedError,completionReads,markerMode,pending};
@@ -42,6 +42,8 @@ test.each(['medium','high','xhigh'])('受信许可与本次服务端选择一致
  expect(r.result?.status).toBe('review_attached');expect(r.writes).toBe(1);
 });
 test.each([
+ ['drift before first read',{expectedSelection:{model:'gpt-6.2-sol',effort:'high'}}],
+ ['different allowed model',{model:'gpt-6.2-sol',permitModel:'gpt-6.1-sol'}],
  ['unbound model',{}],['unbound effort',{}],['selection drift',{}],
  ['reuse unbound',{effort:null}],['reuse drift selection',{model:'invalid'}],
  ['different effort',{effort:'high',permitEffort:'medium'}],
@@ -58,4 +60,9 @@ test('只有已请求且未获许可时才留下当前运行待审批记录',asy
  expect(waiting.pending).toEqual({task_id:task,run_id:run,candidate_sha256:expect.stringMatching(/^[a-f0-9]{64}$/),mode:0o600});
  expect(waiting.writes).toBe(0);
  for(const kind of ['reuse','lost','bad report','stop'])expect((await fixture(kind)).pending).toBeUndefined();
+});
+
+test.each(['gpt-6.1-sol','gpt-6.2-sol'])('宿主核验 %s 同模型许可和原件后录证',async model=>{
+ const r=await fixture('bound',{model,effort:'high',expectedSelection:{model,effort:'high'}});
+ expect(r.result?.status).toBe('review_attached');expect(r.writes).toBe(1);
 });

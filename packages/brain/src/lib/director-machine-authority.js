@@ -1,3 +1,4 @@
+import { matchesDirectorSelection } from './director-model-selection.js';
 import { isDeepStrictEqual } from 'node:util';
 import { binding } from './managed-coding-exit-identity.js';
 import { z } from 'zod';
@@ -43,8 +44,7 @@ export async function machineAuthority(db, task, env = process.env) {
     || p.base_sha !== evidence.base_sha || p.base_ref !== evidence.base_ref
     || !isDeepStrictEqual(evidence.director_coding_scope, p.director_coding_scope)) return null;
 
-  if ((evidence.director_model_selection || Object.hasOwn(p, 'director_request_options')) && (!evidence.director_model_selection
-    || ['model', 'reasoning_effort', 'coding_task_type'].some(key => evidence.director_model_selection[key] !== p[key]))) return null;
+  if (!matchesDirectorSelection(p, evidence.director_model_selection)) return null;
   const options = directorRequestOptions(p);
   if (!options) return null;
   const request = { kind: 'coding', area_id, project_id, request_id, title, goal, depends_on: frozen.depends_on, ...options };

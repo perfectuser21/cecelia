@@ -1,4 +1,4 @@
-import {directorRequestOptions} from '../workflow-foundation/director.js';
+import { approvedReviewModel, matchesDirectorSelection } from './director-model-selection.js';
 
 export async function readReviewRoute(db,taskId) {
  const {rows}=await db.query(`SELECT t.payload,r.evidence->'director_model_selection' AS selection
@@ -10,9 +10,7 @@ export async function readReviewRoute(db,taskId) {
    AND NOT EXISTS(SELECT 1 FROM work_routing_receipts n WHERE n.supersedes_receipt_id=r.id)
   FOR SHARE OF r`,[taskId]);
  const {payload,selection}=rows[0]??{};
- if(rows.length!==1||!selection||!directorRequestOptions(payload)
-  ||!directorRequestOptions({...payload,director_request_options:selection})
-  ||!['model','reasoning_effort','coding_task_type'].every(key=>typeof selection[key]==='string'&&selection[key]===payload[key]))return null;
+ if(rows.length!==1||!selection||!matchesDirectorSelection(payload,selection))return null;
  return {route_id:payload.routing_receipt_id,...selection};
 }
 
@@ -25,7 +23,7 @@ export function validOperatorReview(review,input,identity) {
   &&Number.isSafeInteger(review.depth)&&review.depth>=1&&review.depth<=32
   &&typeof review.agent_path==='string'&&review.agent_path.startsWith('/root/')&&review.agent_path.length<=206
   &&!review.agent_path.includes('..')&&!/[\r\n\0]/.test(review.agent_path)
-  &&typeof review.model==='string'&&Boolean(review.model.trim())&&review.model.length<=128&&['low','medium','high','xhigh'].includes(review.effort)
+  &&approvedReviewModel(review)
   &&typeof review.verifier==='string'&&Boolean(review.verifier.trim())&&review.verifier===review.verifier.trim()
   &&review.verifier.length<=128&&review.verifier!==input.claimer.trim()
   &&['PASS','PASS+NOTES'].includes(review.verdict)&&/^[a-f0-9]{64}$/.test(review.report_sha256??'')

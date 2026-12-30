@@ -64,3 +64,12 @@ it.each(['denied','drift'])('旧 launcher 拒绝跨运行重绑 %s 且不启动�
 it('旧 launcher 重绑未评候选后仍申请独评，再由新运行生成意图',async()=>{
  await withLegacyRunnerIntent(async({intent,getHostResult,job,oldRun})=>{const r=getHostResult();expect(r.rebindWrites).toBe(1);expect(r.reviewWrites).toBe(1);expect(r.oldCandidate.current_run_id).toBe(oldRun);expect(r.oldCandidate.dod_evidence).toEqual({});expect(r.candidate.current_run_id).toBe(job.run_id);expect(r.candidate.evidence[0]).toEqual(r.oldCandidate.evidence[0]);expect(Object.keys(r.candidate.dod_evidence).length).toBeGreaterThan(0);expect(intent.run_id).toBe(job.run_id);},{review:true,rebind:'unreviewed'});
 },30000);
+
+test('旧启动器接续 Sol，用相同选择完成独验许可、原件和候选核验',async()=>{
+ const selection={model:'gpt-6.2-sol',reasoning_effort:'high',coding_task_type:'review'};
+ await withLegacyRunnerIntent(async({runRoot,getHostResult})=>{
+   expect(fs.readFileSync(runRoot+'/host-model-turns-0','utf8')).toContain('model=gpt-6.2-sol、reasoning_effort=high');
+   expect(getHostResult().reviewWrites).toBe(1);
+   expect(fs.readFileSync(runRoot+'/host-model-turns-1','utf8')).toContain('"state":"consumed"');
+ },{review:true,selection});
+},30000);
