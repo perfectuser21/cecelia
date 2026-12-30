@@ -32,7 +32,7 @@ function fixture() {
   const comment = {id:2,author_association:'OWNER',user:{login:'perfectuser21'},issue_url:`https://api.github.com/repos/${name}/issues/1`,
     html_url:prUrl+'#issuecomment-2',created_at:timestamp(2),updated_at:timestamp(2),
     body:'**PASS · 独立 Codex 验收**\n- 基线 `'+main+'`，候选 `'+head+'`。对照原候选 `'+original+'`，两版补丁的 `git patch-id --stable` 均为 `'+patchId+'`。'};
-  const commit = (sha,...parents) => ({sha,tree:{sha:tree},parents:parents.map(sha=>({sha}))});
+  const commit = (sha,...parents) => ({sha,committer:{date:timestamp(1)},tree:{sha:tree},parents:parents.map(sha=>({sha}))});
   const compare = (a,b) => ({status:'ahead',base_commit:{sha:a},merge_base_commit:{sha:a},commits:[{sha:b}],total_commits:1,
     files:paths.map(filename=>({filename,sha:blob(result),status:'modified',patch,additions:1,deletions:1}))});
   const old = compare(base,original), fresh = compare(main,head);
@@ -53,7 +53,7 @@ function fixture() {
   data['actions/jobs/416/logs'] = `${timestamp(8)} Director 已核对运行版本 ${merge}，主线目标 ${merge}，Brain ${merge}\n`;
   for (const path of paths) data[`contents/${path}?ref=${main}`] = {type:'file',path,sha:blob(prior),encoding:'base64',content:Buffer.from(prior).toString('base64')};
   const gh = async (path,format) => {
-    if(format==='diff') return diff;
+    if(format==='diff') return data[path].diff ?? diff;
     if(!Object.hasOwn(data,path)) throw Error('unexpected path '+path);
     return data[path];
   };
@@ -77,7 +77,17 @@ it.each([
   ['额外文件',({fresh})=>fresh.files.push(fresh.files[0])],
   ['重命名',({old})=>{old.files[0].status='renamed';}],
   ['空白被改',({fresh})=>{fresh.files[0].patch+=' ';}],
-  ['上下文被改',({fresh})=>{fresh.files[0].patch=patch.replace('context','changed');}],
+  ['同补丁标识下的上下文空白漂移',({fresh})=>{fresh.diff=diff.replace(' context','  context');}],
+  ['同补丁标识下的增行空白漂移',({fresh})=>{
+    fresh.files[0].patch=patch+' ';
+    fresh.diff=diff.replace('+after','+after ');
+  }],
+  ['新候选完整文件与重放不符',({fresh})=>{
+    const different=blob(result+'unexpected');
+    fresh.diff=diff.replace(blob(result).slice(0,10),different.slice(0,10));
+    fresh.files[0].sha=different;
+  }],
+  ['新基线原件被替换',({data})=>{data[`contents/${paths[0]}?ref=${main}`].content='YQ==';}],
   ['新候选内容不符',({fresh})=>{fresh.files[0].sha=base;}],
   ['原评论编辑',({comment})=>{comment.updated_at=timestamp(3);}],
   ['异单评论',({comment})=>{comment.issue_url+='2';}],
@@ -92,4 +102,14 @@ it.each([
 ])('拒绝%s',async(_,change)=>{
   const f=fixture(); change(f);
   await expect(verifyHistoricalGithub(input,f.gh)).rejects.toThrow('HISTORICAL_GITHUB_UNCONFIRMED');
+});
+
+it('输入越界时在发出 GitHub 请求前拒绝', async()=>{
+  let calls=0;
+  const gh=async()=>{calls++;};
+  for(const override of [{pr_number:'1'},{base_sha:'../main'},{paths:[...paths.slice(1),'../a']},
+    {branch:'main'},{ci_run_id:-1},{deploy_run_id:3},{paths:paths.slice(1)}]) {
+    await expect(verifyHistoricalGithub({...input,...override},gh)).rejects.toThrow('HISTORICAL_GITHUB_UNCONFIRMED');
+  }
+  expect(calls).toBe(0);
 });
