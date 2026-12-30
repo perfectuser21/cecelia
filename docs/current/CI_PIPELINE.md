@@ -72,3 +72,13 @@ node scripts/ci/run-basic-check.mjs scripts
 node scripts/ci/run-basic-check.mjs dashboard
 node scripts/ci/run-basic-check.mjs brain-unit 1
 ```
+
+### 纯测试变更的发布认证
+
+在已提交的干净候选上，现有 `node scripts/facts-check.mjs` 会核对测试认证摘要。它只读 Git 树，不授权跳过发布。发现漂移时，由本次 P-Stack 执行者在当前 PR 内复核，无需另开审批或单独发版。
+
+1. 用 `git log -1 -- scripts/ci/brain-deploy-certification.json` 找到上次认证，确认其测试摘要与当时的树匹配。比较此后至提示中 HEAD 的全部差异，包括合入的主线。历史不全或来源不明时保留全量部署。
+2. 对照预检中的 TESTS，核实四个文件仍由必需 scripts 检查执行。检查镜像、宿主挂载、动态读文件、发布脚本、Director 和工作流是否开始使用这些测试内容。若有新依赖或无法确认，保留旧摘要并走全量部署。
+3. 仅在本次已有需要全量部署的改动且复核通过时，将候选摘要写入同一 PR 的 `scripts/ci/brain-deploy-certification.json` 的 `test_consumer_tree_sha256`，保留其他字段，提交后重跑事实检查并在 PR 说明复核范围。候选或基线变化时复核新增差异。纯测试 PR 不更新证书。
+
+证书变更本身走全量发布。后续仅四个文件范围内的变更，仍须现役与目标证书一致、其余树完全相同、主线检查通过，并取得两次稳定的原生业务和健康回执。

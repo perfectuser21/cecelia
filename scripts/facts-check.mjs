@@ -307,6 +307,18 @@ if (Number(selfcheckVersion) <= Number(highestMigration)) {
   console.log(`  ✗ selfcheck_version_sync: selfcheck.js 地板='${selfcheckVersion}' 超过最高 migration='${highestMigration}' — 不应指向不存在的 migration`);
 }
 
+// 此处只报告候选漂移。原生发布预检仍须独立核对双端证书和业务回执。
+try {
+  const { reviewTestDigest } = await import('./ci/brain-deploy-preflight.mjs');
+  const { head, digest, matches } = reviewTestDigest(ROOT);
+  if (matches) console.log('  测试认证摘要一致 ' + head);
+  else console.warn('  测试认证已漂移 ' + head + '，按 docs/current/CI_PIPELINE.md 复核消费者。候选 test_consumer_tree_sha256=' + digest);
+} catch (error) {
+  console.warn(error.message === 'uncommitted'
+    ? '  有未提交改动，提交后复核测试认证。'
+    : '  无法核对测试认证，未提供候选摘要。');
+}
+
 // ── Final result ──────────────────────────────────────────────
 const hasFailure = factsFailure || integrityFailure;
 if (hasFailure) {
