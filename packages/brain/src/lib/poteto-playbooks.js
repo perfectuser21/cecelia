@@ -66,8 +66,20 @@ export function nativeCompletionError(result, delivery) {
   return null;
 }
 
-export function nativeMutationError(task, patch, status) {
+export function assessNativeCompletion(task, delivery) {
+  return nativeCompletionError(task.result, delivery) ?? delivery ?? {
+    code:'NATIVE_DELIVERY_EVIDENCE_REQUIRED',
+    error:'请先在原单 result 中核对 actor、facts、pr_url、head_sha，并在 result.evidence 记录同一候选的独立实跑证据',
+  };
+}
+
+export function nativeMutationError(task, patch, status, readDelivery) {
   if (!ordinaryHeadedTask(task)) return null;
+  if (status === 'completed' && task.status !== status) {
+    const failure = nativeCompletionError(task.result, readDelivery(task));
+    if (failure) return failure;
+  }
+  if (!patch) return null;
   const changed = key => Object.hasOwn(patch,key) && !isDeepStrictEqual(task.result?.[key],patch[key]);
   if (status === 'completed' || task.status === 'completed') {
     if (['actor','facts','evidence','head_sha','pr_url',...priorDelivery].some(changed))

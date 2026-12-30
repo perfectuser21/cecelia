@@ -80,7 +80,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       `SELECT id, status, claimed_by, executor_kind, task_type, title, description, project_id, area_id,
               payload->>'orchestrator' AS orchestrator,
               payload->>'review_required' AS review_required_raw,
-              review_status, pr_url, pr_merged_at, payload, result, summary
+              review_status, pr_url, pr_merged_at, payload, result
        FROM tasks WHERE id = $1`,
       [task_id]
     );
