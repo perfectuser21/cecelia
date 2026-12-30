@@ -15,7 +15,10 @@ export async function historicalDeliveryCase(pool,{input,identity}) {
  const closure='仅原单 '+task_id+'，perfectuser21/cecelia #42，按 '+scope_decision_id+' 已授权范围，核对 7 文件。';
  const hash=text=>createHash('sha256').update('授权\n'+text+'\n证据').digest('hex');
  vi.doMock('../../lib/historical-decision-pins.js',()=>({scopeDigest:hash(scope),deliveryDigest:hash(closure)}));
- await pool.query(`CREATE TABLE projects(id uuid PRIMARY KEY,area_id uuid);CREATE TABLE decisions(id uuid PRIMARY KEY,topic text,decision text,reason text,status text,made_by text,author text,superseded_by uuid);
+ await pool.query(`CREATE TABLE harness_gaps(source_task_id uuid,status text);
+   CREATE TABLE harness_gap_dependencies(source_task_id uuid,status text);
+   CREATE TABLE task_dependencies(from_task_id uuid,edge_type text,status text);
+   CREATE TABLE projects(id uuid PRIMARY KEY,area_id uuid);CREATE TABLE decisions(id uuid PRIMARY KEY,topic text,decision text,reason text,status text,made_by text,author text,superseded_by uuid);
    ALTER TABLE work_routing_receipts ADD pipeline text DEFAULT 'agent_development',ADD anchor_generation int DEFAULT 1,ADD created_at timestamptz DEFAULT now(),
      ADD router_version text DEFAULT 'work-router-v1',ADD change_kind text DEFAULT 'capability_change',
      ADD impact_contract_required boolean DEFAULT false,ADD map_scope jsonb DEFAULT '["F1"]',
@@ -37,20 +40,24 @@ export async function historicalDeliveryCase(pool,{input,identity}) {
  await pool.query(`UPDATE work_routing_receipts SET canonical_task_type='dev',work_kind='coding_mutation',repo='cecelia',
    orchestrator='headed-session',impact_contract_required=true,pipeline='headed_development',evidence='{"branch":"cp-verify"}' WHERE task_id=$1`,[authority_id]);
  const body={task_id,run_id,authority_id,authority_epoch,authority_claimer,scope_decision_id,delivery_decision_id,comment_id:1,ci_run_id:2,deploy_run_id:3};
- const inspect=async()=>({...identity,status:'exited',schema_version:'fleet-coding-inspect/v1',exit_code:1,signal:null});
+ const inspect=async({shippingRead})=>{
+  expect(shippingRead).toBe(true);
+  return {...identity,status:'exited',schema_version:'fleet-coding-inspect/v1',exit_code:1,signal:null};
+ };
  const owners={ok:true,ids:new Set(),runs:new Set()};
  const version='c'.repeat(40),head_sha='d'.repeat(40),merge_sha='e'.repeat(40),invocation='1'.repeat(32);
- let events=[],drift=false;
+ let events=[],restarted=false,drift=false,stopDuringCheck=false;
  const verifyGithub=vi.fn(async params=>{
   expect(params).toEqual({pr_number:42,branch:'cp-no-change',base_sha:'a'.repeat(40),original_sha,paths,comment_id:1,ci_run_id:2,deploy_run_id:3});
   const db=await pool.connect();
   try {await db.query('BEGIN');await db.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE NOWAIT',[task_id]);}
   finally {await db.query('ROLLBACK');db.release();}
+  if(stopDuringCheck)await pool.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'owner_hold','{}')",[authority_id]);
   return {...params,pr_url:'https://github.com/perfectuser21/cecelia/pull/42',head_sha,merge_sha,deployed_sha:merge_sha,
    merged_at:'2026-01-02T00:00:00Z',deploy_log_sha256:(drift?'c':'b').repeat(64)};
  });
  const terminalHook=vi.fn();
- const options={verifyGithub,inspect,readOwners:async()=>owners,observe:async()=>({version,invocation,events}),terminalHook};
+ const options={verifyGithub,inspect,readOwners:async()=>owners,observe:async()=>({version,invocation:restarted?'2'.repeat(32):invocation,events}),terminalHook};
  const app=express().use(express.json(),createCodingMergeGateRouter({pool,historicalDeliveryOptions:options}));
  const router=express.Router();registerTaskReadRoutes(router,pool);app.use('/tasks',router);
  const read=async()=> (await request(app).get('/tasks/'+task_id).query({director_project:project_id}).expect(200)).body;
@@ -73,6 +80,13 @@ export async function historicalDeliveryCase(pool,{input,identity}) {
    await pool.query('UPDATE tasks SET payload=$2 WHERE id=$1',[task_id,old]);
   }
   owners.runs.add(run_id);await send('prepare',body).expect(409);owners.runs.clear();
+  await pool.query("INSERT INTO task_dependencies VALUES($1,'hard','pending')",[task_id]);
+  await send('prepare',body).expect(409);
+  await pool.query('DELETE FROM task_dependencies WHERE from_task_id=$1',[task_id]);
+  stopDuringCheck=true;
+  await send('prepare',body).expect(409);
+  await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type='owner_hold'",[authority_id]);
+  stopDuringCheck=false;
   await send('prepare',body).expect(200);
   const row=await read(),proof=row.historical_delivery;
   expect(row.status).toBe('blocked');expect(row.result.ship_candidate).toBeUndefined();
@@ -89,12 +103,14 @@ export async function historicalDeliveryCase(pool,{input,identity}) {
    events=[{...receipt,...patch}];await send('complete',complete).expect(409);
   }
   events=[receipt,receipt];await send('complete',complete).expect(409);
-  events=[receipt];drift=true;await send('complete',complete).expect(409);drift=false;
+  events=[receipt];restarted=true;await send('complete',complete).expect(409);restarted=false;
+  drift=true;await send('complete',complete).expect(409);drift=false;
   await pool.query("UPDATE decisions SET status='inactive' WHERE id=$1",[delivery_decision_id]);
   await send('complete',complete).expect(409);
   await pool.query("UPDATE decisions SET status='active' WHERE id=$1",[delivery_decision_id]);
   expect((await read()).status).toBe('blocked');expect(terminalHook).not.toHaveBeenCalled();
-  await send('complete',complete).expect(200);
+  const concurrent=await Promise.all([send('complete',complete),send('complete',complete)]);
+  expect(concurrent.map(x=>x.status).sort()).toEqual([200,409]);
   const done=await read();
   expect(done.status).toBe('completed');expect(done.result.historical_delivery).toEqual({...proof,receipt});
   expect(done.historical_delivery).toEqual(done.result.historical_delivery);

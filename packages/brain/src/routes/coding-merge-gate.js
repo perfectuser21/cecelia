@@ -1,3 +1,4 @@
+import {registerHistoricalDelivery} from './historical-delivery.js';
 import {machineReadReviewSchema} from '../lib/managed-machine-review.js';
 import { F1_RESOLVER } from '../workflow-foundation/director-scope.js';
 import { f1WriteSetContains } from '../workflow-foundation/director-f1-domains.js';
@@ -274,11 +275,12 @@ export function createCodingMergeGateRouter({ pool,
   f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
   verifyPull = verifyGitHubCandidate, verifyScopedAuthority = hasScopedManagedCodingAuthority,
   readScopeReceipt = readLatestDispatchRoutingReceipt, noChangeOptions = {}, managedResumeOptions = {}, managedWorkspaceResumeOptions = {}, managedPrUpdateOptions = {}, managedPrMergeOptions = {}, managedPrReviewOptions = {},
-  openPrRecoveryOptions = {}, reconcileMerge = reconcileVerifiedMerge }) {
+  openPrRecoveryOptions = {}, historicalDeliveryOptions = {}, reconcileMerge = reconcileVerifiedMerge }) {
   const router = Router();
   const candidate = createCodingCandidateHandler({ pool, transaction, readCandidateImpact,
     verifyPull, verifyScopedAuthority, readScopeReceipt });
   const limiter = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
+  registerHistoricalDelivery(router,pool,limiter,historicalDeliveryOptions);
   router.get('/no-change/authority/:taskId', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (!UUID.test(req.params.taskId)) return res.status(400).json({code:'NO_CHANGE_IDENTITY_INVALID'});
