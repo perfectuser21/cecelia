@@ -32,7 +32,13 @@ it('真实旧启动器意图原文进入内服正式入口，篡改与重复键�
 },30000);
 
 test('旧 launcher 经许可录证后由同一 run 下一轮生成新候选意图',async()=>{
- await withLegacyRunnerIntent(async ({intent,getHostResult})=>{const candidate=getHostResult().candidate;expect(candidate.evidence.at(-1).command).toBe('native subagent review');expect(Object.keys(candidate.dod_evidence).length).toBeGreaterThan(0);const sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;expect(intent.candidate_sha256).toBe(createHash('sha256').update(JSON.stringify(sort(candidate))).digest('hex'));},{review:true});
+ await withLegacyRunnerIntent(async ({intent,getHostResult,runRoot})=>{
+ const first=fs.readFileSync(`${runRoot}/host-model-turns-0`,'utf8');
+ expect(first).toContain('"state":"unregistered"');
+ expect(first).toContain('立即启动原生 Codex 独验');
+ expect(first).not.toContain('尚无已消费独验');
+ expect(fs.readFileSync(`${runRoot}/host-model-turns-1`,'utf8')).toContain('"state":"consumed"');
+ const candidate=getHostResult().candidate;expect(candidate.evidence.at(-1).command).toBe('native subagent review');expect(Object.keys(candidate.dod_evidence).length).toBeGreaterThan(0);const sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;expect(intent.candidate_sha256).toBe(createHash('sha256').update(JSON.stringify(sort(candidate))).digest('hex'));},{review:true});
 },30000);
 
 it('旧 launcher 重复请求独评时读取完成证明并进入第三轮，录证仅一次',async()=>{

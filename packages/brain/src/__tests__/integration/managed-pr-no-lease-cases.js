@@ -3,16 +3,8 @@ import request from 'supertest';
 import {randomUUID} from 'node:crypto';
 import {expect} from 'vitest';
 
-export async function checkNoLeaseDelivery({pool,f,run,remote,setLive}) {
- const taskId=f.input.task_id,repo=remote.repo,head=remote.head,merge='8'.repeat(40);
- const {rows:[before]}=await pool.query('SELECT result FROM tasks WHERE id=$1',[taskId]);
- const selection=before.result.coding_pathway_selection,hash='9'.repeat(64);
- const candidate={schema_version:1,stage:'candidate',task_id:taskId,actor:f.input.claimer,current_run_id:run,repo,
-  branch:remote.branch,pr_number:remote.number,pr_url:remote.url,head_sha:head,pr_state:'OPEN',merged:false,
-  recorded_at:new Date().toISOString(),facts:['隔离验收'],evidence:[{path:'/fixture/self',command:'fixture',result:'PASS',sha256:hash}],dod_evidence:{}};
- const {registerTaskStatusRoutes}=await import('../../routes/tasks-status.js');const app=express();app.use(express.json());registerTaskStatusRoutes(app);
- const {attachReviewedCandidate}=await import('./managed-pr-review-real-cases.js');
- await attachReviewedCandidate({pool,f,run,remote,candidate,criteria:selection.acceptance});
+export async function deliveryFixture(taskId,remote,merge) {
+ const head=remote.head;
  const now=Date.now(),pr={url:remote.url,state:'MERGED',headRefOid:head,baseRefName:'main',headRefName:remote.branch,isCrossRepository:false,
   mergeCommit:{oid:merge},mergedAt:new Date(now-10000).toISOString()};
  const {checkCodingDelivery}=await import('../../lib/coding-delivery-readback.js');
@@ -24,6 +16,20 @@ export async function checkNoLeaseDelivery({pool,f,run,remote,setLive}) {
  const verifyDirector=(task,observed)=>verifyDirectorDelivery(task,observed,{changes:async()=>false,observe:async()=>({version:'7'.repeat(40),invocation:'fixture',events:[{
   task_id:taskId,project_id:task.project_id,merge_sha:merge,director_sha:'7'.repeat(40),head_sha:head,pr_number:remote.number,
   receipt_id:randomUUID(),delivered_at:new Date().toISOString()}]})});
+ return {pr,verifyDirector,verifyDelivery};
+}
+
+export async function checkNoLeaseDelivery({pool,f,run,remote,setLive}) {
+ const taskId=f.input.task_id,repo=remote.repo,head=remote.head,merge='8'.repeat(40);
+ const {rows:[before]}=await pool.query('SELECT result FROM tasks WHERE id=$1',[taskId]);
+ const selection=before.result.coding_pathway_selection,hash='9'.repeat(64);
+ const candidate={schema_version:1,stage:'candidate',task_id:taskId,actor:f.input.claimer,current_run_id:run,repo,
+  branch:remote.branch,pr_number:remote.number,pr_url:remote.url,head_sha:head,pr_state:'OPEN',merged:false,
+  recorded_at:new Date().toISOString(),facts:['隔离验收'],evidence:[{path:'/fixture/self',command:'fixture',result:'PASS',sha256:hash}],dod_evidence:{}};
+ const {registerTaskStatusRoutes}=await import('../../routes/tasks-status.js');const app=express();app.use(express.json());registerTaskStatusRoutes(app);
+ const {attachReviewedCandidate}=await import('./managed-pr-review-real-cases.js');
+ await attachReviewedCandidate({pool,f,run,remote,candidate,criteria:selection.acceptance});
+ const {pr,verifyDirector,verifyDelivery}=await deliveryFixture(taskId,remote,merge);
  const {reconcileVerifiedMerge}=await import('../../lib/verified-merge-reconciliation.js');
  const emitted=[];const options={readPr:async()=>({...pr,state:'OPEN'}),verifyDelivery,verifyDirector,terminalHook:async()=>{},emitRun:async(...args)=>emitted.push(args)};
  const {reconcileManagedCodingExit}=await import('../../lib/managed-coding-exit-reconcile.js');
