@@ -7,8 +7,6 @@ import { createFixedGitReadSession, readInvocationFile } from '../workflow-autho
 import { assertManagementVerifier, checkManagementPlan, MAX_INVOCATION_SKILL_BYTES, readManagementVerifier, verifyManagementSkill } from '../workflow-authoring/management-source.js';
 import { validateInvocationOutput } from './invocation-plan.js';
 import {runActivityContract} from './activity-runtime.js';
-import {createCommanderBridge} from './runner-commander-bridge.js';
-import {trustedCommanderTransport} from './activity-supervision.js';
 export const SKILL_INVOCATION_PROTOCOL='skill-invocation-v1';
 export const INVOCATION_RUNNER_POLICY={protocol:'skill-invocation-runner-v1',budget:{max_duration_s:300,heartbeat_s:5},on_status:{done:'next',empty:'pause',retry:'pause',failed:'pause',partial:'pause',needs_review:'pause'}};
 const independent=activity=>activity.activity_contract?.validation?.kind==='independent';
@@ -124,8 +122,6 @@ export async function runSkillInvocation(envelope,taskId,runId,{executeSkill,val
  const aliases=Object.fromEntries(envelope.activities.map((a,i)=>[a.key,`slot_${i+1}`]));
  const sources=Object.fromEntries(envelope.activities.map(a=>[aliases[a.key],a]));
  const emit=event=>onEvent({...event,...(sources[event.activity]?{activity:sources[event.activity].key,runtime_activity:event.activity}:{}),task_id:taskId,run_id:runId,tenant_id:envelope.tenant_id,input_sha256:envelope.input_sha256,envelope_sha256:envelope.envelope_sha256});
- if(!commander){let transport;try{transport=trustedCommanderTransport();}catch{}
-  commander=createCommanderBridge({run_id:runId,transport,onEvent:emit,brief:{purpose:'执行固定Skill调用',target:envelope.target,activities:envelope.activities.map(a=>({key:aliases[a.key],activity:a.key,contract:a.activity_contract}))},rules:['固定来源与输入摘要','只读外部效果','独立schema与质量验收']});}
  const contract={workflow:'skill-invocation',on_status:envelope.runner_policy.on_status,activities:envelope.activities.map((a,i)=>({key:aliases[a.key],order:i+1,
   budget:envelope.runner_policy.budget,failure:{empty_ok:[],retryable:[],fatal:[],needs_human:{cases:['unconfirmed']}},
   runtime:{protocol:'json-stdio-v1',phase:'source',entry:'skill-invocation.mjs',executor_kind:'agent',max_attempts:1,retry_safe:false,recovery_safe:true}}))};
@@ -144,7 +140,7 @@ export async function runSkillInvocation(envelope,taskId,runId,{executeSkill,val
  };
  let runtime;
  try{
-  await commander.wake?.();
+  await commander?.wake?.();
   runtime=await runActivityContract(contract,{run_tag:runId},{signal,commander,onEvent:emit,
    prepareInput:async(a,input)=>{const source=sources[a.key],previous=Object.fromEntries(Object.entries(aliases).filter(([,alias])=>Object.hasOwn(input,alias)).map(([key,alias])=>[key,input[alias]]));
     return {...input,activity_input:Object.fromEntries(Object.entries(source.input_mapping).map(([key,path])=>[key,mapped(path,envelope.input,previous)]))};},
@@ -163,8 +159,9 @@ export async function runSkillInvocation(envelope,taskId,runId,{executeSkill,val
     {signal:checkSignal,...(review?{remaining_ms}:{})});
     return verdict?.verdict==='pass'&&(!Array.isArray(verdict.evidence)||!verdict.evidence.length)?{verdict:'unknown',reason:'validator_evidence_missing'}:verdict;
    }});
- }finally{await commander.sleep?.();}
+ }finally{await commander?.sleep?.();}
  runtime.activities=runtime.activities.map(record=>{const source=sources[record.key];return {...record,key:source?.key??record.key,runtime_key:record.key,
+  commander_status:commander?record.commander_status:'disabled',
   ...(source?{skill_sha256:source.skill_sha256,source:source.implementation,activity_contract_sha256:definitionDigest(source.activity_contract)}:{})};});
  if(runtime.status!=='completed')return {runtime,receipt:null};
  const outputsByKey=Object.fromEntries(envelope.activities.map(a=>[a.key,runtime.outputs[aliases[a.key]]]));
