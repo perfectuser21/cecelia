@@ -226,3 +226,72 @@ describe('replaceFactSnapshot 真库合同', () => {
     }
   });
 });
+
+it('多 schema 扫描查询数固定，保留列序、同名表、复合外键配对和索引', async () => {
+  const { createRequire } = await import('node:module');
+  const { readSchema } = createRequire(import.meta.url)('../../../../../scripts/scan/scan-db-schema.js');
+  const client = await pool.connect();
+  const a = 'facts_a_' + process.pid, b = 'facts_b_' + process.pid;
+  try {
+    await client.query('BEGIN');
+    await client.query(`
+      CREATE SCHEMA ${a};
+      CREATE SCHEMA ${b};
+      CREATE TABLE ${a}.item (z int, a int, PRIMARY KEY (a,z));
+      CREATE TABLE ${b}.item (x int NOT NULL DEFAULT 9, y int, description text,
+        CONSTRAINT link FOREIGN KEY (x,y) REFERENCES ${a}.item(a,z));
+      CREATE TABLE ${b}.another (k int, l int, CONSTRAINT link FOREIGN KEY (l,k) REFERENCES ${a}.item(a,z));
+      CREATE UNIQUE INDEX a_item ON ${b}.item(y,x);
+      CREATE INDEX z_item ON ${b}.item(description);
+      CREATE VIEW ${a}.hidden AS SELECT 1 AS x;
+    `);
+    let calls = 0;
+    const facts = await readSchema({ query(...args) {
+      expect(++calls, '扫描全库不得按表追加 SQL').toBeLessThanOrEqual(4);
+      return client.query(...args);
+    } });
+    const tables = facts.filter(row => [a,b].includes(row.area));
+    expect(tables.map(t => t.table_name)).toEqual([a+'.item', b+'.another', b+'.item']);
+    expect(tables[0].columns.map(c => [c.name,c.primary_key])).toEqual([['z',true],['a',true]]);
+    expect(tables[2].columns[0]).toEqual({name:'x',type:'integer',nullable:false,default_val:'9',primary_key:false});
+    expect(tables[2].indexes.map(i => [i.name,i.unique])).toEqual([['a_item',true],['z_item',false]]);
+    expect(tables[2].indexes[0].def).toContain('(y, x)');
+    expect(tables[2].foreign_keys).toEqual([
+      { col:'x', ref_table:a+'.item', ref_col:'a' },
+      { col:'y', ref_table:a+'.item', ref_col:'z' },
+    ]);
+    expect(tables[1].foreign_keys.map(fk => fk.col)).toEqual(['l','k']);
+    expect(tables[0].foreign_keys).toEqual([]);
+    expect(facts.some(row => row.area === 'public' && row.table_name === 'api_registry')).toBe(true);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+});
+
+it('2797 条事实有界批量写入，跨批重复键取末值，后批无效不能留下半张快照', async () => {
+  let inserts = 0;
+  const measured = { async connect() {
+    const client = await pool.connect();
+    return {
+      query(sql, params) {
+        if (sql.includes('INSERT INTO test_registry')) inserts++;
+        return client.query(sql, params);
+      },
+      release() { client.release(); },
+    };
+  } };
+  const rows = Array.from({length:2797}, (_,i) => ({
+    file_path: i+'.test.js', test_count:i, covered_behaviors:['one','two'], area:'test', test_type:'unit',
+  }));
+  const snapshot = {repo:REPO,sourceRevision:'batch',scannerVersion:'test-registry-v2',rows};
+  rows.push({...rows[0],test_count:42});
+  await replaceFactSnapshot(measured,'test',snapshot);
+  expect(inserts).toBeLessThanOrEqual(10);
+  const bad = {...rows[0],test_count:'invalid'};
+  await expect(replaceFactSnapshot(pool,'test',{...snapshot,sourceRevision:'bad',rows:[...rows,bad]})).rejects.toThrow();
+  const {rows:facts} = await pool.query('SELECT source_revision,test_count,covered_behaviors FROM test_registry WHERE repo=$1 AND file_path=$2',[REPO,rows[0].file_path]);
+  expect(facts).toEqual([{source_revision:'batch',test_count:42,covered_behaviors:['one','two']}]);
+  const header = await pool.query("SELECT row_count,source_revision FROM fact_snapshot_headers WHERE repo=$1 AND kind='test'",[REPO]);
+  expect(header.rows).toEqual([{row_count:2797,source_revision:'batch'}]);
+});

@@ -41,6 +41,10 @@ describe('照相层保鲜预算 vs 刷新周期', () => {
     ).toBeGreaterThan(cycle);
   });
 
+  it('同一主线在下一个五分钟窗口前达到重扫阈值，预留调度抖动', () => {
+    expect(RESCAN_TRIGGER_SECONDS).toBeLessThan(RESCAN_CRON_PERIOD_SECONDS);
+  });
+
   it('JS 侧记的触发阈值必须等于 rescan-if-changed.sh 的真实默认值', () => {
     const src = readFileSync(RESCAN_SH, 'utf8');
     const m = src.match(/RESCAN_MAX_AGE_SECONDS:-(\d+)/);

@@ -57,6 +57,21 @@ async function describeTable(pool, tableSchema, tableName) {
   };
 }
 
+async function readSchema(sourcePool) {
+  const { rows: tables } = await sourcePool.query(
+    `SELECT table_schema, table_name
+       FROM information_schema.tables
+      WHERE table_type='BASE TABLE'
+        AND table_schema NOT IN ('pg_catalog','information_schema')
+      ORDER BY table_schema, table_name`,
+  );
+  const facts = [];
+  for (const { table_schema: tableSchema, table_name: tableName } of tables) {
+    facts.push(await describeTable(sourcePool, tableSchema, tableName));
+  }
+  return facts;
+}
+
 async function main() {
   if (!fs.existsSync(SCAN_REPO_ROOT)) throw new Error(`scanner root 不存在: ${SCAN_REPO_ROOT}`);
   const [{ replaceFactSnapshot }, { readGitRevision }] = await Promise.all([
@@ -66,17 +81,7 @@ async function main() {
   const targetPool = new pg.Pool({ connectionString: TARGET_DATABASE_URL });
   const sourcePool = new pg.Pool({ connectionString: SOURCE_DATABASE_URL });
   try {
-    const { rows: tables } = await sourcePool.query(
-      `SELECT table_schema, table_name
-         FROM information_schema.tables
-        WHERE table_type='BASE TABLE'
-          AND table_schema NOT IN ('pg_catalog','information_schema')
-        ORDER BY table_schema, table_name`,
-    );
-    const facts = [];
-    for (const { table_schema: tableSchema, table_name: tableName } of tables) {
-      facts.push(await describeTable(sourcePool, tableSchema, tableName));
-    }
+    const facts = await readSchema(sourcePool);
     const sourceRevision = readGitRevision(SCAN_REPO_ROOT);
     await replaceFactSnapshot(targetPool, 'db_schema', {
       repo: SCAN_REPO_NAME,
@@ -90,4 +95,5 @@ async function main() {
   }
 }
 
-main().catch((error) => { console.error(error); process.exit(1); });
+module.exports = { readSchema };
+if (require.main === module) main().catch((error) => { console.error(error); process.exit(1); });
