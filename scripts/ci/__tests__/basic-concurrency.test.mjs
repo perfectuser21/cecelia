@@ -147,11 +147,11 @@ function jobRuns(job, github) {
 }
 
 for (const login of ['human', 'dependabot[bot]']) {
-  test(`${login} 同次修改 base、title、body 运行全部必需检查`, () => {
+  for (const fields of [['title'], ['body'], ['title', 'body']]) test(`${login} 同次修改 base、${fields.join('、')} 运行全部必需检查`, () => {
     const base = pr(login, 'refs/pull/42/merge');
     const update = {...base, event: {...base.event, action: 'synchronize'}};
     const edit = {...base, event: {...base.event, action: 'edited', changes: {
-      base: {ref: {from: 'release'}}, title: {from: '旧标题'}, body: {from: '旧正文'},
+      base: {ref: {from: 'release'}}, ...Object.fromEntries(fields.map(field => [field, {from: '旧内容'}])),
     }}};
     assert.deepEqual(policy(edit), policy(update));
     for (const job of ['security', 'checks', 'runtime-integration', 'codeql', 'ci-passed']) {
