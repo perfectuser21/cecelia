@@ -102,6 +102,11 @@ describe('workflow authoring 六阶段事务状态机', () => {
     await compose(WORK);
     expect((await getAuthoring(pool,ID)).stage).toBe('build');
   });
+  it('旧中央 SKILL.md 登记可在原单续跑，不要求新增冻结字段',async()=>{
+    const source={repo:'perfectuser21/zenithjoy-skills',ref:'workflow-authoring/SKILL.md',revision:'a'.repeat(40)};
+    await through('compose',{...definition,source},{...request,operation:'update',workflow_id:WORK,expected_version:'1.0.0'});
+    expect((await getAuthoring(pool,ID)).stage).toBe('build');
+  });
   it('初始化幂等、行锁事务，并保留 result 其他键', async () => {
     const state = await initializeAuthoring(pool, ID, request);
     expect(state).toMatchObject({ schema_version: 1, revision: 0, stage: 'intake', request, outputs: {}, receipts: [] });
