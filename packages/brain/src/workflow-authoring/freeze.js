@@ -1,7 +1,7 @@
 import { definitionDigest } from './contracts.js';
 import { readFixedGitFile, readManagementFile, validateGitSource, validateFixedImplementationBindings,createFixedGitReadSession } from './fixed-git-source.js';
 import { CENTRAL_REPO } from '../lib/central-workflow-bundle.js';
-import { checkManagementDefinition, verifyManagementSkill } from './management-source.js';
+import { checkManagementDefinition, verifyManagementSkill, readManagementVerifier } from './management-source.js';
 import { snapshotDefinitions } from '../lib/definition-versions.js';
 import { assertStepsHaveReadback } from '../lib/contract-steps.js';
 import { prepareSharedFreeze } from './shared-freeze.js';
@@ -47,6 +47,8 @@ export async function prepareDefinitionFreeze(definition, options={}) {
     bindingFiles++;totalBytes+=bytes;
     if(bindingFiles+cache.size>200||totalBytes>8*1024*1024||Date.now()>=deadline)fail('来源核验超过文件数量、总字节或时限');
   }});
+  const verifier=management&&definition.activities.some(a=>a.validation?.kind==='independent')
+    ?await readManagementVerifier(definition.source,read):null;
   for(const activity of definition.activities){
     if(activity.reuse_activity_id){
       const pin=await prepareSharedFreeze(activity,options.sharedVersions,read,verifyBindings);
@@ -54,6 +56,7 @@ export async function prepareDefinitionFreeze(definition, options={}) {
     }
     const verified=management?await verifyManagementSkill(activity,fixed,read):await verifyBindings(activity,fixed);
     if(!verified.length||verified.some(b=>b.status!=='verified'))fail(`活动实现无法完整核验：${activity.key}`);
+    if(verifier&&activity.validation?.kind==='independent')verified.push({...verifier.binding,field:'validation'});
     bindings.set(activity.key,verified);
   }
   if(cache.size+bindingFiles>200||totalBytes>8*1024*1024)fail('来源核验超过文件数量或总字节');

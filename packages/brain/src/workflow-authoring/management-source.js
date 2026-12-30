@@ -1,10 +1,14 @@
 import {isDeepStrictEqual as equal} from 'node:util';
+import {createHash} from 'node:crypto';
 import {CENTRAL_REPO} from '../lib/central-workflow-bundle.js';
 import {validateImplementationBindings} from '../lib/implementation-bindings.js';
+import {load as loadYaml} from '../lib/yaml-compat.js';
 import {definitionDigest} from './contracts.js';
 import {validateGitSource} from './fixed-git-source.js';
 
 const skillPath=/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/SKILL\.md$/;
+const verifierPath='run-verify/SKILL.md';
+export const MAX_INVOCATION_SKILL_BYTES=512*1024;
 const fail=message=>{throw Object.assign(Error(message),{code:'definition_source_invalid',status:422});};
 
 export function managementPathMatches(key,path){
@@ -19,6 +23,8 @@ export function checkManagementDefinition(definition){
   validateGitSource({repo:source.repo,path:source.ref,revision:source.revision},{central:true});
   for(const a of activities){
     const impl=a.implementation;
+    if(a.validation?.kind==='independent'&&!equal(a.validation,{kind:'independent'}))
+      fail('中央独立核验不允许指定其他来源');
     if(a.reuse_activity_id||a.executor_kind!=='agent'||impl?.kind!=='skill'||impl.repo!==source.repo
       ||impl.revision!=='contract'||!skillPath.test(impl.path)||!impl.version||impl.resolved_source!==undefined
       ||[a,...(a.steps??[])].some(item=>item.runtime||item.implementation_bindings?.length||item.execution?.via
@@ -31,6 +37,33 @@ export async function verifyManagementSkill(activity,source,read){
   if(bindings.length!==1||bindings[0].status!=='verified'||bindings[0].path!==bindings[0].name+'/SKILL.md')
     fail('中央技能名称或实现与固定来源不一致');
   return bindings;
+}
+
+function verifierSnapshot(content,revision){
+  if(typeof content!=='string'||Buffer.byteLength(content)>MAX_INVOCATION_SKILL_BYTES)fail('核验技能全文缺失或超过限制');
+  const header=content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+  if(!header||!content.slice(header[0].length).trim())fail('核验技能缺少元数据或正文');
+  const metadata=loadYaml(header[1]);
+  const version=metadata?.version??metadata?.metadata?.version;
+  if(metadata?.name!=='run-verify'||typeof version!=='string'||!/^(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$/.test(version))
+    fail('核验技能名称或版本无效');
+  return {content,sha256:createHash('sha256').update(content).digest('hex'),
+    implementation:{kind:'skill',repo:CENTRAL_REPO,path:verifierPath,revision,version}};
+}
+
+export async function readManagementVerifier(source,read){
+  if(source.repo!==CENTRAL_REPO)fail('核验技能必须来自中央工作流');
+  const location={repo:source.repo,path:verifierPath,revision:source.revision};
+  validateGitSource(location,{central:true});
+  const snapshot=verifierSnapshot(await read(location),source.revision);
+  const [binding]=await verifyManagementSkill({implementation:snapshot.implementation},
+    {repo:source.repo,commit:source.revision},async()=>snapshot.content);
+  return {...snapshot,binding};
+}
+
+export function assertManagementVerifier(verifier,revision){
+  validateGitSource({repo:CENTRAL_REPO,path:verifierPath,revision},{central:true});
+  if(!equal(verifier,verifierSnapshot(verifier?.content,revision)))fail('独立核验技能与固定来源不符');
 }
 
 export async function checkManagementPlan({plan,target,mode,compose_sha256,candidateWorkflowIds},read){

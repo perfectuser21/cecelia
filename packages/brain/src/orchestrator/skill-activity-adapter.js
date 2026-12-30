@@ -4,13 +4,15 @@ import { definitionDigest, requireCondition, object } from '../workflow-authorin
 import { validateImplementationBindings } from '../lib/implementation-bindings.js';
 import { CENTRAL_REPO } from '../lib/central-workflow-bundle.js';
 import { createFixedGitReadSession, readInvocationFile } from '../workflow-authoring/fixed-git-source.js';
-import { checkManagementPlan, verifyManagementSkill } from '../workflow-authoring/management-source.js';
+import { assertManagementVerifier, checkManagementPlan, MAX_INVOCATION_SKILL_BYTES, readManagementVerifier, verifyManagementSkill } from '../workflow-authoring/management-source.js';
 import { validateInvocationOutput } from './invocation-plan.js';
 import {runActivityContract} from './activity-runtime.js';
 import {createCommanderBridge} from './runner-commander-bridge.js';
 import {trustedCommanderTransport} from './activity-supervision.js';
 export const SKILL_INVOCATION_PROTOCOL='skill-invocation-v1';
 export const INVOCATION_RUNNER_POLICY={protocol:'skill-invocation-runner-v1',budget:{max_duration_s:300,heartbeat_s:5},on_status:{done:'next',empty:'pause',retry:'pause',failed:'pause',partial:'pause',needs_review:'pause'}};
+const independent=activity=>activity.activity_contract?.validation?.kind==='independent';
+const checkSize=bytes=>requireCondition(bytes<=MAX_INVOCATION_SKILL_BYTES,'Skill 全文总量超过限制',413);
 export async function createSkillEnvelope(identity,options={}) {
   const source=identity.plan.source,management=source?.repo===CENTRAL_REPO;
   const gitSession=options.gitSession??createFixedGitReadSession({reuseBlobs:true});
@@ -22,14 +24,22 @@ export async function createSkillEnvelope(identity,options={}) {
     requireCondition(impl?.kind==='skill','只支持固定 Skill 实现');
     requireCondition((impl.repo===CENTRAL_REPO)===management,'中央技能须来自同提交的中央工作流');
     const content=await readFile({repo:impl.repo,path:impl.path,revision:impl.revision});
-    size+=Buffer.byteLength(content);requireCondition(size<=512*1024,'Skill 全文总量超过限制',413);
+    size+=Buffer.byteLength(content);
+    checkSize(size);
     const fixed={repo:impl.repo,commit:impl.revision};
     const bindings=management?await verifyManagementSkill(activity.activity_contract,fixed,async()=>content)
       :await validateImplementationBindings({implementation:impl},async()=>content,fixed);
     requireCondition(bindings.length===1&&bindings[0].status==='verified','Skill 来源无法核验');
     activities.push({...activity,skill_content:content,skill_sha256:createHash('sha256').update(content).digest('hex'),skill_name:bindings[0].name,skill_version:bindings[0].version});
   }
+  let verifier;
+  if(management&&activities.some(independent)){
+    const {content,sha256,implementation}=await readManagementVerifier(source,readFile);
+    checkSize(size+Buffer.byteLength(content));
+    verifier={content,sha256,implementation};
+  }
   const envelope={protocol:SKILL_INVOCATION_PROTOCOL,tenant_id:identity.tenant_id,target:identity.target,
+    ...(verifier?{verifier}:{}),
     input:identity.input,input_sha256:identity.input_sha256,definition_sha256:identity.plan.definition_sha256??null,
     output_schema:identity.plan.output_schema,output_mapping:identity.plan.output_mapping,activities,runner_policy:structuredClone(INVOCATION_RUNNER_POLICY),
     mode:identity.mode??'candidate',authoring_task_id:identity.authoring_task_id??null,compose_sha256:identity.compose_sha256??null,
@@ -42,6 +52,15 @@ export function assertSkillEnvelope(envelope){
   requireCondition(definitionDigest(body)===envelope_sha256,'调用快照摘要不符');
   requireCondition(definitionDigest(envelope.input)===envelope.input_sha256,'输入摘要不符');
   for(const a of envelope.activities)requireCondition(createHash('sha256').update(a.skill_content).digest('hex')===a.skill_sha256,'Skill 字节摘要不符');
+  const checked=envelope.activities.find(a=>a.implementation?.repo===CENTRAL_REPO&&independent(a));
+  if(checked){
+    const revision=checked.implementation.revision;
+    assertManagementVerifier(envelope.verifier,revision);
+    requireCondition(envelope.activities.every(a=>a.implementation?.repo===CENTRAL_REPO&&a.implementation.revision===revision),
+      '核验技能与执行技能提交不一致');
+    const size=envelope.activities.reduce((bytes,a)=>bytes+Buffer.byteLength(a.skill_content),Buffer.byteLength(envelope.verifier.content));
+    checkSize(size);
+  }else requireCondition(!Object.hasOwn(envelope,'verifier'),'未声明中央独立核验');
 }
 export function invocationPrompt(envelope){
   assertSkillEnvelope(envelope);
@@ -79,9 +98,13 @@ export function validateSkillReceipt(envelope,value,taskId,runId){
 
 /** 只给执行者一个固定Activity；没有后续活动或改路由的能力。 */
 export function activityInvocationPrompt(request){
+ const review=request.contract?.validation?.kind==='independent';
+ const fields=review
+  ? '将 outputs 替换为符合 output_schema 的实际产物。顶层 evidence 必须列出至少一条本次实际原件的非空引用字符串，禁止虚构或照抄示例。顶层 side_effects 如实列出副作用，无副作用返回空数组。缺证返回 error。'
+  : '仅将 outputs 替换为符合 output_schema 的实际产物。';
  return ['只执行下方单个固定Skill合同。禁止派生任务、/dev、写文件、发布、发送消息或其他外部写入；不得决定工作流顺序或通过与否。',
-  '只返回一个完整 JSON 对象。照抄下面的回执模板，仅将 outputs 替换为符合 output_schema 的实际产物。所有身份字段保持在顶层，键名、值和类型原样保留，禁止嵌套在 identity 中。失败如实返回 error。',
-  JSON.stringify({protocol:'skill-activity-result-v1',...request.identity,outputs:{}}),
+  '只返回一个完整 JSON 对象。照抄下面的回执模板，'+fields+'所有身份字段保持在顶层，键名、值和类型原样保留，禁止嵌套在 identity 中。失败如实返回 error。',
+  JSON.stringify({protocol:'skill-activity-result-v1',...request.identity,outputs:{},...(review?{side_effects:[],evidence:['本次实际原件引用']}:{})}),
   `固定Skill sha256=${request.skill.sha256}：\n${request.skill.content}`,JSON.stringify(request)].join('\n\n');
 }
 export async function runSkillInvocation(envelope,taskId,runId,{executeSkill,validator,onEvent=async()=>{},commander,signal}={}){
@@ -123,14 +146,18 @@ export async function runSkillInvocation(envelope,taskId,runId,{executeSkill,val
    prepareInput:async(a,input)=>{const source=sources[a.key],previous=Object.fromEntries(Object.entries(aliases).filter(([,alias])=>Object.hasOwn(input,alias)).map(([key,alias])=>[key,input[alias]]));
     return {...input,activity_input:Object.fromEntries(Object.entries(source.input_mapping).map(([key,path])=>[key,mapped(path,envelope.input,previous)]))};},
    executeActivity:execute,recoverActivity:execute,
-   checkActivity:async(a,result,{phase,input,signal:checkSignal})=>{
+   checkActivity:async(a,result,{phase,input,attempt,remaining_ms,signal:checkSignal})=>{
     const source=sources[a.key];
     if(phase==='start'){validateInvocationOutput(source.input_schema,input.activity_input);return {verdict:'pass',checks:[{mode:'hard',pass:true}]};}
     validateInvocationOutput(source.output_schema,result.outputs[a.key]);
     // schema明确只需结构时可代码验收；其他文字标准必须由独立validator提供证据。
     if(source.activity_contract.validation?.kind==='schema')return {verdict:'pass',checks:[{mode:'hard',pass:true}],evidence:['schema']};
     if(!validator)return {verdict:'unknown',reason:'independent_validator_missing',checks:[{mode:'hard',pass:true}]};
-    const verdict=await validator({activity:source.key,contract:source.activity_contract,input:input.activity_input,outputs:result.outputs[a.key],identity:{task_id:taskId,run_id:runId,tenant_id:envelope.tenant_id,envelope_sha256:envelope.envelope_sha256}},{signal:checkSignal});
+    const review=independent(source);
+    const verdict=await validator({activity:source.key,contract:source.activity_contract,input:input.activity_input,outputs:result.outputs[a.key],
+     ...(review?{side_effects:result.adapter_result?.side_effects,evidence:result.adapter_result?.evidence}:{}),
+     identity:{task_id:taskId,run_id:runId,tenant_id:envelope.tenant_id,envelope_sha256:envelope.envelope_sha256,...(review?{attempt}:{})}},
+    {signal:checkSignal,...(review?{remaining_ms}:{})});
     return verdict?.verdict==='pass'&&(!Array.isArray(verdict.evidence)||!verdict.evidence.length)?{verdict:'unknown',reason:'validator_evidence_missing'}:verdict;
    }});
  }finally{await commander.sleep?.();}
