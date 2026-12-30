@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto';
+import {verifyDirectorDelivery} from '../../lib/director-delivery.js';
 import express from 'express';
 import request from 'supertest';
 import {expect} from 'vitest';
@@ -32,6 +34,27 @@ export async function checkMachineReview(options) {
    request_sha256:r.request_sha256,intent_sha256:r.intent_sha256,intent_file_sha256:r.intent_file_sha256,
    attempt_id:attempt.payload.attempt_id,wait_started_at:at(5000),wait_ended_at:at(9000),waiting_pid:101,blocking_pid:102};
   const body={...plain,machine_read_review:review};
+  const {rows:[task]}=await pool.query('SELECT *,claimed_at::text AS epoch FROM tasks WHERE id=$1',[id]);
+  const {rows:[pending]}=await pool.query('SELECT * FROM task_runs WHERE task_id=$1 AND run_id=$2',[id,run]);
+  const first=await post(body);
+  expect(first.body).toMatchObject({status:'completed',merge_sha:verified.merge_sha,replay:false});
+  const machine=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='director_machine_consumed'",[id]);
+  expect(machine.rows).toEqual([{payload:expect.objectContaining({mode:'machine_consumer',user_read:false})}]);
+  // 在隔离库还原同一退出现场，再加入与本次合并完全匹配的旧普通读取。
+  await pool.query(`UPDATE tasks SET status=$2,result=$3,completed_at=$4,pr_url=$5,pr_status=$6,pr_merged_at=$7,
+   claimed_by=$8,claimed_at=$9,payload=$10 WHERE id=$1`,
+   [id,task.status,task.result,task.completed_at,task.pr_url,task.pr_status,task.pr_merged_at,task.claimed_by,task.epoch,task.payload]);
+  await pool.query('UPDATE task_runs SET status=$3,ended_at=$4,result=$5,error_message=$6 WHERE task_id=$1 AND run_id=$2',
+   [id,run,pending.status,pending.ended_at,pending.result,pending.error_message]);
+  await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type IN ('managed_machine_read_reserved','director_machine_consumed','verified_merge_reconciled')",[id]);
+  const ordinary=Object.freeze({task_id:id,project_id:task.project_id,pr_number:task.result.ship_candidate.pr_number,
+   head_sha:r.head_sha,merge_sha:verified.merge_sha,director_sha:verified.merge_sha,receipt_id:randomUUID(),delivered_at:new Date().toISOString()});
+  const events=Object.freeze([ordinary]);
+  deps.verifyDirector=(row,pr,callbacks)=>verifyDirectorDelivery(row,pr,{...callbacks,changes:async()=>true,
+   observe:async()=>({version:verified.merge_sha,invocation:'e'.repeat(32),events})});
+  const checkOrdinary=()=>deps.verifyDirector(task,pr,{machine:()=>{throw Error('普通验收应使用既有回执');}});
+  const pr=await options.readPr();
+  expect(await checkOrdinary()).toMatchObject({director_delivery:{receipt_id:ordinary.receipt_id}});
   expect((await post(plain)).body.code).toBe('VERIFIED_MERGE_MANAGED_RETRY_LIMIT');
   expect((await request(app).post('/reconcile').send(body)).status).not.toBe(200);
   for(const change of [{waiting_pid:102},{approved_by:'other'},{wait_ended_at:at(11000)},{merge_sha:'0'.repeat(40)},{request_sha256:'0'.repeat(64)}]){
@@ -81,6 +104,9 @@ export async function checkMachineReview(options) {
   await pool.query("UPDATE task_events SET payload=payload-'consumer_sha256' WHERE id=$1",[event.id]);
   expect((await post(body)).status).toBe(409);
   await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[event.id,event.payload]);
+  expect(event.payload).toMatchObject({mode:'machine_consumer',user_read:false});
+  expect(event.payload.receipt_id).not.toBe(ordinary.receipt_id);
+  expect(await checkOrdinary()).toMatchObject({director_delivery:{receipt_id:ordinary.receipt_id}});
   return success.body;
  } finally {
   if(prior===undefined)delete process.env.CECELIA_INTERNAL_TOKEN;else process.env.CECELIA_INTERNAL_TOKEN=prior;

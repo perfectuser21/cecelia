@@ -21,7 +21,7 @@ export async function seedMachineResult(pool,request,grant,scope,id) {
  return {...frozen,task_id:id};
 }
 
-export async function withMachineResult(pool,task,pr,reconcile) {
+export async function withMachineResult(pool,task,pr,reconcile,expectedReads=1) {
  const {id,area_id,project_id}=task;
  expect(await machineAuthority(pool,task)).toMatchObject({task_id:id});
  const {rows:projects}=await pool.query('SELECT id,area_id FROM projects WHERE id=$1',[project_id]);
@@ -63,7 +63,7 @@ export async function withMachineResult(pool,task,pr,reconcile) {
   const missing=await original(local+'tasks/'+id+'?director_project='+project_id);
   expect((await missing.json()).director_merge).toBeNull();
   const result=await reconcile(verify);
-  expect(reads).toEqual(['tasks/'+id+'?director_project='+project_id]);
+  expect(reads).toEqual(Array(expectedReads).fill('tasks/'+id+'?director_project='+project_id));
   expect(result).toMatchObject({status:'released',delivery:{status:'completed'}});
   const {rows}=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='director_machine_consumed'",[id]);
   expect(rows).toEqual([{payload:expect.objectContaining({mode:'machine_consumer',user_read:false,task_id:id,merge_sha:version})}]);

@@ -277,7 +277,7 @@ async function reconcileVerifiedMergeInner({
       if(owner.rows[0]?.acquired!==true)reject('VERIFIED_MERGE_MANAGED_OWNER_BUSY');
       await verifyManagedDelivery(client, initial, { lock: true, snapshot });
       Object.assign(mergeResult, await directorCompletion(initial, observed, mergeResult, verifyDirector,
-        { recoverManagedHandoff: true, db: client }));
+        { recoverManagedHandoff: true, db: client, requireMachineRead: Boolean(snapshot.reservation) }));
       if(snapshot.reservation) {
         const {confirmMachineRead}=await import('./managed-machine-review.js');
         await confirmMachineRead(client,initial,snapshot.reservation,mergeResult.director_delivery);

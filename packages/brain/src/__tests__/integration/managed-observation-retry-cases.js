@@ -140,7 +140,7 @@ export async function checkObservationRetries({pool,f,run,remote,options,report,
     const exit=await reconcileManagedCodingExit({pool,taskId:id},{emit:async()=>{},reconcileMerge:args=>{pending=args;}});
     return {...exit,delivery:await checkMachineReview({
     ...pending,readPr:async()=>pr,verifyDelivery,verifyDirector,emitRun:async()=>{},terminalHook:async()=>{}})};
-   });
+   },2);
    expect(await read()).toMatchObject({status:'completed',result:{ship_terminal:{merge_sha:merge},handoff:{verdict:'PASS'},director_delivery:{task_id:id}}});
    const history=await pool.query(`SELECT event_type,count(*)::int AS count FROM task_events WHERE task_id=$1
     AND event_type IN ('managed_delivery_deferred','managed_delivery_rejected','managed_initial_pr_archived') GROUP BY event_type`,[id]);
