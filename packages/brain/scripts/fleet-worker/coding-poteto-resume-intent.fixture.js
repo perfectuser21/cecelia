@@ -14,7 +14,7 @@ export async function withLegacyRunnerIntent(consume,{selection,review=false,rev
  await fixture(async ({requestFile,release,options,modelOutput,worktrees,job,getBinding,setBinding,setModelSelection,setWorkspaceResume,setWorkspaceShipping,getHostResult,setHostStop})=>{
   if(selection){
     setModelSelection(selection);
-    setBinding({...getBinding(),...selection,director_request:true,director_request_options:{}});
+    setBinding({...getBinding(),...selection,director_request:true,director_request_options:{model:selection.model,...(selection.service_tier&&{service_tier:selection.service_tier})}});
   }
   const filename=join(dirname(fileURLToPath(import.meta.url)),'coding-poteto.cjs'),legacy=new Module(filename);legacy.filename=filename;legacy.paths=Module._nodeModulePaths(dirname(filename));
   const original=execFileSync('git',['show','ecbcd50c:packages/brain/scripts/fleet-worker/coding-poteto.cjs'],{encoding:'utf8'}),needle="PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: home";

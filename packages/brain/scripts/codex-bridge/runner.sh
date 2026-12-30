@@ -210,7 +210,7 @@ coding_pathway_context() {
         echo '通过 /dev 读取固定版 P-Stack，由 Poteto Mode 选择研发方法。以 BRAIN_API_URL 读回原单和授权范围。'
         echo '首次登记 coding_pathway_selection.actor 必须原样使用原单 claimed_by，不得填 codex:<current_run_id>。领取者为空、与本次派工或已冻结的身份不一致时停止写入并报告。'
         echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。'
-        printf '每个子代理调用必须显式传入 model=%s、reasoning_effort=%s、fork_turns=none，不得依赖继承或回退。\n' "$CODEX_MODEL" "$CODEX_REASONING_EFFORT"
+        printf '每个子代理调用必须显式传入 model=%s、reasoning_effort=%s、fork_turns=none，不得依赖继承或回退。速度由宿主绑定，禁止在工具参数设置。\n' "$CODEX_MODEL" "$CODEX_REASONING_EFFORT"
         echo 'managed_delivery.lease_valid 仅表示交付恢复租约条件，不是运行执行权。自动派发可无租约；检查原单认领者、当前 run、停止请求和 execution_authority。observed_running 是当次运行观察，不是额外授权；blocked 或身份变化时停止写入。'
         echo '用户叫停、失权、授权不足或需产品决策时停机。'
         [[ "$DRY_RUN" == true ]] || coding_task_scope_context
@@ -336,18 +336,18 @@ while true; do
     if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
         require_runner_binding
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
-            selection=$(jq -er --arg model 'gpt-6.1-terra' --arg effort "$CODEX_REASONING_EFFORT" '
-              [(.payload | if has("model") then .model else $model end),
-               (.payload | if has("reasoning_effort") then .reasoning_effort else $effort end)] |
-              select((.[0] | IN("gpt-6.1-terra","gpt-6.1-sol","gpt-6.2-sol")) and (.[1] | IN("medium", "high", "xhigh"))) | @tsv
-            ' <<< "$TASK_SNAPSHOT") || { echo "coding_managed_model_selection_invalid" >&2; exit 1; }
+            selection=$(node -e '
+              const {workerSelection}=require(process.argv[1]);
+              const pick=workerSelection(JSON.parse(require("node:fs").readFileSync(0)).payload,process.argv[2]);
+              process.stdout.write([pick.model,pick.effort,...(pick.service_tier?[pick.service_tier]:[])].join("\t"));
+            ' "$SCRIPT_DIR/../fleet-worker/managed-coding-repositories.cjs" "$CODEX_REASONING_EFFORT" <<< "$TASK_SNAPSHOT") || { echo "coding_managed_model_selection_invalid" >&2; exit 1; }
             if [[ -n "$BOUND_MODEL_SELECTION" && "$selection" != "$BOUND_MODEL_SELECTION" ]]; then
                 echo "coding_managed_model_selection_changed" >&2
                 exit 1
             fi
             BOUND_MODEL_SELECTION="$selection"
-            IFS=$'\t' read -r CODEX_MODEL CODEX_REASONING_EFFORT <<< "$selection"
-            export CODEX_MODEL CODEX_REASONING_EFFORT
+            IFS=$'\t' read -r CODEX_MODEL CODEX_REASONING_EFFORT POTETO_SERVICE_TIER <<< "$selection"
+            export CODEX_MODEL CODEX_REASONING_EFFORT POTETO_SERVICE_TIER
             if ! require_managed_model_hook; then
                 echo "coding_managed_hook_unavailable" >&2
                 exit 1
@@ -384,6 +384,7 @@ while true; do
     fi
     CODEX_TURN_ARGS=("${CODEX_PERMISSION_ARGS[@]}")
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+        [[ -z "${POTETO_EXPECTED_RUN:-}" ]] || CODEX_TURN_ARGS+=(-c "service_tier=\"${POTETO_SERVICE_TIER:-default}\"")
         CODEX_TURN_ARGS+=(-c "model_reasoning_effort=\"${CODEX_REASONING_EFFORT}\"")
     fi
     [[ "$DRY_RUN" == true || "$SKILL" != dev || -z "$TASK_ID" ]] || { prepare_f1_scope_policy && source "$SCRIPT_DIR/managed-usage.sh" --register-resume-candidate && prepare_managed_pr_observation; } || exit 1
@@ -405,7 +406,6 @@ while true; do
         echo "  [DRY-RUN] 模拟完成，退出循环"
         break
     fi
-
     echo "  执行 Codex（模型: ${CODEX_MODEL}，推理强度: ${CODEX_REASONING_EFFORT}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
     CODEX_EXIT_CODE=0
     SHIPPING_TURN=""

@@ -157,7 +157,8 @@ export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOpt
         const restricted = bound?.domain_version != null || current?.domain_version != null
           || task.payload?.branch?.startsWith('cp-f1scope-');
         const selection = route?.evidence?.director_model_selection;
-        const directorSelection = selection !== undefined || task.payload?.director_request_options !== undefined
+        const directorSelection = task.payload?.service_tier !== undefined || String(task.payload?.model).endsWith('-astra')
+          || selection !== undefined || task.payload?.director_request_options !== undefined
           || (task.payload?.director_request === true && ['model','reasoning_effort','coding_task_type'].some(key => Object.hasOwn(task.payload,key)));
         if (restricted || directorSelection) {
           if (!route) return res.status(409).json({ error: 'director_scope_route_missing' });

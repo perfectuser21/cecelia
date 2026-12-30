@@ -25,10 +25,15 @@ it('启动前要求匹配且受信的失败阻断 Hook', () => {
     const harness = join(root, 'check-hook.sh');
     writeFileSync(harness, `${fn}\nrequire_managed_model_hook\n`);
     const model='gpt-6.2-sol', entry={id:model,model,hidden:false,supportedReasoningEfforts:[{reasoningEffort:'high'}]};
-    const run = (trust,data=[entry],nextCursor=null,OMIT="") => spawnSync('/bin/bash', [harness], {
-      env: { ...process.env, CODEX_BIN: cli, CODEX_HOME: root, PROJECT_ROOT: root, SCRIPT_DIR:dirname(filename), TEST_TRUST: trust, OMIT, CODEX_MODEL:model, CODEX_REASONING_EFFORT:"high", CATALOG:JSON.stringify({data,nextCursor}) }, encoding: 'utf8', timeout: 15000,
+    const run = (trust,data=[entry],nextCursor=null,OMIT="",tier="") => spawnSync('/bin/bash', [harness], {
+      env: { ...process.env, CODEX_BIN: cli, CODEX_HOME: root, PROJECT_ROOT: root, SCRIPT_DIR:dirname(filename), POTETO_SERVICE_TIER:tier, TEST_TRUST: trust, OMIT, CODEX_MODEL:model, CODEX_REASONING_EFFORT:"high", CATALOG:JSON.stringify({data,nextCursor}) }, encoding: 'utf8', timeout: 15000,
     });
     expect(run('trusted').status).toBe(0);
+    const fast={id:'priority',name:'Fast'};
+    const check=t => run('trusted',[{...entry,serviceTiers:t}],null,'','fast').status;
+    expect(check([fast])).toBe(0);
+    for(const list of [undefined,[],[fast,fast],[{...fast,name:'Ultrafast'}],[{...fast,id:'fast'}]])expect(check(list)).toBe(1);
+    expect(run('trusted',[entry],null,'','priority').status).toBe(1);
     for(const data of [[],[entry,entry],[{...entry,hidden:true}],[{...entry,id:'gpt-6-astra'}],[{...entry,model:'gpt-6.1-terra'}],[{...entry,supportedReasoningEfforts:[]}]])
       expect(run('trusted',data).status).toBe(1);
     expect(run('trusted',[entry],'more').status).toBe(1);
@@ -76,6 +81,29 @@ it.each(['现行','旧版'])('%s启动器将 Sol 强度与型号传给真实 Run
     const result=JSON.parse(readFileSync(modelOutput));
     expect(result).toMatchObject({model,effort});
     expect(result.args[result.args.indexOf('--model')+1]).toBe(model);
+    expect(result.args).toContain('service_tier="default"');
+    expect(result.tier).toBe('');
     expect(result.args).toContain('model_reasoning_effort="high"');
   });
-},30000);
+  for(const tier of [undefined,'fast']){
+    await fixture(async({requestFile,options,getBinding,setBinding,modelOutput,setModelSelection})=>{
+      const model='gpt-6.3-astra',optionsGiven={model,...(tier&&{service_tier:tier})};
+      const selected={...optionsGiven,reasoning_effort:'high',coding_task_type:'test'};
+      setModelSelection(selected);
+      setBinding({...getBinding(),...selected,director_request:true,director_request_options:optionsGiven});
+      await launcher.launchPoteto(requestFile,options);
+      const result=JSON.parse(readFileSync(modelOutput));
+      expect(result).toMatchObject({model,effort:'high',tier:tier??''});
+      expect(result.args[result.args.indexOf('--model')+1]).toBe(model);
+      expect(result.args.filter(x=>x.startsWith('service_tier='))).toEqual([`service_tier="${tier??'default'}"`]);
+    });
+  }
+},60000);
+it('宿主拒绝未授权 Astra 与速度变更',()=>{
+  const options={model:'gpt-6-astra',service_tier:'fast'};
+  const payload={...options,director_request:true,director_request_options:options};
+  expect(codingModelSelection({payload},{})).toEqual({...options,effort:'medium'});
+  for(const patch of [{director_request:false},{director_request_options:{}},{service_tier:undefined},
+    {service_tier:'priority'},{service_tier:null},{service_tier:'ultrafast'},{model:'gpt-6.2-astra'}])
+    expect(()=>codingModelSelection({payload:{...payload,...patch}},{})).toThrow('poteto_model_selection_invalid');
+});

@@ -73,7 +73,17 @@ export async function fixture(run, { workspace = false, toonflow = false, regist
 
     if(hostShipping&&req.url.includes('managed-pr-review-permit')){if(!hostReview||!done()||hostCompletion){res.writeHead(204);return res.end();}permitReads++;
       const p=workspaceResume.pr,c=hostCandidate,report=Buffer.from('原生子线程独立报告'),sha=sum(report),file=join(runDir,`.managed-pr-review-${sha}.txt`),sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;
-      if(!hostPermit){writeFileSync(file,report,{mode:0o400});hostPermit={schema_version:'managed-pr-review-permit/v1',permit_id:randomUUID(),task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,repo:job.repo,branch:job.branch,pr_number:p.number,pr_url:p.url,head_sha:p.head,main_sha:p.main,old_candidate_sha256:sum(JSON.stringify(sort(c))),report_sha256:sha,verifier:'independent',thread_id:randomUUID(),parent_thread_id:randomUUID(),depth:1,agent_path:'/root/review',model:binding.model,effort:binding.reasoning_effort,turn_context_sha256:'c'.repeat(64),criteria:codingReceipt(job.task_id).coding_pathway_selection.acceptance,verdict:'PASS',expires_at:new Date(Date.now()+600000).toISOString()};}
+      if(!hostPermit){writeFileSync(file,report,{mode:0o400});hostPermit={schema_version:'managed-pr-review-permit/v1',permit_id:randomUUID(),task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,repo:job.repo,branch:job.branch,pr_number:p.number,pr_url:p.url,head_sha:p.head,main_sha:p.main,old_candidate_sha256:sum(JSON.stringify(sort(c))),report_sha256:sha,verifier:'independent',thread_id:randomUUID(),parent_thread_id:randomUUID(),depth:1,agent_path:'/root/review',model:binding.model,effort:binding.reasoning_effort,criteria:codingReceipt(job.task_id).coding_pathway_selection.acceptance,verdict:'PASS',expires_at:new Date(Date.now()+600000).toISOString()};
+        const {thread_id,parent_thread_id,agent_path,depth,model,effort}=hostPermit;
+        const dir=join(account,'sessions/2026/12/30');mkdirSync(dir,{recursive:true});
+        const line=(type,payload)=>JSON.stringify({type,payload})+'\n';
+        const turn=line('turn_context',{model,effort});
+        const meta=line('session_meta',{id:thread_id,source:{subagent:{thread_spawn:{parent_thread_id,depth,agent_path}}}});
+        const settings=line('event_msg',{type:'thread_settings_applied',thread_id,thread_settings:{model,reasoning_effort:effort,service_tier:binding.service_tier?'priority':'default'}});
+        hostPermit.turn_context_sha256=sum(turn);
+        if(binding.service_tier)Object.assign(hostPermit,{service_tier:binding.service_tier,thread_settings_sha256:sum(settings)});
+        writeFileSync(join(dir,'rollout-2026-12-30T01-02-03-'+thread_id+'.jsonl'),meta+turn+settings,{mode:0o600});
+      }
       res.setHeader('content-type','application/json');return res.end(JSON.stringify(hostPermit));}
 
     if(hostShipping&&req.url.includes('managed-pr-candidate-capability')){const p=workspaceResume.pr,c=hostCandidate,sort=x=>Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;res.setHeader('content-type','application/json');return res.end(JSON.stringify({schema_version:'managed-candidate-patch/v1',task_id:job.task_id,run_id:job.run_id,claimed_by:task.claimed_by,claim_epoch:workspaceResume.claim_epoch,candidate:c?.current_run_id===job.run_id?{repo:job.repo,branch:job.branch,pr_number:p.number,pr_url:p.url,head_sha:p.head,main_sha:p.main,pr_base_sha:p.main,candidate_sha256:sum(JSON.stringify(sort(c)))}:null,...(hostRebind?{candidate_rebind:c?.current_run_id!==job.run_id&&hostRebind!=='denied'?{schema_version:'managed-candidate-rebind/v1',old_run_id:c.current_run_id,old_candidate_sha256:sum(JSON.stringify(sort(c))),head_sha:hostRebind==='drift'?'f'.repeat(40):p.head,main_sha:p.main}:null}: {})}));}
@@ -288,7 +298,7 @@ const runnerSkillRoot = usedDev && require('node:path').dirname(require('node:pa
 const chosen = runnerSkillRoot && ${JSON.stringify(skillFiles)}.map(file => {
   try { return require('node:fs').readFileSync(runnerSkillRoot+'/'+file,'utf8'); } catch { return null; }
 });
-const report = { model:process.env.CODEX_MODEL, effort:process.env.CODEX_REASONING_EFFORT, chosen, cwd:process.cwd(), args, credentialsForwarded:!!process.env.OPENAI_API_KEY,
+const report = { tier:process.env.POTETO_SERVICE_TIER, model:process.env.CODEX_MODEL, effort:process.env.CODEX_REASONING_EFFORT, chosen, cwd:process.cwd(), args, credentialsForwarded:!!process.env.OPENAI_API_KEY,
   githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential', gitHelper:process.env.GIT_CONFIG_VALUE_1,
   shellGithubAuthorized:env.GH_TOKEN==='fixture-github-credential', unrelatedForwarded:!!process.env.UNRELATED_SECRET,
   workspaceManaged:process.env.POTETO_WORKSPACE_MANAGED, skillsSource, bootstrapStatus:bootstrap?.status };

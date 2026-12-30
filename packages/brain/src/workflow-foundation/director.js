@@ -217,9 +217,9 @@ async function codingRequest(db, request, grant, context) {
   if (!directorScope) return unavailable('not_authorized');
   const machine = await directorMachineScope(db, request, grant, directorScope);
   const routing = directorCodingRoutingRequest(request, grant, context, directorScope);
-  const { model, reasoning_effort, coding_task_type } = routing.metadata;
+  const { model, reasoning_effort, coding_task_type, service_tier } = routing.metadata;
   const routed = await createRoutedTask(db, routing, null,
-    { transaction: 'existing', [trustedDirectorCodingScope]: { directorScope, machine, modelSelection: { model, reasoning_effort, coding_task_type } } });
+    { transaction: 'existing', [trustedDirectorCodingScope]: { directorScope, machine, modelSelection: { model, reasoning_effort, coding_task_type, ...(service_tier && { service_tier }) } } });
   requireFoundation(!routed.deduplicated && routed.task.task_type === 'codex_dev'
     && routed.task.payload.orchestrator === 'codex-bridge', 'director_routing_invalid');
   return routed.task;
@@ -239,8 +239,9 @@ export function directorCodingRoutingRequest(request, grant, context, directorSc
     metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on,
       model: request.model ?? context.defaultModel ?? 'gpt-6.1-terra',
       reasoning_effort: request.reasoning_effort ?? context.defaultEffort ?? 'medium',
+      ...(request.service_tier && { service_tier: request.service_tier }),
       coding_task_type: request.coding_task_type ?? 'general',
-      director_request_options: Object.fromEntries(['model', 'reasoning_effort', 'coding_task_type']
+      director_request_options: Object.fromEntries(['model', 'reasoning_effort', 'coding_task_type', 'service_tier']
         .filter(key => request[key] !== undefined).map(key => [key, request[key]])),
       director_coding_scope: resolved },
     task: { ...context.task, status: 'queued' },

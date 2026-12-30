@@ -97,7 +97,7 @@ function readOriginal(file, mode, maxBytes) {
   const fd = fs.openSync(file,fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const s = fs.fstatSync(fd);
-    if (!s.isFile() || s.uid !== process.getuid() || s.nlink !== 1 || (s.mode & 0o777) !== mode || s.size > maxBytes) fail('invalid_original');
+    if (!s.isFile() || s.uid !== process.getuid() || s.nlink !== 1 || ![mode].flat().includes(s.mode & 0o777) || s.size > maxBytes) fail('invalid_original');
     return {bytes:fs.readFileSync(fd), ino:s.ino, dev:s.dev, ctime:s.ctimeMs};
   } finally {fs.closeSync(fd);}
 }
@@ -146,14 +146,63 @@ function checkReviewTask(snapshot,current,trusted) {
     ||a?.state!=='observed_running'||a.claimer!==trusted.claimed_by||a.run_id!==trusted.run_id||a.claim_epoch!==trusted.claim_epoch
     ||['expired','released','conflict'].includes(current.managed_delivery.lease_status)
     ||(current.lease_until!=null&&!(Date.parse(current.lease_until)>Date.now()))
-    ||!validCodingModel(p.model,p.reasoning_effort)
+    ||!validCodingModel(p.model,p.reasoning_effort,p.service_tier)||p.service_tier!==snapshot.payload.service_tier
     ||p.model!==snapshot.payload.model||p.reasoning_effort!==snapshot.payload.reasoning_effort
     ||!isDeepStrictEqual(p.director_coding_scope,snapshot.payload.director_coding_scope)
     ||!isDeepStrictEqual(current.result?.ship_candidate,snapshot.result.ship_candidate)
     ||!isDeepStrictEqual(current.result?.coding_pathway_selection,snapshot.result.coding_pathway_selection))fail('review_binding');
 }
-function checkReviewPermit(permit,trusted,head,main,digest,selection,criteria) {
-  const keys='agent_path,branch,claim_epoch,claimed_by,criteria,depth,effort,expires_at,head_sha,main_sha,model,old_candidate_sha256,parent_thread_id,permit_id,pr_number,pr_url,repo,report_sha256,run_id,schema_version,task_id,thread_id,turn_context_sha256,verdict,verifier';
+// 原生 rollout 按线程唯一定位。目录日期可能与运行主机不在同一时区。
+// 操作者签认首条设置和末条 turn_context，摘要均包含原始行尾 LF。
+function checkReviewRollout(permit,home) {
+  const reject=()=>fail('managed_review_unconfirmed');
+  try {
+    const sessions=path.join(home,'sessions');
+    if(!path.isAbsolute(home)||fs.realpathSync(sessions)!==sessions)reject();
+    let folders=[sessions];
+    for(const pattern of [/^\d{4}$/, /^\d{2}$/, /^\d{2}$/]){
+      folders=folders.flatMap(dir=>fs.readdirSync(dir,{withFileTypes:true})
+        .filter(e=>e.isDirectory()&&pattern.test(e.name)).map(e=>path.join(dir,e.name)));
+    }
+    const matches=folders.flatMap(dir=>fs.readdirSync(dir)
+      .filter(name=>name.startsWith('rollout-')&&name.endsWith('-'+permit.thread_id+'.jsonl'))
+      .map(name=>path.join(dir,name)));
+    if(matches.length!==1||fs.realpathSync(matches[0])!==matches[0])reject();
+    for(let dir=path.dirname(matches[0]);;dir=path.dirname(dir)){
+      const stat=fs.lstatSync(dir);
+      if(!stat.isDirectory()||stat.uid!==process.getuid()||(stat.mode&0o022))reject();
+      if(dir===home){if(stat.mode&0o077)reject();break;}
+      if(dir===path.dirname(dir))reject();
+    }
+    const {bytes}=readOriginal(matches[0],[0o600,0o644],64*1024*1024);
+    const lines=new TextDecoder('utf-8',{fatal:true}).decode(bytes).split('\n');
+    if(lines.pop()!=='')reject();
+    let meta=false,last,first;
+    for(const line of lines){
+      const {type,payload:p}=JSON.parse(line);
+      if(type==='session_meta'){
+        const spawn=p.source?.subagent?.thread_spawn;
+        if(meta||p.id!==permit.thread_id||!spawn
+          ||!['parent_thread_id','depth','agent_path'].every(key=>spawn[key]===permit[key]))reject();
+        meta=true;
+      }else if(type==='turn_context'){
+        if(!meta||p.model!==permit.model||p.effort!==permit.effort)reject();
+        last=hash(line+'\n');
+      }else if(type==='event_msg'&&p.type==='thread_settings_applied'){
+        const settings=p.thread_settings;
+        if(!meta||p.thread_id!==permit.thread_id||settings.model!==permit.model||settings.reasoning_effort!==permit.effort
+          ||(permit.service_tier==='fast'?settings.service_tier!=='priority'
+            :![undefined,'default'].includes(settings.service_tier)))reject();
+        first??=hash(line+'\n');
+      }
+    }
+    if(last!==permit.turn_context_sha256||!first||(permit.service_tier&&first!==permit.thread_settings_sha256))reject();
+  }catch{reject();}
+}
+const managedHome=()=>process.env.POTETO_SERVICE_TIER===undefined?undefined:process.env.CODEX_HOME;
+function checkReviewPermit(permit,trusted,head,main,digest,selection,criteria,home=managedHome()) {
+  const fast=selection.service_tier==='fast';
+  const keys='agent_path,branch,claim_epoch,claimed_by,criteria,depth,effort,expires_at,head_sha,main_sha,model,old_candidate_sha256,parent_thread_id,permit_id,pr_number,pr_url,repo,report_sha256,run_id,schema_version,'+(fast?'service_tier,':'')+'task_id,thread_id,'+(fast?'thread_settings_sha256,':'')+'turn_context_sha256,verdict,verifier';
   if(!permit||Object.keys(permit).sort().join(',')!==keys||permit.schema_version!=='managed-pr-review-permit/v1'
     ||!['task_id','run_id','claimed_by','claim_epoch','repo','branch','pr_number','pr_url'].every(key=>permit[key]===trusted[key])
     ||permit.head_sha!==head||permit.main_sha!==main||permit.old_candidate_sha256!==digest
@@ -162,9 +211,11 @@ function checkReviewPermit(permit,trusted,head,main,digest,selection,criteria) {
     ||!Number.isSafeInteger(permit.depth)||permit.depth<1||permit.depth>32||typeof permit.agent_path!=='string'
     ||!permit.agent_path.startsWith('/root/')||permit.agent_path.length>206||/[\x00-\x1f\x7f]/.test(permit.agent_path)||permit.agent_path.includes('..')
     ||typeof permit.expires_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(permit.expires_at)
-    ||!(Date.parse(permit.expires_at)>Date.now())||!validCodingModel(permit.model,permit.effort)||permit.model!==selection.model||permit.effort!==selection.effort
+    ||!(Date.parse(permit.expires_at)>Date.now())||!validCodingModel(permit.model,permit.effort,permit.service_tier)
+    ||permit.service_tier!==selection.service_tier||(fast&&!/^[a-f0-9]{64}$/.test(permit.thread_settings_sha256??''))||permit.model!==selection.model||permit.effort!==selection.effort
     ||typeof permit.verifier!=='string'||!permit.verifier.trim()||permit.verifier===trusted.claimed_by||!['PASS','PASS+NOTES'].includes(permit.verdict)
     ||!Array.isArray(criteria)||!criteria.length||new Set(criteria).size!==criteria.length||!isDeepStrictEqual(permit.criteria,criteria))fail('managed_review_unconfirmed');
+  if(fast||home||permit.model.endsWith('-astra'))checkReviewRollout(permit,home);
 }
 module.exports.checkReviewPermit=checkReviewPermit;
 
@@ -180,7 +231,7 @@ function classifyReview({proof,permit,task,trusted,taskDirectory,digest,row}) {
     ||c.evidence[0]?.result!=='OBSERVED'||c.evidence[0].verifier!=null||!isDeepStrictEqual(c.dod_evidence,{}))fail('review_residue');
   if(permit){
     checkReviewPermit(permit,trusted,row.head_sha,row.main_sha,digest,
-      {model:task.payload.model,effort:task.payload.reasoning_effort},task.result.coding_pathway_selection?.acceptance);
+      {model:task.payload.model,effort:task.payload.reasoning_effort,service_tier:task.payload.service_tier},task.result.coding_pathway_selection?.acceptance);
     const file=path.join(runDirectory,'.managed-pr-review-'+permit.report_sha256+'.txt');
     if(hash(readOriginal(file,0o400,1048576).bytes)!==permit.report_sha256)fail('review_changed');
     return 'permit_ready';
@@ -232,7 +283,7 @@ if(require.main===module&&process.argv[2]==='--wait-observation') {
   const [file,api,raw,pid,model,effort]=process.argv.slice(3);
   Promise.resolve().then(()=>{
     const task=JSON.parse(fs.readFileSync(0,'utf8'));
-    if(model!==task.payload.model||effort!==task.payload.reasoning_effort)fail('selection_changed');
+    if((process.env.POTETO_SERVICE_TIER||undefined)!==task.payload.service_tier||model!==task.payload.model||effort!==task.payload.reasoning_effort)fail('selection_changed');
     return waitManagedObservation({file,api,trusted:JSON.parse(raw),pid:Number(pid),task,taskDirectory:path.resolve(__dirname,'../../../../../..')});
   }).then(state=>{
     const instruction={
@@ -326,16 +377,28 @@ module.exports.runShipping = async (ship,args) => {
 };
 
 
-function validCodingModel(model, effort) {
-  return ['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol'].includes(model)
+function validCodingModel(model, effort, tier) {
+  return ['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol','gpt-6.3-astra','gpt-6.2-astra','gpt-6-astra'].includes(model)
+    && (tier===undefined||tier==='fast')
     && ['medium','high','xhigh'].includes(effort);
 }
 module.exports.validCodingModel = validCodingModel;
+module.exports.workerSelection = function(payload, fallback) {
+  const {model='gpt-6.1-terra',reasoning_effort:effort=fallback,service_tier}=payload;
+  const request=payload.director_request_options;
+  if(!validCodingModel(model,effort,service_tier)||service_tier!==request?.service_tier
+    ||((model.endsWith('-astra')||service_tier)&&(payload.director_request!==true||!request))
+    ||(model.endsWith('-astra')&&request.model!==model)
+    ||(request?.model!==undefined&&request.model!==model)
+    ||(request?.reasoning_effort!==undefined&&request.reasoning_effort!==effort))fail('poteto_model_selection_invalid');
+  return {model,effort,...(service_tier&&{service_tier})};
+};
 
 // 同一受管账号、同一工作目录和同一 app-server，必须同时确认 hook 信任与实际可用档位。
 module.exports.verifyManagedRuntime = function(bin, home, cwd, checkHook) {
   const {CODEX_MODEL:model,CODEX_REASONING_EFFORT:effort} = process.env;
-  if (!validCodingModel(model, effort)) fail('coding_managed_model_selection_invalid');
+  const tier=process.env.POTETO_SERVICE_TIER||undefined;
+  if (!validCodingModel(model, effort, tier)) fail('coding_managed_model_selection_invalid');
   const child = require('node:child_process').spawn(bin,['app-server'],{
     cwd, env:{...process.env,CODEX_HOME:home}, stdio:['pipe','pipe','ignore'],
   });
@@ -369,7 +432,9 @@ module.exports.verifyManagedRuntime = function(bin, home, cwd, checkHook) {
           const {data,nextCursor}=message.result;
           const rows=data.filter(row=>row.id===model||row.model===model);
           const [row]=rows;
-          const ok=nextCursor===null&&rows.length===1&&row.id===model&&row.model===model&&row.hidden===false
+          const fast=row?.serviceTiers?.filter(t=>t.id==='priority'||t.name==='Fast');
+          const ok=(!tier||(fast?.length===1&&fast[0].id==='priority'&&fast[0].name==='Fast'))
+            &&nextCursor===null&&rows.length===1&&row.id===model&&row.model===model&&row.hidden===false
             &&row.supportedReasoningEfforts.some(item=>item.reasoningEffort===effort);
           if(!ok)console.error('coding_managed_model_unavailable');
           stop(ok);

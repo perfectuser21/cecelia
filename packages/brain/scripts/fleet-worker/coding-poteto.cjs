@@ -368,7 +368,7 @@ async function launchPoteto(requestFile, {
   });
   const task = response.ok ? await response.json() : null;
   if (task?.id !== job.task_id || task.payload?.current_run_id !== job.run_id) throw Error('poteto_brain_binding_mismatch');
-  const { model, effort } = codingModelSelection(task, cfg);
+  const { model, effort, service_tier } = codingModelSelection(task, cfg);
   const failure = managedRuntimeFailure(task.payload, cfg);
   if (failure) throw Object.assign(Error(failure.reason), { exitCode: failure.code });
   const boundRepo = task.payload.base_repo ?? task.payload.repo;
@@ -470,7 +470,7 @@ async function launchPoteto(requestFile, {
         PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8',
         CODEX_BIN: cfg.codex, CODEX_HOME: accountHome, CODEX_MODEL: model, CODEX_REASONING_EFFORT: effort,
         CODEX_MANAGED_ARGS_FILE: argsFile, CODEX_MAX_RETRIES: '3',
-        POTETO_EXPECTED_SELECTION: model + '\t' + effort, POTETO_EXPECTED_RUN: job.run_id, POTETO_EXPECTED_OWNER: task.claimed_by ?? "",
+        POTETO_EXPECTED_SELECTION: model + '\t' + effort + (service_tier ? '\t'+service_tier : ''), POTETO_EXPECTED_RUN: job.run_id, POTETO_EXPECTED_OWNER: task.claimed_by ?? "",
         WORKTREE_BASE: worktrees,
         CODEX_PROJECT_ROOT: repo, BRAIN_API_URL: cfg.brain_url, BRAIN_URL: cfg.brain_url,
         SKILLS_SOURCE_DIR: toonflow ? productSkills : skills,

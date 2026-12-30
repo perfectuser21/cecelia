@@ -47,7 +47,7 @@ export async function verifyModelPriority(pool,env,send) {
     const {rows:[row]}=await pool.query(`SELECT t.payload,r.evidence->'director_model_selection' AS bound
       FROM tasks t JOIN work_routing_receipts r ON r.task_id=t.id AND r.id::text=t.payload->>'routing_receipt_id'
       WHERE t.id=$1`,[response.task_id]);
-    expect(row.bound).toEqual({model,reasoning_effort,coding_task_type:options.coding_task_type??'general'});
+    expect(row.bound).toEqual({model,reasoning_effort,coding_task_type:options.coding_task_type??'general',...(options.service_tier&&{service_tier:options.service_tier})});
     expect(row.payload).toMatchObject({...row.bound,director_request_options:options});
     expect(directorRequestOptions(row.payload)).toEqual(options);
   }
@@ -65,7 +65,15 @@ export async function verifyModelPriority(pool,env,send) {
     env.DIRECTOR_CODING_REASONING_BY_TYPE=JSON.stringify({review:'xhigh'});
     await check('指定模型优先',{...review,model:'gpt-6.1-terra'},'gpt-6.1-terra','xhigh');
     await check('指定强度优先',{...review,reasoning_effort:'medium'},'gpt-6.1-sol','medium');
-    expect(await send('越界模型',{model:'gpt-6-astra'})).toMatchObject({error:'director_input_invalid'});
+    await check('仅加速',{service_tier:'fast'},'gpt-6.1-terra','medium');
+    for(const model of ['gpt-6.3-astra','gpt-6.2-astra','gpt-6-astra']) {
+      await check('仅模型'+model,{model},model,'medium');
+      await check('高速'+model,{...review,model,service_tier:'fast'},model,'xhigh');
+    }
+    for(const service_tier of ['ultrafast','priority',null]) {
+      expect(await send('越界速度',{service_tier})).toMatchObject({error:'director_input_invalid'});
+    }
+    expect(await send('越界模型',{model:'gpt-6.1-astra'})).toMatchObject({error:'director_input_invalid'});
     expect(await send('自报派工',{director_model_selection:{}})).toMatchObject({error:'director_input_invalid'});
     for(const mapping of [{review:'gpt-6-astra'},{unknown:'gpt-6.1-sol'}]) {
       env.DIRECTOR_CODING_MODEL_BY_TYPE=JSON.stringify(mapping);

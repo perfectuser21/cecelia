@@ -250,12 +250,13 @@ it('编程目标模型参数限于获授权的模型和推理强度', () => {
   const schema = registry.submit_project_goal.inputSchema;
   const base = { project_id:id, request_id:'3f8aa758-e24f-4be1-b30a-2e8454dcc9af', kind:'coding',
     goal:'修复任务', title:'修复', confirm:'QUEUE_AND_EXECUTE' };
-  for (const model of ['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol']) {
+  for (const model of ['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol','gpt-6.3-astra','gpt-6.2-astra','gpt-6-astra']) {
     for (const reasoning_effort of ['medium','high','xhigh']) {
       expect(schema.safeParse({...base,model,reasoning_effort,coding_task_type:'review'}).success,model).toBe(true);
+      expect(schema.safeParse({...base,model,reasoning_effort,service_tier:'fast'}).success,model).toBe(true);
     }
   }
-  for (const patch of [{model:'gpt-6-astra'},{model:'gpt-6.2-astra'},{reasoning_effort:'low'},{director_model_selection:{}}, {reasoning_effort:'high\nmodel=x'}, {kind:'planning',model:'gpt-6.1-terra'}, {coding_task_type:'unexpected'}]) {
+  for (const patch of [{model:'gpt-6.1-astra'},{service_tier:'priority'},{service_tier:'ultrafast'},{kind:'planning',service_tier:'fast'},{service_tier:null},{reasoning_effort:'low'},{director_model_selection:{}}, {reasoning_effort:'high\nmodel=x'}, {kind:'planning',model:'gpt-6.1-terra'}, {coding_task_type:'unexpected'}]) {
     expect(schema.safeParse({ ...base, ...patch }).success).toBe(false);
   }
 });
@@ -275,11 +276,11 @@ it('发布的派工工具列出已批准的模型与强度并保留单项显式�
   try {
     await client.connect(caller);
     const {tools:[tool]}=await client.listTools();
-    expect(tool.inputSchema.properties.model.enum).toEqual(['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol']);
+    expect(tool.inputSchema.properties.model.enum).toEqual(['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol','gpt-6.3-astra','gpt-6.2-astra','gpt-6-astra']);
     expect(tool.inputSchema.properties.reasoning_effort.enum).toEqual(['medium','high','xhigh']);
     expect(tool.description).toContain('所有编程类型（含 review）默认使用 gpt-6.1-terra 和 medium');
     const input={project_id:id,request_id:'3f8aa758-e24f-4be1-b30a-2e8454dcc9af',kind:'coding',
-      goal:'审查变更',title:'独立评审',coding_task_type:'review',model:'gpt-6.1-sol'};
+      goal:'审查变更',title:'独立评审',coding_task_type:'review',model:'gpt-6.3-astra',service_tier:'fast'};
     const calls=[];
     globalThis.fetch=async(url,options)=>{
       calls.push([url,JSON.parse(options.body)]);
