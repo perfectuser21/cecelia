@@ -18,6 +18,7 @@ const TESTS = new Set([
   'scripts/ci/__tests__/basic-native-agent-deploy.test.mjs',
   'scripts/ci/__tests__/basic-managed-pr-resume.test.mjs',
   'scripts/ci/__tests__/basic-managed-investigation-release.test.mjs',
+  'scripts/ci/__tests__/basic-concurrency.test.mjs',
 ]);
 const DOCS = new Set(['.prd.md', '.dod.md', 'DoD.md']);
 const OPS = new Set(['scripts/ops/us-vps/opc-watchdog.sh', 'scripts/ops/__tests__/watchdog/retired-brief.test.sh']);
