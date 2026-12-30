@@ -93,6 +93,15 @@ describe('workflow authoring 六阶段事务状态机', () => {
     await expect(submit('verify',4,{validation_task_id:VALID})).rejects.toThrow('验收须独立于本次编写与实施');
     expect((await getAuthoring(pool,ID)).stage).toBe('verify');
   });
+  it('共享能力下的更新不能把另一流程的固定原件送入 build',async()=>{
+    await through('reuse',definition,{...request,operation:'update',workflow_id:WORK,
+      expected_version:'1.0.0',registration_protocol:'definition-freeze-v1'});
+    const source = {repo:'perfectuser21/zenithjoy-skills',ref:'sample/workflow.json',revision:'a'.repeat(40)};
+    const compose = workflow_id=>submit('compose',2,{definition:{...definition,source,workflow_id}});
+    await expect(compose(CAP)).rejects.toThrow('固定原件不属于本次更新目标');
+    await compose(WORK);
+    expect((await getAuthoring(pool,ID)).stage).toBe('build');
+  });
   it('初始化幂等、行锁事务，并保留 result 其他键', async () => {
     const state = await initializeAuthoring(pool, ID, request);
     expect(state).toMatchObject({ schema_version: 1, revision: 0, stage: 'intake', request, outputs: {}, receipts: [] });
