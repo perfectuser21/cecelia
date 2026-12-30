@@ -1,0 +1,164 @@
+import { createHash } from 'node:crypto';
+import { it, expect } from 'vitest';
+import { runInvocationActivities } from './runtime.js';
+import { createInvocationActivityExecutor } from './activity-worker.js';
+import { definitionDigest } from '../workflow-authoring/contracts.js';
+import { INVOCATION_RUNNER_POLICY, SKILL_INVOCATION_PROTOCOL } from '../orchestrator/skill-activity-adapter.js';
+
+const hash = text => createHash('sha256').update(text).digest('hex');
+const schema = {type:'object',properties:{ref:{type:'string'}},required:['ref'],additionalProperties:false};
+const acceptance = ['记录同一原单', '逐项读回实际结果'];
+const input = {ref:'ledger:source'};
+const outputs = {ref:'ledger:delivery'};
+const evidence = ['ledger:fact'];
+const revision = 'a'.repeat(40);
+const implementation = {kind:'skill',repo:'perfectuser21/zenithjoy-skills',revision,version:'1.0.0',path:'inspect/SKILL.md'};
+
+function snapshot() {
+  const skill_content = '---\nname: inspect\nversion: 1.0.0\n---\n执行技能全文';
+  const content = '---\nname: run-verify\nversion: 1.0.0\n---\n独立核实原件';
+  // 活动名与核验技能同名，不能依赖活动名区分角色。
+  const activity = {key:'run-verify',implementation,skill_content,skill_sha256:hash(skill_content),skill_name:'inspect',skill_version:'1.0.0',
+    activity_contract:{acceptance,mutation_intent:'none',input_schema:schema,output_schema:schema,validation:{kind:'independent'},
+      implementation:{...implementation,revision:'contract'}},
+    input_schema:schema,output_schema:schema,input_mapping:{ref:'$input.ref'}};
+  const body = {protocol:SKILL_INVOCATION_PROTOCOL,tenant_id:'tenant',target:{kind:'activity',id:'activity',definition_version_id:'version'},
+    input,input_sha256:definitionDigest(input),activities:[activity],output_schema:schema,output_mapping:{ref:'$activity.run-verify.ref'},
+    verifier:{content,sha256:hash(content),implementation:{...implementation,path:'run-verify/SKILL.md'}},runner_policy:INVOCATION_RUNNER_POLICY};
+  return {...body,envelope_sha256:definitionDigest(body)};
+}
+
+// 只替换数据库和远端运输。走真实 Runner、子任务预留、提示词模板和两份终态读回。
+function fixture({editExecution,editReview,editReadback,editEnvelope,sameRun=false}={}) {
+  const envelope = snapshot();
+  if (editEnvelope) {
+    delete envelope.envelope_sha256;
+    editEnvelope(envelope);
+    envelope.envelope_sha256 = definitionDigest(envelope);
+  }
+  const {tenant_id,target,input_sha256} = envelope;
+  const task = {id:'parent',payload:{invocation:{request_key:'request',tenant_id,target,input_sha256,envelope}}};
+  const children = new Map(), runs = new Map(), sources = new Map(), submits = [], events = [];
+  const client = {release(){},query:async()=>({rows:[]})};
+  const db = {connect:async()=>client,query:async(sql,args)=>{
+    if (sql.includes('FROM tasks')) return {rows:[children.get(args[0])]};
+    if (sql.includes('FROM task_runs')) return {rows:[runs.get(args[0])]};
+    if (sql.includes('INSERT INTO task_events')) events.push(JSON.parse(args[1]));
+    return {rows:[]};
+  }};
+  let next = 0;
+  const executeSkill = createInvocationActivityExecutor(db,{
+    task,runId:'parent-run',id:()=>sameRun?'same-run':'run-'+(++next),pollMs:1,
+    createTask:async(_,request)=>{
+      const key = request.source_id;
+      if (sources.has(key)) return {...sources.get(key),deduplicated:true};
+      const id = 'child-'+(children.size+1);
+      const row = structuredClone({id,...request.task});
+      children.set(id,row);
+      sources.set(key,{task_id:id,task:row});
+      return sources.get(key);
+    },
+    start:async({taskId,runId,source,context})=>{
+      runs.set(taskId,{task_id:taskId,run_id:runId,status:'running',context:structuredClone({...context,source})});
+      return {id:'started'};
+    },
+    submitActivity:async child=>{
+      submits.push(child);
+      const row = children.get(child.task_id), run = runs.get(child.task_id);
+      const lines = child.prompt.split('\n\n');
+      const request = JSON.parse(lines.at(-1));
+      let response;
+      if (request.identity.role==='validator') {
+        response = JSON.parse(lines.at(-2));
+        Object.assign(response.review,{verdict:'pass',overreach:'无',missing:[],agrees_with_claim:true,external_cause:null,
+          assertions:acceptance.map(claim=>({claim,result:'pass',basis:'ledger:fact 中的原单与结果一致'}))});
+        editReview?.(response,request);
+      } else {
+        response = {protocol:'skill-activity-result-v1',...request.identity,outputs,evidence,side_effects:[],
+          verdict:'pass',process_notes:'执行过程不得转交核验者'};
+        editExecution?.(response);
+      }
+      Object.assign(run,{status:'success',ended_at:'now'});
+      row.status='completed';
+      row.payload.last_run_result={run_id:child.run_id,result_summary:JSON.stringify(response)};
+      editReadback?.(row,run,request);
+      return {ok:true};
+    },
+  });
+  return {submits,events,runs,children,sources,envelope,invoke:()=>runInvocationActivities(db,task,'parent-run',{executeSkill})};
+}
+
+it('默认仅传 executeSkill 时用独立任务逐条读回，重复请求只读原账，核验不执行活动',async()=>{
+  const f = fixture();
+  const result = await f.invoke();
+  expect(result.receipt?.outputs).toEqual(outputs);
+  expect((await f.invoke()).receipt).toEqual(result.receipt);
+  expect(f.submits).toHaveLength(2);
+  expect(f.runs.size).toBe(2);
+  const [exec,review] = f.submits;
+  expect(review.task_id).not.toBe(exec.task_id);
+  expect(review.run_id).not.toBe(exec.run_id);
+  expect(review.prompt).toContain('独立核实原件');
+  expect(review.prompt).not.toMatch(/执行过程不得转交核验者|执行技能全文/);
+  expect(review.timeout_ms).toBeLessThanOrEqual(300000);
+  const request = JSON.parse(review.prompt.split('\n\n').at(-1));
+  expect(request).toMatchObject({input,outputs,evidence,side_effects:[],skill:'inspect@1.0.0',contract:{acceptance}});
+  expect(request.identity).toMatchObject({role:'validator',task_id:'parent',run_id:'parent-run',tenant_id:'tenant',attempt:1,
+    execution_task_id:exec.task_id,execution_run_id:exec.run_id,review_task_id:review.task_id,review_run_id:review.run_id,
+    envelope_sha256:f.envelope.envelope_sha256,slot_input_sha256:definitionDigest(input),outputs_sha256:definitionDigest(outputs),
+    skill_sha256:f.envelope.verifier.sha256,executed_skill_sha256:f.envelope.activities[0].skill_sha256});
+  const check = result.runtime.activities[0].validator_verdict;
+  expect(check.verdict).toBe('pass');
+  expect(check.evidence).toHaveLength(acceptance.length);
+  expect(JSON.stringify(check)).toContain(review.run_id);
+});
+
+it.each([
+  ['串父单',r=>r.identity.task_id='other'],
+  ['错租户',r=>r.identity.tenant_id='other'],
+  ['错输入',r=>r.identity.slot_input_sha256='other'],
+  ['错输出',r=>r.identity.outputs_sha256='other'],
+  ['错证据',r=>r.identity.evidence_sha256='other'],
+  ['错核验原件',r=>r.identity.skill_sha256='other'],
+  ['自核验',r=>r.identity.review_run_id=r.identity.execution_run_id],
+  ['错执行运行',r=>r.review.run_id='other'],
+  ['缺证',r=>r.review.missing=['缺读回']],
+  ['空依据',r=>r.review.assertions[0].basis=' '],
+  ['虚构证据引用',r=>r.review.assertions[0].basis='ledger:other 已通过'],
+  ['只有指针',r=>r.review.assertions[0].basis='ledger:fact'],
+  ['漏验',r=>r.review.assertions.pop()],
+  ['重复断言',r=>r.review.assertions[1]=r.review.assertions[0]],
+  ['断言未知',r=>r.review.assertions[0].result='unknown'],
+  ['断言相互矛盾',r=>r.review.assertions[0].conflict=true],
+  ['有越界',r=>r.review.overreach='发送了消息'],
+  ['非核验回执',r=>r.protocol='skill-activity-result-v1'],
+])('%s 不能借用总评 pass', async(_,editReview)=>{
+  const f=fixture({editReview});
+  const result=await f.invoke();
+  expect(f.submits).toHaveLength(2);
+  expect(result.receipt).toBeNull();
+  expect(result.runtime.status).toBe('needs_review');
+});
+
+it.each([
+  ['空指针',r=>r.evidence=[' ']],
+  ['缺少执行证据',r=>delete r.evidence],
+  ['未声明副作用',r=>delete r.side_effects],
+  ['已越权',r=>r.side_effects=['write']],
+])('%s 时执行者自评无效，不派核验',async(_,editExecution)=>{
+  const f=fixture({editExecution});
+  expect((await f.invoke()).receipt).toBeNull();
+  expect(f.submits).toHaveLength(1);
+});
+
+it('核验子任务与执行子任务的 run 不得复用',async()=>{
+  const f=fixture({sameRun:true});
+  expect((await f.invoke()).receipt).toBeNull();
+  expect(f.submits).toHaveLength(1);
+});
+
+it('没有独立核验声明的旧合同继续待审，不自动增加研究子任务',async()=>{
+  const f=fixture({editEnvelope:e=>{delete e.verifier;delete e.activities[0].activity_contract.validation;}});
+  expect((await f.invoke()).receipt).toBeNull();
+  expect(f.submits).toHaveLength(1);
+});
