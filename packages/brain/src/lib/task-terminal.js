@@ -1,3 +1,4 @@
+import {consumeHistoricalGrant} from './historical-delivery.js';
 import { consumeNoChangeGrant } from './no-change-review.js';
 import { releasedClaimEpoch } from './blocked-merge-authority.js';
 /**
@@ -271,7 +272,18 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
     if (durablePostMerge && (!merge || opts.mergeResult?.[TOONFLOW_POST_MERGE_RELAY]?.state !== 'pending')) {
       throw Error('toonflow_post_merge_relay_required');
     }
-    if (opts.noChangeGrant !== undefined) {
+    if (opts.historicalGrant !== undefined) {
+      if(status!=='completed'||merge||opts.noChangeGrant!==undefined)throw Error('historical_authority_invalid');
+      const proof=consumeHistoricalGrant(taskId,opts.historicalGrant,opts.mergeResult);
+      where.push(`status='blocked' AND blocked_reason='managed_coding_worker_exited' AND task_type='codex_dev'
+        AND claimed_by=$${push(proof.claimer)} AND claimed_at=$${push(proof.epoch)}::timestamptz
+        AND payload->>'current_run_id'=$${push(proof.run_id)} AND pr_url IS NULL
+        AND result->'ship_candidate' IS NULL AND result->'historical_delivery' IS NULL
+        AND EXISTS(SELECT FROM task_events e WHERE e.task_id=tasks.id AND e.event_type='historical_delivery_prepared'
+          AND e.payload->>'proof_sha256'=$${push(proof.proof_sha256)})
+        AND EXISTS(SELECT FROM tasks a WHERE a.id=$${push(proof.authority_id)} AND a.status='in_progress'
+          AND a.claimed_by=$${push(proof.actor)} AND a.claimed_at::text=$${push(proof.authority_epoch)})`);
+    } else if (opts.noChangeGrant !== undefined) {
       if (status !== 'completed' || merge || !opts.mergeResult?.coding_no_change_verification) throw Error('no_change_authority_invalid');
       const proof = consumeNoChangeGrant(taskId, opts.noChangeGrant);
       where.push(`status='blocked' AND blocked_reason='managed_coding_worker_exited'

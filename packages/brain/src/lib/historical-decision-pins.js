@@ -1,0 +1,3 @@
+// 授权绑定用户决定原文，调用者不能指定摘要或提供替代证据。
+export const scopeDigest='228fc6c2a4930602c59e062076f4df70ae9e9583a9c9575f5a6be45a75b46142';
+export const deliveryDigest='306104592f2405699e6ff82e1754b4eb2f6a569f985c0b0dda19292d21d356f5';
