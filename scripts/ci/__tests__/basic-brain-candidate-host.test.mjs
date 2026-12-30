@@ -337,6 +337,22 @@ for (const fault of ['', 'health', 'load']) test(`本次独占跨机候选镜像
   const deletes=f.commands().filter(a=>a.includes('rm')&&a.includes(image));
   assert.deepEqual(deletes,[['--context','mac-studio','image','rm',image]]);
 });
+for (const fault of ['', 'empty', 'last-reference', 'short-batch', 'extra-batch', 'reordered',
+  'bad-image', 'inspect-failed', 'invalid-list', 'duplicate-list']) test('候选回收按批核对完整容器身份：'+(fault||'17个容器'), t=>{
+  const f=fixture(t,fault); freshCandidate(f);
+  f.env.CONTAINER_COUNT=fault==='empty'?'0':'17';
+  const result=runBuild(f);
+  assert.equal(result.status,0,result.stderr);
+  const calls=f.commands().filter(a=>a.includes('--type=container'));
+  if(!fault||fault==='last-reference'){
+    const ids=Array.from({length:17},(_,i)=>i.toString(16).padStart(64,'0'));
+    assert.deepEqual(calls.map(a=>a.slice(6)),[ids.slice(0,16),ids.slice(16)]);
+  }
+  if(['empty','invalid-list','duplicate-list'].includes(fault)) assert.equal(calls.length,0);
+  const remove=!fault||fault==='empty';
+  assert.equal(f.commands().some(a=>a.includes('rm')&&a.includes(image)),remove);
+  assert.equal(f.state('mac-studio').images[image]===undefined,remove);
+});
 for (const fault of ['same-daemon','extra-tag','digest','referenced','container-query','daemon-drift','info-failed-text','foreign-self-digest','wrong-self-digest','multiple-self-digests']) test(`无法证明独占所有权时保留候选镜像：${fault}`,t=>{
  const f=fixture(t,fault);freshCandidate(f);
  f.run('set -euo pipefail; export BRAIN_CANDIDATE_OWNERSHIP_FILE="$PWD/logs/brain-candidate-11111111-2222-3333-4444-555555555555.json"; bash scripts/brain-build.sh; SCRIPT_DIR="$PWD/scripts"; ROOT_DIR="$PWD"; source scripts/lib/brain-staging.sh; stage_candidate "$EXPECTED_SHA" "$IMAGE" 1.0.0');

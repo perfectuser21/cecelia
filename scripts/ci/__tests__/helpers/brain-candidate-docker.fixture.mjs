@@ -122,8 +122,27 @@ if (a[0] === 'image') {
 }
 if (a[0] === 'tag') { enforceProduction(); state.tags[a[2]] = a[1]; save(); process.exit(0); }
 if (a[0] === 'images') result('1GB');
+if (a[0]==='inspect' && a[1]==='--type=container') {
+  enforceCandidate();
+  if (option('--format')!=='{{.Id}} {{.Image}}') fail('container identity missing');
+  const rows=a.slice(4).map(id=>id+' '+e.OLD_IMAGE);
+  if (fault==='referenced' || (fault==='last-reference' && rows.length===1)) rows[0]=a[4]+' '+e.IMAGE;
+  if (fault==='short-batch') rows.pop();
+  if (fault==='extra-batch') rows.push(rows[0]);
+  if (fault==='reordered') rows.reverse();
+  if (fault==='bad-image') rows[0]=a[4]+' invalid';
+  fs.writeSync(1,rows.join('\n')+'\n');
+  process.exit(fault==='inspect-failed'?42:0);
+}
 if (a[0] === 'ps') {
-  if (a.includes('-aq')) { if(fault==='container-query') fail('container query failed'); result(fault==='referenced'?'foreign-container':''); }
+  if (a.includes('-aq')) {
+    enforceCandidate();
+    if (fault==='container-query') fail('container query failed');
+    const ids=Array.from({length:Number(e.CONTAINER_COUNT ?? (fault==='referenced'?1:0))},(_,i)=>i.toString(16).padStart(64,'0'));
+    if (fault==='invalid-list') ids[0]='--help';
+    if (fault==='duplicate-list') ids[1]=ids[0];
+    result(ids.join('\n'));
+  }
   if (contains('cecelia-bluegreen-sidecar')) { enforceProduction(); result(''); }
   enforceCandidate();
   if (fault === 'cleanup-list' && state.verified) fail('candidate connection lost');
@@ -166,7 +185,6 @@ if (a[0] === 'inspect' && a[1] === 'cecelia-node-brain' && contains('.Mounts') &
 }
 if (a[0] === 'inspect') {
   enforceCandidate();
-  if (a[1] === 'foreign-container') result(e.IMAGE);
   if (!state.containers[a[1]]) fail('No such container');
   const owner = fault === 'owner' || fault === 'owner-after-restore' && state.snapshotRestored
     ? 'another-request' : state.containers[a[1]];
