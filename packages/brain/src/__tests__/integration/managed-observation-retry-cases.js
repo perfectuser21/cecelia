@@ -1,3 +1,6 @@
+import {attachReviewedCandidate} from './managed-pr-review-real-cases.js';
+import {reconcileVerifiedMerge} from '../../lib/verified-merge-reconciliation.js';
+import {refreshedCandidate} from '../../lib/managed-pr-candidate-refresh.js';
 import {createHash} from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
@@ -24,23 +27,45 @@ export async function checkObservationRetries({pool,f,run,remote,options,report,
 
  try {
   let current=run;
-  for(const [main,head] of [['3','4'],['7','8']]) {
+  const stages=[['3','4'],['7','8']];
+  if(verifyMerge)stages.push([null,null,'review'],['a','b','rebind'],['d','e','renew'],['1','2','refresh']);
+  let previous,archives=0;
+  for(const [main,head,stage] of stages) {
+   const deferred=['review','rebind','renew'].includes(stage);
    const observed={baseRefOid:remote.main,headRefName:remote.branch,headRefOid:remote.head,
     isCrossRepository:false,number:remote.number,state:'OPEN',url:remote.url};
    const sha256=createHash('sha256').update(JSON.stringify(observed)+'\n').digest('hex');
-   const candidate={schema_version:1,stage:'candidate',task_id:id,current_run_id:current,actor:f.input.claimer,
+   let candidate={schema_version:1,stage:'candidate',task_id:id,current_run_id:current,actor:f.input.claimer,
     repo:remote.repo,branch:remote.branch,pr_number:remote.number,pr_url:remote.url,head_sha:remote.head,pr_state:'OPEN',merged:false,
     recorded_at:new Date().toISOString(),facts:['宿主只读核验'],dod_evidence:{},evidence:[{
      path:'/fixture/'+id+'/'+current+'/.candidate-observation.12345678/pr.json',sha256,result:'OBSERVED',
      command:`gh pr view ${remote.number} --repo ${remote.repo} --json number,url,state,headRefName,headRefOid,isCrossRepository,baseRefOid`}]};
-   const saved=await request(app).patch('/tasks/'+id).send({result:{ship_candidate:candidate}});
-   expect(saved.status,JSON.stringify(saved.body)).toBe(200);
+   if(stage==='rebind')candidate={...previous,current_run_id:current,recorded_at:new Date().toISOString()};
+   if(stage==='renew'||stage==='refresh') {
+    const raw={headRefOid:remote.head,number:remote.number,state:'OPEN',url:remote.url};
+    candidate=refreshedCandidate(previous,current,remote.head,new Date().toISOString(),[{
+     command:'gh pr view --json number,url,state,headRefOid',result:'OBSERVED',
+     path:'/fixture/'+id+'/'+current+'/.scope-tmp/managed-pr-refresh-09EQgt/pr.json',
+     sha256:createHash('sha256').update(JSON.stringify(raw)+'\n').digest('hex')}]);
+   }
+   if(stage==='review'||stage==='renew'){
+    ({candidate}=await attachReviewedCandidate({pool,f,run:current,remote,candidate,criteria:original.result.coding_pathway_selection.acceptance,singleRecording:true}));
+   }else{
+    const saved=await request(app).patch('/tasks/'+id).send({result:{ship_candidate:candidate}});
+    expect(saved.status,stage+JSON.stringify(saved.body)).toBe(200);
+   }
+   previous=candidate;
    exitedRuns.add(current);exited.push(current);
-   const released=await reconcileManagedCodingExit({pool,taskId:id},{emit:async()=>{}});
-   expect(released).toMatchObject({status:'released',delivery:{reason:'VERIFIED_MERGE_EVIDENCE_INVALID'}});
-   remote.main=main.repeat(40);
-   const readPr=async()=>({...observed,baseRefOid:remote.main,baseRefName:'main'});
+   const readPr=async()=>({...observed,baseRefOid:remote.main,baseRefName:'main',mergeCommit:null});
+   const released=await reconcileManagedCodingExit({pool,taskId:id},{emit:async()=>{},reconcileMerge:args=>reconcileVerifiedMerge({...args,readPr})});
+   expect(released,stage).toMatchObject({status:'released',delivery:{reason:deferred?'VERIFIED_MERGE_GITHUB_PENDING':'VERIFIED_MERGE_EVIDENCE_INVALID'}});
    const recover=()=>recoverOpenPrCandidateExit({pool,taskId:id},{readPr,readRemote:async()=>structuredClone(remote),emit:async()=>{}});
+   if(deferred) {
+    expect((await recover()).status,stage).toBe('blocked');
+    if(main)remote.main=main.repeat(40);
+   } else {
+   archives++;
+   remote.main=main.repeat(40);
    await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,evidence,0,sha256}',to_jsonb(repeat('0',64))) WHERE id=$1",[id]);
    expect((await recover()).status).toBe('unconfirmed');
    await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate}',$2) WHERE id=$1",[id,candidate]);
@@ -53,23 +78,30 @@ export async function checkObservationRetries({pool,f,run,remote,options,report,
    await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[row.id,row.payload]);
    const reap=createManagedCodingExitReaper({openRecovery:recover});
    await reap(pool);
-   expect((await read()).status).toBe('blocked');
+   expect((await read()).status,stage).toBe('blocked');
    expect((await recover()).status).toBe('unconfirmed');
-   const body={...structuredClone(report),old_run_id:current,pr:{number:remote.number,head:remote.head},expected_main:main.repeat(40)};
+   }
+   const body={...structuredClone(report),old_run_id:current,pr:{number:remote.number,head:remote.head},expected_main:main?.repeat(40)};
    delete body.restore_failure_evidence;
    body.workspace_inspection.head=remote.head;
    const input={...f.input,run_id:current,report:JSON.stringify(body)};
+   if(!main){
+    const resumed=await activateManagedWorkspaceResume({pool,input},{...options,inspect});
+    expect(resumed.status).toBe('accepted');current=resumed.run_id;continue;
+   }
    const oldHead=remote.head;
    expect(remote.main).toBe(body.expected_main);
    const update=()=>updateManagedPrBranch({pool,input},{...options,inspect,checkBlockedProject:async()=>true,
     submitUpdate:async()=>{remote.head=head.repeat(40);remote.merge_base=remote.main;},
     readCommit:async()=>({sha:remote.head,parents:[oldHead,remote.main]}),isAncestor:async()=>true});
    const archived=await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='managed_initial_pr_archived' ORDER BY created_at",[id]);
-   expect(archived.rowCount).toBe(exited.length);
+   expect(archived.rowCount).toBe(archives);
+   if(!deferred){
    const first=archived.rows[0];
    await pool.query("UPDATE task_events SET payload=payload-'candidate_sha256' WHERE id=$1",[first.id]);
    await expect(update()).rejects.toThrow();
    await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[first.id,first.payload]);
+   }
    const updated=await update();expect(updated.status).toBe('verified');
    delete body.expected_main;
    body.old_checkout_head=oldHead;body.pr.head=remote.head;body.pr_update_action_id=updated.proof.action_id;
@@ -78,10 +110,10 @@ export async function checkObservationRetries({pool,f,run,remote,options,report,
    expect(resumed.status).toBe('accepted');
    expect(await activateManagedWorkspaceResume({pool,input},{...options,inspect})).toMatchObject({run_id:resumed.run_id,replay:true});
    current=resumed.run_id;
-   expect((await read()).result.ship_candidate).toBeUndefined();
+   if(!deferred)expect((await read()).result.ship_candidate).toBeUndefined();
    const refused=await pool.query(`SELECT count(*)::int AS total,count(*) FILTER(WHERE ${relevantRejectionSql('e','t')})::int AS active
     FROM task_events e JOIN tasks t ON t.id=e.task_id WHERE t.id=$1 AND e.event_type='managed_delivery_rejected'`,[id]);
-   expect(refused.rows[0]).toEqual({total:exited.length,active:0});
+   expect(refused.rows[0]).toEqual({total:archives,active:0});
   }
   if(verifyMerge)await verifyMerge(current);
  } finally {

@@ -145,8 +145,8 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   state.compareFixture=true;try{await checkCandidateRefresh({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,options:emptyOptions,report:emptyReport,scope:emptyScope,setExited:(id,value)=>value?exitedRuns.add(id):exitedRuns.delete(id)});}finally{state.compareFixture=false;}
   const {checkObservationRetries}=await import('./managed-observation-retry-cases.js');
   const retry=run=>({pool,f:empty,run,remote:emptyRemote,options:emptyOptions,report:emptyReport,exitedRuns});
-  await checkObservationRetries(retry(emptyV2.run_id),async run=>checkRealIndependentReadiness({pool,f:empty,run,remote:emptyRemote,prepared,
-   setReal:(on,options)=>{state.useReal=on;state.githubOptions=options;}}));
+  state.compareFixture=true;try{await checkObservationRetries(retry(emptyV2.run_id),async run=>checkRealIndependentReadiness({pool,f:empty,run,remote:emptyRemote,prepared,
+   setReal:(on,options)=>{state.useReal=on;state.githubOptions=options;}}));}finally{state.compareFixture=false;}
   const {checkSlowF1Candidate}=await import('./managed-pr-candidate-f1-cases.js');
   await checkSlowF1Candidate({pool,f:empty,run:emptyV2.run_id,remote:emptyRemote,setDelay:value=>{state.delay=value;},setLive:value=>{candidateLive=value;}});
   const emptyExit={...empty.identity,run_id:emptyV2.run_id,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:2,signal:null,
