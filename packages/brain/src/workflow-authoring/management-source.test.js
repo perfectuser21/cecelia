@@ -189,7 +189,7 @@ it('旧业务树无分发锁时直接读取原件，锁损坏时禁止退回同�
   await expect(envelope(d,corrupt)).rejects.toMatchObject({code:'definition_source_invalid'});
 });
 
-async function candidateActivity({change=()=>{},transport=true,slot=false,wrongOwner=false}={}){
+async function candidate({change=()=>{},transport=true,slot=false,wrongOwner=false,whole=false,wrongIntake=false}={}){
   const d=definition(),taskId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   d.workflow_id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   d.activities[1].activity_id='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -198,22 +198,28 @@ async function candidateActivity({change=()=>{},transport=true,slot=false,wrongO
   const options=gitApi({[repo]:{sha:revision,files:files(d)}});
   change(d);
   const request={workflow_id:wrongOwner?taskId:d.workflow_id};
+  const intake={workflow_id:wrongIntake?taskId:request.workflow_id};
   const task={id:taskId,status:'in_progress',payload:{workflow_authoring:true},
-    result:{workflow_authoring:{request,outputs:{compose:{definition:d}}}}};
+    result:{workflow_authoring:{request,outputs:{intake,compose:{definition:d}}}}};
   const db={query:async sql=>{
     if(sql.includes('FROM tasks'))return {rows:[task]};
     if(sql.includes('FROM skill_registry'))return {rows:[{id:skillId,status:'active'}]};
     throw Error('未知测试查询 '+sql);
   }};
-  const target={kind:'activity',...(slot?{id:taskId,slot_key:'verify'}:{id:d.activities[1].activity_id})};
+  const target=whole?{kind:'workflow',id:request.workflow_id}
+    :{kind:'activity',...(slot?{id:taskId,slot_key:'verify'}:{id:d.activities[1].activity_id})};
   return resolveInvocation(db,{mode:'candidate',authoring_task_id:taskId,compose_sha256:definitionDigest(d),
     target,input:{text:'上游原件'}},'default',{...options,probeRuntime:async()=>({ready:true})});
 }
 
 it.each([true,false])('候选整份原件相符时保留单活动直接输入，指定 slot=%s',async slot=>{
-  const result=await candidateActivity({slot});
+  const result=await candidate({slot});
   expect(result.readiness).toBe('ready');
   expect(result.envelope.activities).toMatchObject([{key:'verify',input_mapping:{text:'$input.text'}}]);
+});
+
+it('中央工作流和原单一致时可按原身份整调',async()=>{
+  expect((await candidate({whole:true})).readiness).toBe('ready');
 });
 
 it.each([
@@ -222,8 +228,11 @@ it.each([
   ['冒用工作流标识',{change:d=>{d.workflow_id=skillId;d.key='other';}}],
   ['替换活动之外的版本',{change:d=>{d.version='1.0.1';}}],
   ['原单和完整来源属于不同流程',{wrongOwner:true}],
-])('候选单活动不能因裁剪定义而接受%s',async(_case,options)=>{
-  const result=await candidateActivity(options);
+  ['整调以另一流程的更新单调用原件',{whole:true,wrongOwner:true}],
+  ['整调的需求确认与原件属于不同流程',{whole:true,wrongIntake:true}],
+  ['单活动的需求确认与原件属于不同流程',{wrongIntake:true}],
+])('中央候选拒绝%s',async(_case,options)=>{
+  const result=await candidate(options);
   expect(result.readiness).toBe('blocked');
   expect(result.gaps).toContainEqual({code:'implementation_source_unverified'});
   expect(result.envelope).toBeNull();
