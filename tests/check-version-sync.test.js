@@ -24,7 +24,8 @@ describe('check-version-sync.sh 检测 DEFINITION.md 版本漂移', () => {
     workDir = mkdtempSync(join(tmpdir(), 'version-sync-test-'));
     mkdirSync(join(workDir, 'packages', 'brain'), { recursive: true });
     writeFileSync(join(workDir, 'packages/brain/package.json'), JSON.stringify({ version: '9.9.9' }));
-    writeFileSync(join(workDir, 'packages/brain/package-lock.json'), JSON.stringify({ version: '9.9.9' }));
+    writeFileSync(join(workDir, 'packages/brain/package-lock.json'), JSON.stringify({ version: '9.9.9', packages: { '': { version: '9.9.9' } } }));
+    writeFileSync(join(workDir, 'package-lock.json'), JSON.stringify({ packages: { 'packages/brain': { version: '9.9.9' } } }));
     writeFileSync(join(workDir, '.brain-versions'), '9.9.9\n');
     // 故意写一个和 package.json 不一致的 DEFINITION.md 版本，模拟真实漂移场景
     writeFileSync(join(workDir, 'DEFINITION.md'), '**Brain 版本**: 1.0.0\n');

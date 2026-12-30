@@ -11,7 +11,7 @@ function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'facts-authority-'));
   t.after(() => rmSync(directory, {recursive: true, force: true}));
   for (const path of ['scripts/facts-check.mjs', 'scripts/check-version-sync.sh',
-    '.github/workflows/scripts/lint-migration-unique-version.cjs', 'DEFINITION.md', '.brain-versions',
+    '.github/workflows/scripts/lint-migration-unique-version.cjs', 'DEFINITION.md', '.brain-versions', 'package-lock.json',
     'packages/brain/package.json', 'packages/brain/package-lock.json', 'packages/brain/server.js',
     'packages/brain/src/tick-loop.js', 'packages/brain/src/lib/task-type-registry.js',
     'packages/brain/src/thalamus.js', 'packages/brain/src/cortex.js', 'packages/brain/src/selfcheck.js',
@@ -63,6 +63,51 @@ test('文档版本漂移仅由完整版本同步入口拒绝', t => {
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /DEFINITION\.md: 999\.0\.0/);
   assert.equal(f.facts().status, 0, '事实入口不应重复接管版本同步');
+});
+
+test('版本同步逐项核对两个锁的 Brain 版本，保留根项目自己的版本且只读', t => {
+  const f = fixture(t);
+  const check = () => f.run('bash', 'scripts/check-version-sync.sh');
+  const rootLock = 'package-lock.json', brainLock = 'packages/brain/package-lock.json';
+  const rootPath = join(f.directory, rootLock);
+  const rootData = JSON.parse(readFileSync(rootPath));
+  rootData.version = '888.0.0';
+  rootData.packages[''].version = rootData.version;
+  writeFileSync(rootPath, JSON.stringify(rootData));
+  assert.equal(check().status, 0);
+  for (const [file, entry] of [[rootLock, 'packages/brain'], [brainLock, ''], [brainLock, null]]) {
+    const path = join(f.directory, file), original = readFileSync(path);
+    for (const value of ['999.0.0', undefined]) {
+      const data = JSON.parse(original);
+      (entry === null ? data : data.packages[entry]).version = value;
+      const changed = JSON.stringify(data);
+      writeFileSync(path, changed);
+      const result = check();
+      assert.equal(result.status, 1, file + ' ' + entry + '\n' + result.output);
+      assert.ok(result.output.includes(file));
+      assert.doesNotMatch(result.output, /cd packages\/brain|npm version patch|> \.brain-versions/);
+      assert.equal(readFileSync(path, 'utf8'), changed);
+    }
+    writeFileSync(path, original);
+  }
+});
+
+test('必需版本文件缺失、版本源失效或文档缺行均不能跳过', t => {
+  const f = fixture(t);
+  for (const [file, broken] of [
+    ['packages/brain/package.json', '{"version":"01.2.3"}'], ['package-lock.json', '{'],
+    ['packages/brain/package-lock.json', '{}'], ['.brain-versions', ''], ['DEFINITION.md', '# 文档\n'],
+  ]) {
+    const path = join(f.directory, file), original = readFileSync(path);
+    rmSync(path);
+    for (const missing of [true, false]) {
+      if (!missing) writeFileSync(path, broken);
+      const result = f.run('bash', 'scripts/check-version-sync.sh');
+      assert.equal(result.status, 1, result.output);
+      assert.ok(result.output.includes(file));
+    }
+    writeFileSync(path, original);
+  }
 });
 
 test('事实入口仍拒绝不存在的schema地板', t => {
