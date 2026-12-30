@@ -37,21 +37,34 @@ const sourcePath=(repo,key)=>repo===CENTRAL_REPO?centralContractPath(key):`produ
 const SOURCE_OWNER_FIELDS=['id','key','name','channel','capability_id','status','source_repo','source_path','source_capability','source_workflow'];
 const sourceOwner=row=>Object.fromEntries(SOURCE_OWNER_FIELDS.map(k=>[k,row[k]]));
 function sourceOwnerRequirements(definitions){
-  return definitions.filter(w=>w.payload.contract?.contract_key).map(w=>{
+  const needs=definitions.filter(w=>w.payload.contract?.contract_key).map(w=>{
     const doc=w.payload.contract;
     return {capability:doc.capability,capability_id:w.payload.capability_id,
       ...(Object.hasOwn(doc,'brain_workflow_key')&&Object.hasOwn(doc,'source_repo')?{
         workflow_id:w.workflow_id,contract_key:doc.contract_key,brain_workflow_key:doc.brain_workflow_key,
         source_repo:doc.source_repo,source_workflow:doc.workflow}:{}),};
   });
+  const known=new Set(needs.map(n=>n.contract_key));
+  for(const {payload:{contract}} of definitions){
+    if(contract?.source_repo!==CENTRAL_REPO)continue;
+    for(const slot of contract.activities??[]){
+      const key=typeof slot.ref==='string'&&slot.ref.split('.')[0];
+      if(!key||known.has(key))continue;
+      known.add(key);
+      needs.push({reference_only:true,contract_key:key,brain_workflow_key:key,
+        source_repo:CENTRAL_REPO,source_workflow:key.replaceAll('_','-')});
+    }
+  }
+  return needs;
 }
 function sourceOwnerMatches(owner,need,journeys){
   if(!need.contract_key)return owner.source_capability===need.capability&&owner.capability_id===need.capability_id;
-  const caps=journeys.filter(j=>j.id===need.capability_id&&j.parent_journey_id!=null);
-  return owner.id===need.workflow_id&&owner.key===need.brain_workflow_key&&owner.capability_id===need.capability_id
+  const caps=journeys.filter(j=>j.id===owner.capability_id&&j.parent_journey_id!=null);
+  return (need.reference_only?owner.status==='retired':owner.id===need.workflow_id&&owner.capability_id===need.capability_id)
+    &&owner.key===need.brain_workflow_key
     &&owner.source_capability===need.contract_key&&owner.source_path===sourcePath(need.source_repo,need.contract_key)
     &&owner.source_repo===need.source_repo&&owner.source_workflow===need.source_workflow
-    &&caps.length===1&&caps[0].capability_code===need.capability;
+    &&caps.length===1&&(need.reference_only?!!caps[0].capability_code:caps[0].capability_code===need.capability);
 }
 function freezeSourceRegistry(q,definitions,workflows,gap,journeys){
   const needs=sourceOwnerRequirements(definitions);
@@ -60,7 +73,7 @@ function freezeSourceRegistry(q,definitions,workflows,gap,journeys){
   for(const need of needs){
     const matches=workflows.filter(w=>need.contract_key?sourceOwnerMatches(w,need,journeys):w.source_capability===need.capability);
     const owner=matches.length===1?matches[0]:null;
-    if(!owner||owner.source_repo!==q.repo||owner.capability_id!==need.capability_id
+    if(!owner||owner.source_repo!==q.repo||(!need.reference_only&&owner.capability_id!==need.capability_id)
       ||owner.source_path!==sourcePath(q.repo,need.contract_key||need.capability)
       ||(!definitions.some(w=>w.workflow_id===owner.id)&&owner.status!=='retired')){
       gap('definition_source_owner_unknown',need);return null;
@@ -103,7 +116,8 @@ export function implementationSourceOwners(s){
   const needs=sourceOwnerRequirements(s.definitions.workflows);
   return [...s.canonical.workflows,...(s.source_registry?.workflows||[]).filter(w=>!s.canonical.workflows.some(c=>c.id===w.id))].map(w=>{
     const need=needs.find(n=>n.contract_key&&sourceOwnerMatches(w,n,s.canonical.journeys));
-    return need&&s.source_registry?.workflows.some(owner=>owner.id===w.id)?{...w,capability_code:need.capability}:w;
+    return need&&s.source_registry?.workflows.some(owner=>owner.id===w.id)
+      ?{...w,capability_code:s.canonical.journeys.find(j=>j.id===w.capability_id&&j.parent_journey_id!=null).capability_code}:w;
   });
 }
 /** Factory 完整来源证据始终不授予流程执行权限。 */
@@ -268,6 +282,7 @@ export async function readImplementationSnapshotInTransaction(db,q){
     (await db.query('SELECT * FROM workflows WHERE source_repo=$1 ORDER BY id',[anchor.repo])).rows;
   const selected=[];
   for(const id of [...new Set(candidates.map(r=>r.workflow_id))]){
+    if(q.repo===CENTRAL_REPO&&workflows.some(w=>w.id===id&&w.status==='retired'))continue;
     let rows=candidates.filter(r=>r.workflow_id===id);
     if(crossConsumer&&id===EXISTING_OPS_IDENTITIES.find(i=>i.workflow_key==='factory_f3_ops').workflow_id)rows=rows.filter(r=>rowsMatchingCross.has(r.id));
     const current=rows.find(r=>r.id===workflows.find(w=>w.id===id)?.current_definition_version_id);

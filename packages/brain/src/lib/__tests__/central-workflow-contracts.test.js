@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
-import { centralFixture } from '../../__tests__/fixtures/central-workflow.js';
+import { centralFixture, sharedCentralFixture } from '../../__tests__/fixtures/central-workflow.js';
 import { loadCentralPlans } from '../central-workflow-contracts.js';
 import { storeActivityContracts } from '../activity-contract-store.js';
 
@@ -95,4 +95,37 @@ it('拿锁后发现异仓已占用同一技术能力，回滚且不改动活动�
   expect(query).toHaveBeenCalledWith('ROLLBACK');
   expect(query.mock.calls.some(([sql]) => /^\s*(INSERT|UPDATE|DELETE|COMMIT)\b/.test(sql))).toBe(false);
   expect(release).toHaveBeenCalledOnce();
+});
+
+it('现役流程只借用退役归属方的共享活动，不恢复退役流程或引入其宿主', async () => {
+  const { consumer, owner, readArtifact } = sharedCentralFixture();
+  const unused = { ...owner.registration, id: 'unused', key: 'unused', source_workflow: 'unused',
+    source_capability: 'unused', source_path: 'distribution/workflows/unused.json' };
+  const rows = [unused, consumer.registration, owner.registration];
+  const plans = await loadCentralPlans(rows, consumer.revision, { readArtifact });
+  expect(plans.map(p => p.workflow.key)).toEqual(['sample_flow']);
+  const [plan] = plans;
+  expect(plan.contract.activities[1]).toEqual({ ref: 'shared_flow.prepare' });
+  expect(plan.activities).toHaveLength(2);
+  const shared = plan.activities[1];
+  expect(shared).toMatchObject({ sequence_no: 2, source_ref: 'shared_flow.prepare',
+    activity: { from: 'shared_flow', key: 'prepare', order: 1 } });
+  const bindings = shared.bindings.filter(b => b.kind !== 'raw');
+  expect(bindings).toHaveLength(1);
+  expect(bindings[0]).toMatchObject({ status: 'verified', path: owner.workflow.activities[0].skill_path });
+  expect(bindings[0].purpose).toBeUndefined();
+  expect(owner.registration.status).toBe('retired');
+});
+
+it.each([
+  ['登记缺失', 'REFERENCE_OWNER', ({ owner }) => { owner.registration = null; }],
+  ['登记能力错配', 'OWNER', ({ owner }) => { owner.registration.capability_code = 'wrong'; }],
+  ['引用原文漂移', 'REFERENCE_SOURCE', ({ owner }) => { owner.document.name = '已改'; resealContract(owner); }],
+  ['活动方法错版', 'REFERENCE_TARGET', ({ owner }) => { owner.workflow.activities[0].skill_version = '9.9.9'; owner.seal(); }],
+])('退役归属方%s仍拒绝同步', async (_, reason, edit) => {
+  const f = sharedCentralFixture();
+  edit(f);
+  const rows = [f.consumer.registration, f.owner.registration].filter(Boolean);
+  await expect(loadCentralPlans(rows, f.consumer.revision, { readArtifact: f.readArtifact }))
+    .rejects.toMatchObject({ code: 'CENTRAL_CONTRACT_' + reason });
 });

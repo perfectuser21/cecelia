@@ -79,29 +79,32 @@ function verifyProfile({ bundle, workflow: w, document: doc, files }, slots) {
   return w.definition_bindings;
 }
 
-function resolveSlots({ document: doc, workflow: w, files }, owners) {
+async function resolveSlots({ document: doc, workflow: w, files }, loadOwner) {
   check(Array.isArray(doc.activities) && doc.activities.length > 0 && Array.isArray(w.activities)
     && doc.activities.length === w.activities.length, 'ACTIVITIES');
-  const seen = new Set();
-  return doc.activities.map((slot, index) => {
+  const seen = new Set(), slots = [];
+  for (const [index, slot] of doc.activities.entries()) {
     const method = w.activities[index];
-    let source = slot;
+    let source = slot, from = w.key, order = index + 1;
     if (Object.hasOwn(slot, 'ref')) {
       check(Object.keys(slot).length === 1 && typeof slot.ref === 'string', 'REFERENCE');
-      const [from, key, ...rest] = slot.ref.split('.');
-      const owner = owners.get(from);
-      check(owner && from !== w.key && validKey(key) && !rest.length, 'REFERENCE_OWNER');
+      const [ownerKey, key, ...rest] = slot.ref.split('.');
+      check(ownerKey !== w.key && validKey(ownerKey) && validKey(key) && !rest.length, 'REFERENCE_OWNER');
+      const owner = await loadOwner(ownerKey);
       const path = owner.workflow.contract_source.path;
       check(files.get(path)?.equals(owner.files.get(path)), 'REFERENCE_SOURCE');
-      const i = owner.document.activities.findIndex(a => a.key === key);
-      check(i >= 0 && same(owner.workflow.activities[i], method), 'REFERENCE_TARGET');
-      source = owner.document.activities[i];
-    } else {
-      check(source.order === index + 1 && validKey(source.key) && nonempty(source.name)
-        && source.implementation_bindings === undefined && source.execution?.primary_kind === 'agent'
-        && source.runtime?.entry === 'host.mjs' && source.runtime.protocol === 'json-stdio-v1'
-        && source.runtime.executor_kind === 'agent', 'ACTIVITY');
+      const matches = owner.document.activities.filter(a => (a.key ?? a.ref?.split('.')[1]) === key);
+      check(matches.length === 1 && matches[0].key === key && !Object.hasOwn(matches[0], 'ref'), 'REFERENCE_TARGET');
+      source = matches[0];
+      from = ownerKey;
+      order = owner.document.activities.indexOf(source) + 1;
+      check(same(owner.workflow.activities[order - 1], method)
+        && owner.workflow.definition_bindings.some(b => b.kind === 'skill' && b.path === method.skill_path), 'REFERENCE_TARGET');
     }
+    check(source.order === order && validKey(source.key) && nonempty(source.name)
+      && source.implementation_bindings === undefined && source.execution?.primary_kind === 'agent'
+      && source.runtime?.entry === 'host.mjs' && source.runtime.protocol === 'json-stdio-v1'
+      && source.runtime.executor_kind === 'agent', 'ACTIVITY');
     const { key } = source;
     check(!seen.has(key) && method.activity_ref === (slot.ref ?? `${w.key}.${key}`)
       && method.activity_version === source.version && nonempty(method.skill_name)
@@ -109,13 +112,14 @@ function resolveSlots({ document: doc, workflow: w, files }, owners) {
       && Array.isArray(source.steps) && source.steps.length > 0
       && source.steps.every(s => same(s.implementation, { status: 'implemented', ref: method.skill_path })), 'METHOD');
     seen.add(key);
-    return { key, source, method, ref: slot.ref ?? null };
-  });
+    slots.push({ key, source, method, from, ref: slot.ref ?? null });
+  }
+  return slots;
 }
 
-async function prepareOwner(row, { owners, definitions, shared, options }) {
-  const pkg = owners.get(row.key), { document, workflow } = pkg;
-  const slots = resolveSlots(pkg, owners);
+async function prepareOwner(row, { loadOwner, definitions, shared, options }) {
+  const pkg = await loadOwner(row.key), { document, workflow } = pkg;
+  const slots = await resolveSlots(pkg, loadOwner);
   const hosts = verifyProfile(pkg, slots);
   const privateHostSlot = slots.find(s => !s.ref && !shared.has(s.method.activity_ref));
   check(privateHostSlot, 'PRIVATE_HOST');
@@ -123,7 +127,7 @@ async function prepareOwner(row, { owners, definitions, shared, options }) {
   for (const slot of slots) {
     if (slot.ref) {
       activities.push({ ref: slot.ref });
-      continue;
+      if (definitions.has(slot.ref)) continue;
     }
     const { method, source } = slot;
     const skill = hosts.find(b => b.path === method.skill_path);
@@ -140,8 +144,8 @@ async function prepareOwner(row, { owners, definitions, shared, options }) {
       const index = bindings.find(b => b.path === workflow.workflow_skill.path);
       check(index?.name === workflow.workflow_skill.name && index.version === workflow.version, 'WORKFLOW_SKILL');
     }
-    activities.push(activity);
-    const resolved = { ...activity, from: row.key };
+    if (!slot.ref) activities.push(activity);
+    const resolved = { ...activity, from: slot.from };
     definitions.set(method.activity_ref, { activity: resolved, bindings, sha256: stepSha256(resolved) });
   }
   return { ...document, source_repo: CENTRAL_REPO, runtime: workflow.runtime, activities };
@@ -153,8 +157,12 @@ export async function loadCentralPlans(registrations, revision, options = {}) {
   check(['key', 'id'].every(field => new Set(registrations.map(w => w[field])).size === registrations.length), 'DUPLICATE');
   const active = registrations.filter(w => w.status !== 'retired');
   if (!active.length) return [];
+  const registered = new Map(registrations.map(row => [row.key, row]));
   const owners = new Map(), definitions = new Map(), plans = [];
-  for (const row of active) {
+  async function loadOwner(key) {
+    if (owners.has(key)) return owners.get(key);
+    const row = registered.get(key);
+    check(row, 'REFERENCE_OWNER');
     const pkg = await readCentralWorkflow(row.key, revision, options);
     const { document: doc, workflow: w } = pkg;
     check(w.contract_source.path === row.source_path && w.contract_source.repo === row.source_repo
@@ -163,10 +171,11 @@ export async function loadCentralPlans(registrations, revision, options = {}) {
       && doc.commander_skill === undefined && doc.input_schema === undefined
       && (doc.capability_id === undefined || doc.capability_id === row.capability_id), 'OWNER');
     owners.set(row.key, pkg);
+    return pkg;
   }
   const shared = await centralReferencedActivities(revision, options);
   for (const workflow of active) {
-    const contract = await prepareOwner(workflow, { owners, definitions, shared, options });
+    const contract = await prepareOwner(workflow, { loadOwner, definitions, shared, options });
     plans.push({ workflow, contract });
   }
   return plans.map(({ workflow, contract }) => ({

@@ -81,9 +81,9 @@ export async function syncActivityContracts(pool, { repo=CONTRACT_REPO, fetchFn 
   if(repo===CENTRAL_REPO){
     if(!/^[a-f0-9]{40}$/.test(expectedRevision??''))throw Error('中央来源必须指定固定版本');
     const registrations=(await pool.query(REGISTRATIONS_SQL,[repo])).rows;
+    if(!registrations.length)throw Error('中央仓未登记可同步工作流');
     const options={fetchFn,resolveToken,signal,deadline,readArtifact};
     const plans=await loadCentralPlans(registrations,expectedRevision,options);
-    if(!plans.length)throw Error('中央仓未登记可同步工作流');
     return storeActivityContracts(pool,plans,expectedRevision,repo,registrations,{beforeCommit,synchronizeSteps});
   }
   if(repo!==CONTRACT_REPO)throw Error('工作流契约来源未登记');

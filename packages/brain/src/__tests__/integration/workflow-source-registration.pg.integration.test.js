@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { beforeAll, afterAll, it, expect } from 'vitest';
 import { registerWorkflowSource } from '../../lib/workflow-source-registration.js';
+import { syncActivityContracts } from '../../activity-contract-sync.js';
+import { versionsDatabase,seedWorkflows } from '../fixtures/definition-versions-db.js';
 import { centralFixture } from '../fixtures/central-workflow.js';
 import { DB_DEFAULTS } from '../../db-config.js';
 const database=DB_DEFAULTS.database;
@@ -48,4 +50,29 @@ it('中央与 Workspace 共享活动身份，禁止跨仓重复归属；同一�
   .rejects.toMatchObject({code:'WORKFLOW_SOURCE_ALREADY_OWNED'});
  await registerWorkflowSource(scoped,{...base,...legacy,expected:{...next,contract_sync_revision:2}},{readContract});
  expect(await read()).toMatchObject({...legacy,contract_sync_revision:3,status:'paused',version:'2.0'});
+});
+
+it('中央来源无登记时拒绝，全退役则不下载包，停用引用且保留其他流程仍在使用的活动',async()=>{
+ const f=await versionsDatabase();
+ try{
+  const {db}=f, {keyword,benchmark}=await seedWorkflows(db);
+  await f.migrate();
+  const {registration:w,revision}=centralFixture();
+  const options={repo:w.source_repo,expectedRevision:revision,synchronizeSteps:true,readArtifact:()=>{throw Error('不应取包');}};
+  await expect(syncActivityContracts(db,options)).rejects.toThrow('中央仓未登记');
+  await db.query(`UPDATE workflows SET status='retired',key=$2,source_repo=$3,source_path=$4,
+    source_capability=$2,source_workflow=$5 WHERE id=$1`,[keyword,w.key,w.source_repo,w.source_path,w.source_workflow]);
+  const own=randomUUID(),shared=randomUUID();
+  await db.query(`INSERT INTO activities(id,name,capability_key,activity_key,status) VALUES
+    ($1,'自用',$3,'own','planned'),($2,'共用',$3,'shared','planned')`,[own,shared,w.key]);
+  await db.query(`INSERT INTO workflow_activity_refs(workflow_id,slot_key,activity_id,sequence_no,active)
+    VALUES($1,'own',$3,1,true),($1,'shared',$4,2,true),($2,'shared',$4,1,true)`,[keyword,benchmark,own,shared]);
+  const active=async()=> (await db.query('SELECT workflow_id FROM workflow_activity_refs WHERE active')).rows;
+  await expect(syncActivityContracts(db,{...options,beforeCommit:()=>{throw Error('提交中断');}})).rejects.toThrow('提交中断');
+  expect(await active()).toHaveLength(3);
+  expect((await syncActivityContracts(db,options)).deprecated).toEqual([w.key+'.own']);
+  expect(await active()).toEqual([{workflow_id:benchmark}]);
+  expect((await db.query('SELECT status FROM activities WHERE id=$1',[shared])).rows[0].status).toBe('planned');
+  expect((await syncActivityContracts(db,options)).deprecated).toEqual([]);
+ }finally{await f.close();}
 });

@@ -94,7 +94,7 @@ async function verifySkillOrigin({doc,ref,profile,workflow,lock,components,read}
 async function verifyCentralFoundation(snapshot,options){
  const {revision,definitions}=snapshot,{workflows,activities}=definitions;
  need(snapshot.scope==='zenithjoy'&&workflows.length>0&&snapshot.canonical?.workflows?.length===workflows.length
-  &&snapshot.source_registry?.workflows?.length===workflows.length,'REGISTRATION');
+  &&snapshot.source_registry?.workflows?.filter(w=>w.status!=='retired').length===workflows.length,'REGISTRATION');
  const plans=await loadCentralPlans(implementationSourceOwners(snapshot),revision,options);
  const byWorkflow=new Map(workflows.map(row=>[row.workflow_id,row]));
  const byActivity=new Map(activities.map(row=>[row.payload.definition_key,row]));
