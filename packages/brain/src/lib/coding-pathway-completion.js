@@ -7,7 +7,7 @@ import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
 import { QA_STAGE_SEAL, readIndependentE2E, validNoChangeReadback } from './poteto-independent-e2e.js';
 import { investigationRevision } from './coding-investigation-contract.js';
-import { isPotetoPlaybook, nativeDelivery, nativeMutationError, ordinaryHeadedTask } from './poteto-playbooks.js';
+import { isPotetoPlaybook, nativeDelivery, nativeCompletionError, nativeMutationError, ordinaryHeadedTask } from './poteto-playbooks.js';
 const revision = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
 const play = /^[a-z][a-z0-9-]{0,63}$/;
@@ -334,11 +334,11 @@ export function codingPathwayReadbackTerminalStatus(task, taskId) {
   if (!RELAY_TERMINAL_STATUSES.includes(status)) return ['blocked', 'cancelled'].includes(status) ? status : null;
   return assessCodingCompletion(task, status, { readback: true })?.code ? null : status;
 }
-
 export function assessCodingCompletion(task, status, { readback = false, durablePostMerge = false, terminal } = {}) {
   if (requiresDirectorRead(task) && (status !== 'completed' || !usesShippingEvidence(task.result))) return {code:'DIRECTOR_PR_REQUIRED',error:'读取合同需要合并证据'};
   if (status === 'completed' && ordinaryHeadedTask(task)) {
-    return readNativeDelivery(task) ?? {code:'NATIVE_DELIVERY_EVIDENCE_REQUIRED', error:'请先在原单 result 中核对 actor、facts、pr_url、head_sha，并在 result.evidence 记录同一候选的独立实跑证据'};
+    const delivery = readNativeDelivery(task);
+    return nativeCompletionError(task.result, delivery) ?? delivery ?? {code:'NATIVE_DELIVERY_EVIDENCE_REQUIRED', error:'请先在原单 result 中核对 actor、facts、pr_url、head_sha，并在 result.evidence 记录同一候选的独立实跑证据'};
   }
   const selection = readTaskCodingSelection(task, { allowReleasedClaim: readback });
   if (!selection) {

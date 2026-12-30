@@ -52,12 +52,28 @@ export function nativeDelivery(task, selection) {
   return report ? {actor, repo, pr_url, head_sha, verifier:report.verifier, base:report.base_sha} : null;
 }
 
+// 交接仍须能读到失败证据。只有结单时，才判断当前交付是否还有未决项。
+const failed = value => text(value) && ['FAIL','FAILED','FAILURE','ERROR'].includes(value.trim().toUpperCase());
+
+export function nativeCompletionError(result, delivery) {
+  const incomplete = [result, result?.handoff].some(record =>
+    failed(record?.verdict) || (Array.isArray(record?.not_done) && record.not_done.some(text)));
+  const failedRun = delivery && result.evidence.some(item =>
+    item?.head_sha === delivery.head_sha && (item.base_sha == null || item.base_sha === delivery.base)
+    && failed(item.result));
+  if (incomplete || failedRun)
+    return {code:'NATIVE_DELIVERY_INCOMPLETE', error:'原单仍有失败记录或未完成项，由原执行者继续修复、复验并更新当前交付结果'};
+  return null;
+}
+
 export function nativeMutationError(task, patch, status) {
   if (!ordinaryHeadedTask(task)) return null;
   const changed = key => Object.hasOwn(patch,key) && !isDeepStrictEqual(task.result?.[key],patch[key]);
-  if ((status === 'completed' || task.status === 'completed')
-    && ['actor','facts','evidence','head_sha','pr_url',...priorDelivery].some(changed))
-    return {code:'CODING_PATHWAY_COMPLETION_RESULT_IMMUTABLE',error:'完成时不可替换原单的执行者或验证记录'};
+  if (status === 'completed' || task.status === 'completed') {
+    if (['actor','facts','evidence','head_sha','pr_url',...priorDelivery].some(changed))
+      return {code:'CODING_PATHWAY_COMPLETION_RESULT_IMMUTABLE',error:'完成时不可替换原单的执行者或验证记录'};
+    return nativeCompletionError(patch);
+  }
   if (changed('actor') && (!text(task.claimed_by) || patch.actor !== task.claimed_by))
     return {code:'CODING_PATHWAY_ACTOR_MISMATCH',error:'原单记录须与原执行者一致'};
   return null;
