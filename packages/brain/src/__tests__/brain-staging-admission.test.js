@@ -49,6 +49,9 @@ case "$1" in
    [[ "$MODE" != *-no-mount ]] || exit 1
    echo 'bind /mnt/openclaw_data/docker false'; exit 0
   fi
+  if [[ "$*" == *'{{.Id}}'*cecelia.staging.request* ]]; then
+   printf '%064d "admission-v1" "%s"\\n' 1 "$(cat "$STATE/$2")"; exit
+  fi
   if [[ "$*" == *cecelia.staging.request* ]]; then cat "$STATE/$2"; exit; fi
   if [[ "$*" == *cecelia.staging* ]]; then echo admission-v1; exit; fi
   if [[ "$*" != *--format* ]]; then [[ -f "$STATE/$2" ]]; exit; fi

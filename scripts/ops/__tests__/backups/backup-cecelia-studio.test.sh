@@ -201,7 +201,7 @@ for (const exit of [0, 42]) test(`发布快照退出码 ${exit} 后排队备份�
     }
     candidate_docker() {
       case "$*" in
-        *'.Id'*) printf '%064d' 1 ;;
+        *'.Id'*staging.request*) printf '%064d "admission-v1" "%s"' 1 "$request_id" ;;
         *staging.request*) echo "$request_id" ;;
         *cecelia.staging*) echo admission-v1 ;;
         *'df -Pk'*) printf 'header\nfixture 30000000 5000000 25000000 10%% /\n' ;;

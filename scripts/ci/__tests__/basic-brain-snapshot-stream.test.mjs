@@ -17,6 +17,7 @@ docker() {
 candidate_docker() {
   case "$1:$2" in
     inspect:*) case "$4" in
+      *Id*request*) printf '%064d "admission-v1" "%s"' 1 "$request_id" ;;
       *Id*) printf '%064d' 1 ;;
       *request*) echo "$request_id" ;;
       *) echo admission-v1 ;;
@@ -36,7 +37,7 @@ test('仅实测版本且双端支持时导出一次 zstd，其他情况保留 gz
   const dir = mkdtempSync(join(tmpdir(), 'snapshot-stream-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const tool = (name, script) => writeFileSync(join(dir, name), '#!/bin/sh\n' + script, { mode: 0o755 });
-  tool('pg_restore', `if test "$1" = --version; then echo "pg_restore (PostgreSQL) $receiver"; else cat; fi`);
+  tool('pg_restore', `if test "$1" = --version; then echo "pg_restore (PostgreSQL) $receiver"; else echo "$@"; cat; fi`);
   tool('pg_config', `if test "$1" = --version; then echo "PostgreSQL $config"; else echo "$flags"; fi`);
   const version = '17.12 (Debian)';
   for (const [overrides, expected] of [
@@ -51,6 +52,8 @@ test('仅实测版本且双端支持时导出一次 zstd，其他情况保留 gz
       echo "$@"`);
     const result = spawnSync('bash', ['-c', body], { env, encoding: 'utf8', cwd: new URL('../../../', import.meta.url) });
     assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.match(/--transaction-size=\d+/g), ['--transaction-size=250']);
+    assert.match(result.stdout, /--exit-on-error/);
     assert.deepEqual(result.stdout.match(/--compress=\S+/g), [`--compress=${expected}:1`], JSON.stringify(overrides));
   }
 });

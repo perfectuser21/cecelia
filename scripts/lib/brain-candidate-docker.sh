@@ -238,11 +238,30 @@ console.log(m.Id);}catch{process.exit(1)}
 NODE
     ) || { echo '候选副本保留：镜像非本次独占或元数据未知' >&2; return 0; }
     containers=$(candidate_docker ps -aq --no-trunc) || return 1
-    for container in $containers; do
-        referenced=$(candidate_docker inspect "$container" --format '{{.Image}}') || return 1
-        [[ "$referenced" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
-        [[ "$referenced" != "$target" ]] || { echo "候选副本保留：仍有容器引用" >&2; return 0; }
-    done
+    if [[ -n "$containers" ]]; then
+        local -a ids=() batch
+        local offset index rows row
+        # 拒绝残缺或重复的清单；只把完整的容器 ID 交给 inspect。
+        awk 'seen[$0]++ {exit 1}' <<< "$containers" || return 1
+        while IFS= read -r container; do
+            [[ "$container" =~ ^[a-f0-9]{64}$ ]] || return 1
+            ids+=("$container")
+        done <<< "$containers"
+        # 每批共用一次跨机调用，仍受回收超时约束。逐行核对身份和顺序。
+        for ((offset=0; offset<${#ids[@]}; offset+=16)); do
+            batch=("${ids[@]:offset:16}")
+            rows=$(candidate_docker inspect --type=container --format '{{.Id}} {{.Image}}' "${batch[@]}") || return 1
+            index=0
+            while IFS= read -r row; do
+                ((index < ${#batch[@]})) || return 1
+                referenced=${row#* }
+                [[ "$row" == "${batch[index]} $referenced" && "$referenced" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+                [[ "$referenced" != "$target" ]] || { echo "候选副本保留：仍有容器引用" >&2; return 0; }
+                index=$((index+1))
+            done <<< "$rows"
+            ((index == ${#batch[@]})) || return 1
+        done
+    fi
     actual_candidate=$(candidate_docker info --format '{{.ID}}') || return 1
     actual_production=$(candidate_docker_cli info --format '{{.ID}}') || return 1
     [[ "$actual_candidate" == "$candidate" && "$actual_production" == "$production" ]] || { echo '候选副本保留：daemon身份已变化' >&2; return 1; }
