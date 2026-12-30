@@ -48,12 +48,39 @@ export async function checkMachineReview(options) {
   expect((await post(body)).status).not.toBe(200);
   await pool.query("UPDATE tasks SET status='in_progress' WHERE id=$1",[r.authority_id]);
   expect((await reserve()).rowCount).toBe(0);
+  const {rows:[outcome]}=await pool.query("SELECT id,payload,created_at::text FROM task_events WHERE task_id=$1 AND event_type='managed_delivery_deferred' AND payload->>'attempt_id'=$2",[id,review.attempt_id]);
+  await pool.query("UPDATE task_events SET payload=$2 WHERE id=$1",[outcome.id,{...outcome.payload,code:'VERIFIED_MERGE_GITHUB_PENDING'}]);
+  expect((await post(body)).status).toBe(409);
+  await pool.query("UPDATE task_events SET payload=$2,created_at=clock_timestamp() WHERE id=$1",[outcome.id,outcome.payload]);
+  expect((await post(body)).body.code).toBe('VERIFIED_MERGE_MANAGED_RETRY_PENDING');
+  await pool.query('UPDATE task_events SET created_at=$2 WHERE id=$1',[outcome.id,outcome.created_at]);
+  expect((await reserve()).rowCount).toBe(0);
+  // 分别验证非机读结果、审批撤销两种终止分支，每次还原隔离库场景。
+  for(const revoke of [false,true]) {
+   const write=process.env.DIRECTOR_INTAKE_WRITE;
+   reader.readMachineResult.mockImplementationOnce(async()=>{
+    if(revoke)process.env.DIRECTOR_INTAKE_WRITE='0';
+    return {mode:'authorized_automation',user_read:true};
+   });
+   let failed;
+   try {failed=await post(body);}finally{process.env.DIRECTOR_INTAKE_WRITE=write;}
+   expect(failed.body.code).toBe(revoke?'DIRECTOR_MACHINE_REVOKED':'VERIFIED_MERGE_MACHINE_REVIEW_UNCONFIRMED');
+   expect((await reserve()).rowCount).toBe(1);
+   expect((await post(body)).status).toBe(409);
+   const history=await pool.query("SELECT event_type FROM task_events WHERE task_id=$1 AND event_type IN ('director_machine_consumed','managed_machine_read_failed','verified_merge_reconciled')",[id]);
+   expect(history.rows).toEqual([{event_type:'managed_machine_read_failed'}]);
+   await pool.query("DELETE FROM task_events WHERE task_id=$1 AND event_type IN ('managed_machine_read_failed','managed_machine_read_reserved')",[id]);
+  }
   const pair=await Promise.all([post(body),post(body)]);
   const success=pair.find(x=>x.status===200);
   expect(success?.body,JSON.stringify(pair.map(x=>x.body.code))).toMatchObject({status:'completed',merge_sha:verified.merge_sha,replay:false});
   expect((await reserve()).rowCount).toBe(1);
   expect((await post(body)).body).toMatchObject({status:'completed',replay:true});
   expect((await post({...plain,machine_read_review:{...review,blocking_pid:103}})).status).not.toBe(200);
+  const {rows:[event]}=await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='director_machine_consumed'",[id]);
+  await pool.query("UPDATE task_events SET payload=payload-'consumer_sha256' WHERE id=$1",[event.id]);
+  expect((await post(body)).status).toBe(409);
+  await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[event.id,event.payload]);
   return success.body;
  } finally {
   if(prior===undefined)delete process.env.CECELIA_INTERNAL_TOKEN;else process.env.CECELIA_INTERNAL_TOKEN=prior;
