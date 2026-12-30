@@ -25,7 +25,7 @@ import { ordinaryHeadedTask } from './poteto-playbooks.js';
 import { trustedInvestigationContinuation } from './coding-investigation-contract.js';
 import { codingInvestigationReceipt, investigationContinuation } from './coding-investigation-relay.js';
 import { createRoutedTask } from '../work-routing-store.js';
-import { buildHandoff, canRelayHandoff, hasHandoff, saveHandoff } from '../handoff.js';
+import { buildHandoff, buildHandoffLogEntry, canRelayHandoff, HANDOFF_LOG_MAX, hasHandoff, publishSavedHandoff, saveHandoff } from '../handoff.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
 import { applyHandoffBriefDelta } from './project-brief-apply.js';
 
@@ -146,9 +146,16 @@ export async function ensureHandoffOnComplete(pool, task, { sessionId = null } =
     const handoff=buildHandoff({task_id:task.id,title:task.title,verdict:'PASS',done:['完成只读诊断'],next_steps:diagnosis.next_steps});
     await saveHandoff({pool},handoff);return {handoff,synthesized:false};
   }
+  const delivery = ordinaryHeadedTask(task) && readNativeDelivery(task);
+  const handoff = synthesizeHandoff(task, delivery, sessionId);
+  await saveHandoff({ pool }, handoff);
+  if (!delivery) console.warn(`[relay-baton] task=${task.id} 转 completed 无 handoff → 已合成（synthesized）。有头会话应自己写。`);
+  return { handoff, synthesized: true };
+}
+
+function synthesizeHandoff(task, delivery, sessionId) {
   const summary = task.result?.summary || task.summary;
   const ordinary = ordinaryHeadedTask(task);
-  const delivery = ordinary && readNativeDelivery(task);
   const artifacts = delivery ? {
     pr_urls: [delivery.pr_url],
     branch: task.payload.branch,
@@ -160,7 +167,7 @@ export async function ensureHandoffOnComplete(pool, task, { sessionId = null } =
   const handoff = buildHandoff({
     task_id: task.id,
     title: task.title,
-    verdict: ordinary ? task.result?.verdict : (task.result?.verdict === 'FAIL' ? 'FAIL' : 'PASS'),
+    verdict: task.result?.verdict,
     done: delivery ? [...task.result.facts, summary] : [summary || `完成：${task.title || task.id}`],
     not_done: ordinary ? task.result?.not_done : [],
     data_sources: ordinary ? [`GET /api/brain/tasks/${task.id}`] : [],
@@ -168,9 +175,21 @@ export async function ensureHandoffOnComplete(pool, task, { sessionId = null } =
   });
   handoff.synthesized = true;
   handoff.session_id = sessionId;
-  await saveHandoff({ pool }, handoff);
-  if (!delivery) console.warn(`[relay-baton] task=${task.id} 转 completed 无 handoff → 已合成（synthesized）。有头会话应自己写。`);
-  return { handoff, synthesized: true };
+  return handoff;
+}
+
+// 两个完成入口已持有原单行锁。交接和历史随终态一起写入，提交后仅发布副本。
+export async function nativeCompletionPatch(pool, task, patch, sessionId = null) {
+  if (!ordinaryHeadedTask(task) || readCommanderDiagnosis(task)) return patch;
+  const result = { ...task.result, ...patch };
+  if (hasHandoff(result.handoff)) return patch;
+  const delivery = readNativeDelivery(task);
+  if (!delivery) return patch;
+  const handoff = synthesizeHandoff({ ...task, result }, delivery, sessionId);
+  const previous = task.result.handoff_log ?? [];
+  const history = [...previous.slice(1 - HANDOFF_LOG_MAX), buildHandoffLogEntry(handoff)];
+  await pool.afterCommit(original => publishSavedHandoff(original, handoff));
+  return { ...patch, handoff, handoff_log: history };
 }
 
 function rootOf(task) {

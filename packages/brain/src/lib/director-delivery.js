@@ -5,6 +5,8 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { directorChanged, directorDependencies } from './director-inputs.js';
 import { buildHandoff } from '../handoff.js';
+import { readNativeDelivery } from './coding-pathway-completion.js';
+import { nativeCompletionError } from './poteto-playbooks.js';
 
 const run = promisify(execFile);
 const sha = /^[a-f0-9]{40}$/;
@@ -103,8 +105,19 @@ test "$root" = "$(readlink -f /opt/cecelia-director/current)"`;
   };
 }
 
+// 原生有头单只在本次校验中投影 PR 身份，不写回旧交付字段。
+export function projectlessCandidate(task) {
+  if (task.result?.ship_candidate) return task.result.ship_candidate;
+  if (task.project_id !== null || task.status !== 'in_progress' || task.payload?.repo !== 'cecelia'
+    || task.payload.orchestrator !== 'headed-session' || task.payload.delivery_scope === 'pr_only'
+    || task.result?.coding_pathway_selection?.actor !== task.claimed_by) return null;
+  const delivery = readNativeDelivery(task);
+  if (!delivery || nativeCompletionError(task.result, delivery)) return null;
+  return { ...delivery, task_id:task.id, branch:task.payload.branch, pr_number:Number(delivery.pr_url.split('/').at(-1)) };
+}
+
 function projectlessHeaded(task) {
-  const p = task.payload, candidate = task.result?.ship_candidate;
+  const p = task.payload, candidate = projectlessCandidate(task);
   return task.project_id == null && task.status === 'in_progress' && task.task_type === 'dev'
     && task.executor_kind === 'headed-session' && !requiresDirectorRead(task)
     && p?.headed_manual === 'true' && p.orchestrator === 'headed-session'
@@ -169,11 +182,11 @@ export async function directorCompletion(task, pr, patch, verifyDirector = verif
     const route = await assertHeadedQaRoute(options.db, task);
     const locked = await readDispatchRoutingReceipt(options.db, task, { latest: true, lock: true });
     if (!isDeepStrictEqual(route, locked)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
-    const candidate = task.result.ship_candidate;
+    const candidate = projectlessCandidate(task);
     if (pr.state !== 'MERGED' || pr.baseRefName !== 'main' || pr.isCrossRepository !== false
       || pr.headRefName !== task.payload.branch || candidate.branch !== task.payload.branch
       || route.id !== task.payload.routing_receipt_id) refuse('DIRECTOR_REQUEST_MISMATCH');
-    const evidence = checked();
+    const evidence = task.result.ship_candidate ? checked() : {};
     const { verifyProjectlessDirectorRuntime } = await import('./director-runtime-proof.js');
     const director_runtime = await verifyProjectlessDirectorRuntime(task, pr);
     const after = await assertHeadedQaRoute(options.db, task);
