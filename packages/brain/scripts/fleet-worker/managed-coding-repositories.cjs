@@ -326,16 +326,28 @@ module.exports.runShipping = async (ship,args) => {
 };
 
 
-function validCodingModel(model, effort) {
-  return ['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol'].includes(model)
+function validCodingModel(model, effort, tier) {
+  return ['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol','gpt-6.3-astra','gpt-6.2-astra','gpt-6-astra'].includes(model)
+    && (tier===undefined||tier==='fast')
     && ['medium','high','xhigh'].includes(effort);
 }
 module.exports.validCodingModel = validCodingModel;
+module.exports.workerSelection = function(payload, fallback) {
+  const {model='gpt-6.1-terra',reasoning_effort:effort=fallback,service_tier}=payload;
+  const request=payload.director_request_options;
+  if(!validCodingModel(model,effort,service_tier)||service_tier!==request?.service_tier
+    ||((model.endsWith('-astra')||service_tier)&&(payload.director_request!==true||!request))
+    ||(model.endsWith('-astra')&&request.model!==model)
+    ||(request?.model!==undefined&&request.model!==model)
+    ||(request?.reasoning_effort!==undefined&&request.reasoning_effort!==effort))fail('poteto_model_selection_invalid');
+  return {model,effort,...(service_tier&&{service_tier})};
+};
 
 // 同一受管账号、同一工作目录和同一 app-server，必须同时确认 hook 信任与实际可用档位。
 module.exports.verifyManagedRuntime = function(bin, home, cwd, checkHook) {
   const {CODEX_MODEL:model,CODEX_REASONING_EFFORT:effort} = process.env;
-  if (!validCodingModel(model, effort)) fail('coding_managed_model_selection_invalid');
+  const tier=process.env.POTETO_SERVICE_TIER||undefined;
+  if (!validCodingModel(model, effort, tier)) fail('coding_managed_model_selection_invalid');
   const child = require('node:child_process').spawn(bin,['app-server'],{
     cwd, env:{...process.env,CODEX_HOME:home}, stdio:['pipe','pipe','ignore'],
   });
@@ -369,7 +381,9 @@ module.exports.verifyManagedRuntime = function(bin, home, cwd, checkHook) {
           const {data,nextCursor}=message.result;
           const rows=data.filter(row=>row.id===model||row.model===model);
           const [row]=rows;
-          const ok=nextCursor===null&&rows.length===1&&row.id===model&&row.model===model&&row.hidden===false
+          const fast=row?.serviceTiers?.filter(t=>t.id==='priority'||t.name==='Fast');
+          const ok=(!tier||(fast?.length===1&&fast[0].id==='priority'&&fast[0].name==='Fast'))
+            &&nextCursor===null&&rows.length===1&&row.id===model&&row.model===model&&row.hidden===false
             &&row.supportedReasoningEfforts.some(item=>item.reasoningEffort===effort);
           if(!ok)console.error('coding_managed_model_unavailable');
           stop(ok);

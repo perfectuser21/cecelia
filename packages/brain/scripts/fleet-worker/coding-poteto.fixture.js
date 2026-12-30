@@ -288,7 +288,7 @@ const runnerSkillRoot = usedDev && require('node:path').dirname(require('node:pa
 const chosen = runnerSkillRoot && ${JSON.stringify(skillFiles)}.map(file => {
   try { return require('node:fs').readFileSync(runnerSkillRoot+'/'+file,'utf8'); } catch { return null; }
 });
-const report = { model:process.env.CODEX_MODEL, effort:process.env.CODEX_REASONING_EFFORT, chosen, cwd:process.cwd(), args, credentialsForwarded:!!process.env.OPENAI_API_KEY,
+const report = { tier:process.env.POTETO_SERVICE_TIER, model:process.env.CODEX_MODEL, effort:process.env.CODEX_REASONING_EFFORT, chosen, cwd:process.cwd(), args, credentialsForwarded:!!process.env.OPENAI_API_KEY,
   githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential', gitHelper:process.env.GIT_CONFIG_VALUE_1,
   shellGithubAuthorized:env.GH_TOKEN==='fixture-github-credential', unrelatedForwarded:!!process.env.UNRELATED_SECRET,
   workspaceManaged:process.env.POTETO_WORKSPACE_MANAGED, skillsSource, bootstrapStatus:bootstrap?.status };
