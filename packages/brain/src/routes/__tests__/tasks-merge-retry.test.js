@@ -160,7 +160,8 @@ it('缓存的外仓合并日期不能替代原生候选 HEAD', async () => {
 function nativeTask() {
   Object.assign(task.payload, { headed_manual:'true', routing_receipt_id:id });
   task.result = { actor:identity.actor, pr_url:url, head_sha:head, facts:['业务回读成功'],
-    evidence:[{base_sha:base, head_sha:head, path:'/tmp/report', command:'npm test', verifier:'qa', result:'PASS'}] };
+    evidence:[{base_sha:base, head_sha:head, path:'/tmp/report', command:'npm test', verifier:'qa', result:'PASS'},
+      {base_sha:base, head_sha:head, path:'/tmp/readback', command:'核验交付结果', verifier:identity.actor, result:'PASS'}] };
 }
 
 it.each(['/tasks/', '/'])('%s 原生交接及历史与完成一起落库，接棒钩子缺席仍可追溯', async prefix => {
@@ -174,7 +175,7 @@ it.each(['/tasks/', '/'])('%s 原生交接及历史与完成一起落库，接�
     .map(value => JSON.parse(value)).find(value => value.handoff);
   expect(saved).toBeDefined();
   expect(saved.handoff).toMatchObject({synthesized:true, session_id:'origin', done:task.result.facts,
-    artifacts:{pr_urls:[url], docs:['/tmp/report']}, next_steps:[]});
+    artifacts:{pr_urls:[url], docs:['/tmp/report','/tmp/readback']}, next_steps:[]});
   expect(saved.handoff_log).toMatchObject([{task_id:id, data_sources:['GET /api/brain/tasks/'+id]}]);
   expect(readdirSync(directory).filter(file => file.endsWith('.md'))).toHaveLength(1);
   expect(fx.relay).toHaveBeenCalledOnce();
@@ -218,4 +219,21 @@ it.each(['/tasks/', '/'])('%s 原单已明确失败时先续修，避免因上�
   expect(response.body.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
   expect(writes).toEqual([]);
   expect(fx.relay).not.toHaveBeenCalled();
+});
+
+it.each(['/tasks/', '/'])('%s 缺读回和未决时不结单，补齐同版证据后原单复验', async prefix => {
+  nativeTask();
+  const readback = task.result.evidence.pop();
+  const submit = result => request(app).patch(prefix+id).send({status:'completed', result});
+  const missing = await submit();
+  expect(missing.status).toBe(422);
+  expect(missing.body.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+  task.result.evidence.push({...readback,result:'PENDING'});
+  expect((await submit()).status).toBe(422);
+  task.result.evidence[1] = readback;
+  expect((await submit({handoff:{verdict:'PENDING'}})).status).toBe(422);
+  expect(writes).toEqual([]);
+  expect(fx.relay).not.toHaveBeenCalled();
+  expect((await submit()).status).toBe(200);
+  expect(fx.relay).toHaveBeenCalledOnce();
 });
