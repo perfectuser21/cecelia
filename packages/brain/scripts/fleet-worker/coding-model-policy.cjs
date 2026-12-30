@@ -12,7 +12,9 @@ process.stdin.on('end', () => {
     allowed = event.hook_event_name === 'PreToolUse'
       && ['Agent', 'spawn_agent', 'collaborationspawn_agent'].includes(event.tool_name)
       && args && typeof args === 'object' && !Array.isArray(args)
-      && ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6.2-sol'].includes(process.env.CODEX_MODEL)
+      && ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra'].includes(process.env.CODEX_MODEL)
+      && ['', 'fast'].includes(process.env.POTETO_SERVICE_TIER ?? '')
+      && !Object.keys(args).some(key => /^(service[_-]?tier|speed|fast|ultrafast|tier|priority)$/i.test(key))
       && args.model === process.env.CODEX_MODEL
       && ['medium', 'high', 'xhigh'].includes(process.env.CODEX_REASONING_EFFORT)
       && args.reasoning_effort === process.env.CODEX_REASONING_EFFORT;
@@ -20,7 +22,7 @@ process.stdin.on('end', () => {
   if (!allowed) {
     process.stdout.write(JSON.stringify({ hookSpecificOutput: {
       hookEventName: 'PreToolUse', permissionDecision: 'deny',
-      permissionDecisionReason: '子代理必须显式使用本次授权的模型与推理强度。',
+      permissionDecisionReason: '子代理必须显式使用本次授权的模型与推理强度，速度仅由宿主绑定。',
     } }));
   }
 });
