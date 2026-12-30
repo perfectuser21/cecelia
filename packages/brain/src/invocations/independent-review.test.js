@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { runInvocationActivities } from './runtime.js';
 import { createInvocationActivityExecutor } from './activity-worker.js';
 import { definitionDigest } from '../workflow-authoring/contracts.js';
@@ -85,7 +85,7 @@ function fixture({editExecution,editReview,editReadback,editEnvelope,sameRun=fal
       return {ok:true};
     },
   });
-  return {submits,events,runs,children,sources,envelope,invoke:()=>runInvocationActivities(db,task,'parent-run',{executeSkill})};
+  return {submits,events,runs,children,sources,envelope,invoke:options=>runInvocationActivities(db,task,'parent-run',{executeSkill,...options})};
 }
 
 it('默认仅传 executeSkill 时用独立任务逐条读回，重复请求只读原账，核验不执行活动',async()=>{
@@ -125,7 +125,11 @@ it.each([
   ['缺证',r=>r.review.missing=['缺读回']],
   ['空依据',r=>r.review.assertions[0].basis=' '],
   ['虚构证据引用',r=>r.review.assertions[0].basis='ledger:other 已通过'],
+  ['同前缀错证据',r=>r.review.assertions[0].basis='ledger:fact-previous 已通过'],
   ['只有指针',r=>r.review.assertions[0].basis='ledger:fact'],
+  ['正文报错',r=>r.error='unable_to_verify'],
+  ['核验未停止',r=>r.execution_stopped=false],
+  ['核验有副作用',r=>r.side_effects=['write']],
   ['漏验',r=>r.review.assertions.pop()],
   ['重复断言',r=>r.review.assertions[1]=r.review.assertions[0]],
   ['断言未知',r=>r.review.assertions[0].result='unknown'],
@@ -143,8 +147,12 @@ it.each([
 it.each([
   ['空指针',r=>r.evidence=[' ']],
   ['缺少执行证据',r=>delete r.evidence],
+  ['模板未填写',r=>r.evidence=['本次实际原件引用']],
   ['未声明副作用',r=>delete r.side_effects],
   ['已越权',r=>r.side_effects=['write']],
+  ['外部影响不明',r=>r.external_effect='unknown'],
+  ['业务未停止',r=>r.execution_stopped=false],
+  ['执行报错',r=>r.error='execution_failed'],
 ])('%s 时执行者自评无效，不派核验',async(_,editExecution)=>{
   const f=fixture({editExecution});
   expect((await f.invoke()).receipt).toBeNull();
@@ -161,4 +169,44 @@ it('没有独立核验声明的旧合同继续待审，不自动增加研究子�
   const f=fixture({editEnvelope:e=>{delete e.verifier;delete e.activities[0].activity_contract.validation;}});
   expect((await f.invoke()).receipt).toBeNull();
   expect(f.submits).toHaveLength(1);
+});
+
+it.each([
+  ['串父任务',row=>row.parent_task_id='other'],
+  ['错回调',row=>row.payload.last_run_result.run_id='other'],
+  ['子任务绑错执行',row=>row.payload.invocation_activity.execution_task_id='other'],
+  ['运行账错角色',(_,run)=>run.context.source='skill-invocation-activity'],
+  ['运行账错子单',(_,run)=>run.context.invocation_activity.execution_run_id='other'],
+  ['运行账错请求',(_,run)=>run.context.request_key='other'],
+  ['核验进程失败',(_,run)=>run.status='failed'],
+])('核验双读回拒绝%s',async(_,change)=>{
+  const f=fixture({editReadback:(row,run,r)=>{if(r.identity.role==='validator')change(row,run);}});
+  expect((await f.invoke()).receipt).toBeNull();
+  expect(f.submits).toHaveLength(2);
+});
+
+it('核验提交后取消不能借用已写的回调',async()=>{
+  const controller=new AbortController();
+  const f=fixture({editReview:()=>controller.abort()});
+  expect((await f.invoke({signal:controller.signal})).receipt).toBeNull();
+  expect(f.submits).toHaveLength(2);
+});
+
+it('核验派发不确定时耗尽原活动预算，不重发也不签收',async()=>{
+  const now=Date.now();
+  const clock=vi.spyOn(Date,'now').mockReturnValue(now);
+  try{
+    const f=fixture({editReview:()=>{clock.mockReturnValue(now+301000);throw Error('连接中断');}});
+    expect((await f.invoke()).receipt).toBeNull();
+    expect(f.submits).toHaveLength(2);
+  }finally{clock.mockRestore();}
+});
+
+it('相同尝试的执行回执被替换后，不能重发核验或借用旧的通过记录',async()=>{
+  const f=fixture();
+  expect((await f.invoke()).receipt?.outputs).toEqual(outputs);
+  const prior=f.children.get(f.submits[0].task_id).payload.last_run_result;
+  prior.result_summary=JSON.stringify({...JSON.parse(prior.result_summary),outputs:{ref:'ledger:replaced'}});
+  expect((await f.invoke()).receipt).toBeNull();
+  expect(f.submits).toHaveLength(2);
 });
