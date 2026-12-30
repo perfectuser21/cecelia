@@ -374,6 +374,10 @@ export function assessCodingCompletion(task, status, { readback = false, durable
 }
 
 export function codingPathwayMutationError(task, patch, status) {
+  if (status === 'completed' && task.status !== status && ordinaryHeadedTask(task)) {
+    const failure = nativeCompletionError(task.result, readNativeDelivery(task));
+    if (failure) return failure;
+  }
   const preparationError = toonflowPreparationMutationError(task, patch, status);
   if (preparationError) return preparationError;
   if (!patch || !CODING_MUTATION_TASK_TYPES.includes(task.task_type)

@@ -88,7 +88,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
         if (status === 'in_progress') {
           await assertCanvasClaim(pool, { ...currentTask, id: req.params.id }, currentTask.executor_kind ?? 'headed-session', { lock: true });
         }
-        if (status === 'completed' && taskResult !== undefined && ordinaryHeadedTask(currentTask)) {
+        if (status === 'completed' && ordinaryHeadedTask(currentTask)) {
           const error = codingPathwayMutationError(currentTask, taskResult, status);
           if (error) return res.status(422).json(error);
         }
