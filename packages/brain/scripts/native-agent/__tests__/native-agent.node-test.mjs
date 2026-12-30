@@ -13,7 +13,7 @@ import {BUNDLE_FILES as bundleFiles} from '../bundle.mjs';
 const bundleDigest=root=>hash(JSON.stringify(bundleFiles.map(p=>[p,fs.existsSync(path.join(root,p))?hash(fs.readFileSync(path.join(root,p))):'missing'])));
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-function fixture(t,{timeout=10000,copyBundle=false}={}){
+function fixture(t,{timeout=10000,copyBundle=false,management=false}={}){
  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'native-agent-test-')));fs.chmodSync(root,0o700);
  const workers=new Map(),nativeGroups=new Map(),controls=new Set(),runs=new Set();let cleaning;
  const remember=(runId,value)=>{
@@ -25,7 +25,7 @@ function fixture(t,{timeout=10000,copyBundle=false}={}){
  const cleanup=()=>cleaning??=(async()=>{
   await Promise.all(controls);
   for(const runId of runs){
-   const file=path.join(root,'state',runId,'state.json');if(!fs.existsSync(file))continue;
+   const file=path.join(config.state_dir,runId,'state.json');if(!fs.existsSync(file))continue;
    const state=JSON.parse(fs.readFileSync(file));
    // 收尾不从可能被业务测试改写的state认领任何新进程。
    for(const [field,owned] of [['worker',workers],['child',nativeGroups]])if(state[field]&&!owned.has(runId)){
@@ -55,15 +55,17 @@ process.stdin.on('end',()=>{
  if(text.includes('MODE_FAIL')){process.stderr.write('fixture deliberate failure');process.exitCode=7;}
 });
 `,{mode:0o755});
- let sourceRoot=brainRoot;if(copyBundle){sourceRoot=path.join(root,'bundle');for(const f of bundleFiles){const dest=path.join(sourceRoot,f);fs.mkdirSync(path.dirname(dest),{recursive:true,mode:0o700});if(fs.existsSync(path.join(brainRoot,f)))fs.copyFileSync(path.join(brainRoot,f),dest);}}
+ const service=path.join(root,'home/.local/share/cecelia/native-agent/management');
+ let sourceRoot=brainRoot;if(copyBundle){sourceRoot=management?path.join(service,'releases',bundleDigest(brainRoot)):path.join(root,'bundle');for(const f of bundleFiles){const dest=path.join(sourceRoot,f);fs.mkdirSync(path.dirname(dest),{recursive:true,mode:0o700});if(fs.existsSync(path.join(brainRoot,f)))fs.copyFileSync(path.join(brainRoot,f),dest);}}
  const cli=path.join(sourceRoot,'scripts/native-agent/cli.mjs');
  const config={bundle_sha256:bundleDigest(sourceRoot),protocol:'native-agent-config/v1',state_dir:path.join(root,'state'),profiles:[{tenant:'tenant-a',department:'department-a',role:'agent-a',account_ref:'account-a',codex_home:path.join(root,'auth'),auth_mode:'api-only',auth_identity_salt:'0123456789abcdef'.repeat(4),auth_identity_sha256:apiKeyIdentityFingerprint('fixture-native-account-a','0123456789abcdef'.repeat(4)),codex_config_sha256:hash(''),codex_config_present:false,home:path.join(root,'home'),command,command_sha256:hash(fs.readFileSync(command)),cwd:path.join(root,'cwd'),models:['fixture-model'],model_aliases:{'fixture-model':'fixture-model'},thinking:['high'],timeout_ms:timeout,terminate_grace_ms:100,skill_roots:[path.join(root,'skills')],skills:{'skill-a':{path:skill,sha256:hash(fs.readFileSync(skill))}}}]};
- const file=path.join(root,'config.json');fs.writeFileSync(file,JSON.stringify(config),{mode:0o600});
+ if(management){config.state_dir=path.join(service,'sessions');fs.mkdirSync(config.state_dir,{mode:0o700});}
+ const file=management?path.join(sourceRoot,'operator-config.json'):path.join(root,'config.json');fs.writeFileSync(file,JSON.stringify(config),{mode:0o600});
  const request=(prompt='fixture complete body')=>({protocol:'native-agent/v1',action:'start',tenant:'tenant-a',department:'department-a',role:'agent-a',account_ref:'account-a',task_id:randomUUID(),run_id:randomUUID(),request_nonce:randomUUID(),input_digest:hash(prompt),prompt,model:'fixture-model',thinking:'high',skill_ids:['skill-a'],timeout_ms:timeout,deadline_ms:Date.now()+timeout});
- const control=(r,action)=>Object.fromEntries(Object.entries({...r,action}).filter(([k])=>!['prompt','model','thinking','skill_ids','timeout_ms','deadline_ms'].includes(k)));
+ const control=(r,action)=>Object.fromEntries(Object.entries({...r,action}).filter(([k])=>!['prompt','model','thinking','skill_ids','timeout_ms','deadline_ms','access','revision','skills','input_set'].includes(k)));
  const call=r=>new Promise((resolve,reject)=>{
   const c=spawn(process.execPath,[cli,file,config.bundle_sha256],{env:{PATH:path.dirname(process.execPath)+':/usr/bin:/bin',HOME:root,OPENAI_API_KEY:'parent-must-not-leak'},stdio:['pipe','pipe','pipe']});
-  runs.add(r.run_id);controls.add(new Promise(done=>c.once('close',done)));
+  if(r.run_id)runs.add(r.run_id);controls.add(new Promise(done=>c.once('close',done)));
   let out='',err='';c.stdout.setEncoding('utf8');c.stderr.setEncoding('utf8');c.stdout.on('data',x=>out+=x);c.stderr.on('data',x=>err+=x);
   c.on('error',reject);c.on('close',code=>{let value;try{value=JSON.parse(out);}catch{}remember(r.run_id,value);resolve({code,value,out,err});});
   c.stdin.on('error',()=>{});c.stdin.end(JSON.stringify(r));
@@ -290,4 +292,141 @@ test('受管只读调查仅接受权威产品工作树的规范追加记账，�
  f.save();
  const realNonservice=context(f.file,f.config.bundle_sha256);
  assert.throws(()=>profileFor(realNonservice,r),/native_agent_codex_config_mismatch/);
+});
+
+function managementFixture(t,management=true){
+ const f=fixture(t,{copyBundle:true,management}),p=f.config.profiles[0];
+ const owner={tenant:'default',department:'main',role:'agent',account_ref:'brain-default'};
+ Object.assign(p,owner,{auth_mode:'subscription',auth_identity_sha256:hash('subscription:fixture-subscription-a'),
+  thinking:['medium'],skill_roots:[],skills:{}});
+ fs.writeFileSync(path.join(p.codex_home,'auth.json'),JSON.stringify({auth_mode:'chatgpt',tokens:{access_token:'offline-fixture',account_id:'fixture-subscription-a'}}),{mode:0o600});
+ f.save();
+ const releases=path.join(p.home,'.local/share/zenithjoy-skills/management-releases');
+ const revision='a'.repeat(40),release=path.join(releases,revision);
+ const skills=['activity-authoring','run-verify'].map(name=>{
+  const relative=name+'/SKILL.md',body='固定全文 '+name;
+  fs.mkdirSync(path.join(release,name),{recursive:true,mode:0o700});
+  fs.writeFileSync(path.join(release,relative),body,{mode:0o600});
+  return {path:relative,digest:'sha256:'+hash(body)};
+ });
+ fs.symlinkSync(release,path.join(releases,'current'));
+ const input_set=hash('本次调用'),inputs=path.join(f.config.state_dir,'inputs',input_set);
+ fs.mkdirSync(inputs,{mode:0o700,recursive:true});
+ const manifest={model:'fixture-model',revision,skills};
+ const ready={protocol:'native-agent/v1',action:'management_ready',...manifest};
+ const start=()=>({...f.request('完整只读管理活动\n固定全文 activity-authoring'),...owner,...manifest,
+  access:'management-read-only/v1',skill_ids:[],thinking:'medium',input_set});
+ return {...f,p,release,releases,ready,start,inputs};
+}
+
+test('管理探活仅确认当前实际安装和只读模型，既不启动也不落运行目录',async t=>{
+ const f=managementFixture(t);
+ const {protocol,revision,skills,model}=f.ready;
+ const x=await f.call(f.ready);
+ assert.deepEqual(x.value,{protocol,ready:true,bundle_sha256:f.config.bundle_sha256,revision,skills,model});
+ assert.equal(x.code,0);assert.deepEqual(f.launches(),[]);assert.deepEqual(fs.readdirSync(f.config.state_dir),['inputs']);
+ for(const patch of [{model:'unknown'},{revision:'b'.repeat(40)},{prompt:'untrusted'},{tenant:'customer'},
+  {skills:[skills[0]]},{skills:[skills[1]]},{skills:[...skills,skills[0]]},
+  {skills:[{...skills[0],path:'../auth.json'},skills[1]]},{skills:[{...skills[0],path:'other/SKILL.md'},skills[1]]},
+  {skills:[{...skills[0],digest:skills[1].digest},skills[1]]}]){
+  const bad=await f.call({...f.ready,...patch});
+  assert.notEqual(bad.code,0);assert.equal(bad.value.ready,false);
+  assert.doesNotMatch(bad.out,/offline-fixture|fixture-subscription-a|untrusted|customer|auth\.json/);
+ }
+ fs.appendFileSync(f.p.command,'\n');
+ assert.equal((await f.call(f.ready)).value.ready,false);
+ assert.deepEqual(f.launches(),[]);assert.deepEqual(fs.readdirSync(f.config.state_dir),['inputs']);
+});
+
+test('管理活动用原 CLI 和独立空目录，仅开放限定只读 shell，固定版本和全文',async t=>{
+ const f=managementFixture(t),r=f.start(),reply=await f.call(r);
+ assert.equal(reply.code,0,reply.out);
+ const done=await f.poll(r,v=>v?.launch_state==='stopped');
+ assert.equal(done.status,'completed');assert.equal(done.frozen.access,r.access);
+ assert.equal(done.frozen.stdin_digest,r.input_digest);assert.equal(done.frozen.management_revision,r.revision);
+ assert.equal(done.frozen.management_input_set,r.input_set);
+ assert.equal(done.frozen.management_skills_sha256,hash(JSON.stringify(r.skills)));
+ const [actual]=f.launches();assert.equal(actual.text,r.prompt);assert.equal(actual.unsafe,null);
+ assert.equal(JSON.parse(done.result.stdout).account,'subscription-a');
+ const argv=actual.argv;
+ assert.ok(argv.includes('--ignore-user-config')&&argv.includes('--ignore-rules')&&argv.includes('--ephemeral'));
+ for(const feature of ['code_mode','code_mode_host','hooks','apps','plugins','multi_agent']){
+  assert.ok(argv.some((arg,i)=>arg==='--disable'&&argv[i+1]===feature),feature);
+ }
+ assert.ok(!argv.includes('shell_tool')&&!argv.some(arg=>arg.startsWith('mcp_servers.')));
+ const policy=argv.find(arg=>arg.startsWith('permissions='));
+ assert.match(policy,/":minimal"="read"/);assert.match(policy,/"network"=\{"enabled"=false\}/);
+ assert.ok(argv.includes('default_permissions="management"'));
+ assert.ok(!policy.includes('write')&&!policy.includes(':workspace')&&!policy.includes(':read-only'));
+ for(const dir of [path.join(f.release,'activity-authoring'),path.join(f.release,'run-verify'),f.inputs,process.execPath]){
+  assert.ok(policy.includes(JSON.stringify(dir)+'="read"'),dir);
+ }
+ assert.ok(!policy.includes(JSON.stringify(f.release))&&!policy.includes(JSON.stringify(f.config.state_dir)));
+ assert.ok(argv.includes('web_search="disabled"'));
+ assert.deepEqual(fs.readdirSync(path.join(f.config.state_dir,r.run_id,'empty-workspace')),[]);
+ assert.notEqual((await f.call({...r,revision:'e'.repeat(40)})).code,0);
+ assert.equal(f.launches().length,1);
+});
+
+test('管理探活与开工分别核对入口，拒绝漂移、越界链接和非管理身份',async t=>{
+ const f=managementFixture(t);
+ assert.equal((await f.call(f.ready)).value.ready,true);
+ const file=path.join(f.release,'activity-authoring/SKILL.md');
+ fs.renameSync(file,file+'.moved');fs.symlinkSync(file+'.moved',file);
+ assert.notEqual((await f.call(f.start())).code,0);
+ assert.equal((await f.call(f.ready)).value.ready,false);
+ fs.unlinkSync(file);fs.renameSync(file+'.moved',file);
+ const current=path.join(f.releases,'current');fs.unlinkSync(current);fs.symlinkSync(f.release+'-other',current);
+ assert.notEqual((await f.call(f.start())).code,0);
+ fs.unlinkSync(current);fs.symlinkSync(f.release,current);
+ for(const patch of [{tenant:'customer'},{department:'coding-investigation',role:'research'},{account_ref:'other'},
+   {skill_ids:['extra']},{access:undefined},{revision:undefined},{skills:undefined}]){
+  assert.notEqual((await f.call({...f.start(),...patch})).code,0);
+ }
+ const {profileFor}=await import('../config.mjs');
+ const ctx={file:f.file,config:f.config,bundle:f.config.bundle_sha256,managed_service:true};
+ assert.throws(()=>profileFor(ctx,f.start()),/native_agent_management/);
+ f.p.auth_mode='api-only';f.save();
+ assert.equal((await f.call(f.ready)).value.ready,false);
+ assert.notEqual((await f.call(f.start())).code,0);assert.deepEqual(f.launches(),[]);
+});
+
+test('管理专用包与普通包隔离，输入批次必须绑定本机目录，拒绝越界',async t=>{
+ const f=managementFixture(t),other=managementFixture(t,false);
+ const {access,input_set,skills,revision,...ordinary}=f.start();
+ assert.notEqual((await f.call(ordinary)).code,0);
+ assert.equal((await other.call(other.ready)).value.ready,false);
+ assert.notEqual((await other.call(other.start())).code,0);
+ for(const value of ['../','a'.repeat(64),undefined])assert.notEqual((await f.call({...f.start(),input_set:value})).code,0);
+ fs.symlinkSync(f.p.cwd,path.join(f.inputs,'escape'));
+ assert.notEqual((await f.call(f.start())).code,0);
+ fs.unlinkSync(path.join(f.inputs,'escape'));
+ fs.rmdirSync(f.inputs);fs.symlinkSync(f.p.cwd,f.inputs);
+ assert.notEqual((await f.call(f.start())).code,0);
+ assert.deepEqual(f.launches(),[]);assert.deepEqual(other.launches(),[]);
+});
+
+if(process.platform==='darwin'&&process.env.NATIVE_AGENT_CODEX_SANDBOX)test('管理活动真实 Codex 沙盒仅可读本次脚本和输入，拒绝写入、相邻目录和网络',async t=>{
+ const f=managementFixture(t),r=f.start();
+ const script=path.join(f.release,'activity-authoring/check.mjs');
+ fs.writeFileSync(script,'export const value = 42;\n',{mode:0o600});
+ const original=path.join(f.inputs,'original.json'),other=path.join(f.config.state_dir,'other.json');
+ fs.writeFileSync(original,'42',{mode:0o600});fs.writeFileSync(other,'forbidden',{mode:0o600});
+ assert.equal((await f.call(r)).code,0);
+ await f.poll(r,v=>v?.launch_state==='stopped');
+ const policy=f.launches()[0].argv.find(x=>x.startsWith('permissions='));
+ const home=path.join(f.root,'empty');fs.mkdirSync(home,{mode:0o700});
+ const probe=`
+ import fs from 'node:fs';import net from 'node:net';import assert from 'node:assert/strict';
+ const [script,original,other]=process.argv.slice(1);
+ assert.equal((await import(script)).value,Number(fs.readFileSync(original,'utf8')));
+ assert.throws(()=>fs.readFileSync(other),/EPERM|EACCES/);
+ assert.throws(()=>fs.writeFileSync(original,'bad'),/EPERM|EACCES/);
+ const server=net.createServer();
+ server.on('error',err=>assert.match(err.code,/EPERM|EACCES/)).listen(0,'127.0.0.1',()=>{server.close();assert.fail('network enabled');});
+ `;
+ const result=spawnSync(process.env.NATIVE_AGENT_CODEX_SANDBOX,['sandbox','-c',policy,'-P','management','--',process.execPath,'--input-type=module','-e',probe,script,original,other],
+   {cwd:home,env:{HOME:home,CODEX_HOME:home,PATH:path.dirname(process.execPath)+':/usr/bin:/bin'},encoding:'utf8',timeout:10000});
+ assert.equal(result.status,0,result.stderr);
+ assert.equal(fs.readFileSync(original,'utf8'),'42');
 });
