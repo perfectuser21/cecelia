@@ -2,5 +2,5 @@
   "schema": "brain-deploy-certification/v2",
   "policy_id": "brain-deploy-separate-tests-v2",
   "consumer_tree_sha256": "bab1d411bc58f8a1a9bc9cc33dc4e1d52bbc8cc7f22d39ad14713836a226d005",
-  "test_consumer_tree_sha256": "16f2eb6e47ea52b121e47621c035f5cfe23fa1b49fb020d6ca6bf05d7ebb0b9b"
+  "test_consumer_tree_sha256": "1693254df54e3dd9b68a03199fd6ff2d0705f59f9c3a60a4e6b608c5a836776e"
 }
