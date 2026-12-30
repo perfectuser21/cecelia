@@ -126,7 +126,7 @@ function projectlessHeaded(task) {
     && candidate?.actor === task.claimed_by && candidate.task_id === task.id;
 }
 
-export async function verifyDirectorDelivery(task, pr, { changes = changed, observe = readCurrent, machine, standalone } = {}) {
+export async function verifyDirectorDelivery(task, pr, { changes = changed, observe = readCurrent, machine, standalone, requireMachineRead = false } = {}) {
   const merge = pr.mergeCommit?.oid;
   const touched = await changes(merge).catch(() => refuse('DIRECTOR_SCOPE_UNKNOWN'));
   if (!touched && !requiresDirectorRead(task)) return null;
@@ -138,7 +138,8 @@ export async function verifyDirectorDelivery(task, pr, { changes = changed, obse
   const { version, invocation, events } = await observe(task.id).catch(() => refuse('DIRECTOR_READBACK_UNAVAILABLE'));
   if (!sha.test(version) || (touched && version !== merge)) refuse('DIRECTOR_VERSION_MISMATCH');
   const allowAutomation = automationAllowed(task, candidate);
-  const event = events.findLast(row => row.task_id === task.id && row.project_id === task.project_id
+  // 一次性复核必须在本事务内消费，已有普通读取仍留作历史事实。
+  const event = !requireMachineRead && events.findLast(row => row.task_id === task.id && row.project_id === task.project_id
     && (row.mode === undefined || (row.mode === 'authorized_automation' && allowAutomation))
     && row.merge_sha === merge && row.director_sha === version
     && row.head_sha === candidate.head_sha && row.pr_number === candidate.pr_number && uuid.test(row.receipt_id)
@@ -193,7 +194,7 @@ export async function directorCompletion(task, pr, patch, verifyDirector = verif
     if (!isDeepStrictEqual(route, after)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
     return { director_runtime, ...evidence };
   });
-  const receipt = machine || standalone ? await verifyDirector(task, pr, { machine, standalone }) : await verifyDirector(task, pr);
+  const receipt = machine || standalone ? await verifyDirector(task, pr, { machine, standalone, requireMachineRead: options.requireMachineRead }) : await verifyDirector(task, pr);
   if (!receipt && !required) return null;
   if (receipt?.director_runtime && standalone) return receipt;
   if (!receipt?.director_delivery) refuse('DIRECTOR_DELIVERY_MISSING');
