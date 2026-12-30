@@ -254,14 +254,17 @@ export async function verifyAutomaticF1Dispatch(fixture, repository, enableManag
     ['补充工作树每日回收开关异常值的回归测试', '补充工作树每日回收开关异常值的回归测试，在隔离夹具下验证 true、01 等异常值仍保留。'],
   ];
   const tasks = [];
+  env.DIRECTOR_CODING_MODEL_BY_TYPE = JSON.stringify({test:'gpt-6.2-sol'});
+  env.DIRECTOR_CODING_REASONING_BY_TYPE = JSON.stringify({test:'high'});
   for (const [title, goal] of goals) {
+    const model=tasks.length?'gpt-6.1-terra':'gpt-6.1-sol';
     const request = { kind: 'coding', request_id: randomUUID(), area_id, project_id, title, goal, depends_on: [],
-      model:'gpt-6.1-terra', reasoning_effort:'medium', coding_task_type:'test' };
+      model, reasoning_effort:'medium', coding_task_type:'test' };
     const result = (await fixture.request('/workflow-foundation/director/requests', request)).body;
     expect(result).toMatchObject({ outcome: 'queued' });
     const { rows: [task] } = await pool.query('SELECT * FROM tasks WHERE id=$1', [result.task_id]);
     expect(task.payload.director_coding_scope.status).toBe('frozen');
-    expect(task.payload).toMatchObject({model:'gpt-6.1-terra',reasoning_effort:'medium',coding_task_type:'test'});
+    expect(task.payload).toMatchObject({model,reasoning_effort:'medium',coding_task_type:'test'});
     tasks.push(task);
   }
   expect(tasks.map(task => task.payload.director_coding_scope.domain)).toEqual(['ci_tests', 'worktree_tests']);

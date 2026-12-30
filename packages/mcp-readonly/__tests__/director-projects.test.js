@@ -250,8 +250,12 @@ it('编程目标模型参数限于获授权的模型和推理强度', () => {
   const schema = registry.submit_project_goal.inputSchema;
   const base = { project_id:id, request_id:'3f8aa758-e24f-4be1-b30a-2e8454dcc9af', kind:'coding',
     goal:'修复任务', title:'修复', confirm:'QUEUE_AND_EXECUTE' };
-  expect(schema.safeParse({ ...base, model:'gpt-6.1-terra', reasoning_effort:'xhigh', coding_task_type:'review' }).success).toBe(true);
-  for (const patch of [{model:'gpt-6-astra'}, {reasoning_effort:'high\nmodel=x'}, {kind:'planning',model:'gpt-6.1-terra'}, {coding_task_type:'unexpected'}]) {
+  for (const model of ['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol']) {
+    for (const reasoning_effort of ['medium','high','xhigh']) {
+      expect(schema.safeParse({...base,model,reasoning_effort,coding_task_type:'review'}).success,model).toBe(true);
+    }
+  }
+  for (const patch of [{model:'gpt-6-astra'},{model:'gpt-6.2-astra'},{reasoning_effort:'low'},{director_model_selection:{}}, {reasoning_effort:'high\nmodel=x'}, {kind:'planning',model:'gpt-6.1-terra'}, {coding_task_type:'unexpected'}]) {
     expect(schema.safeParse({ ...base, ...patch }).success).toBe(false);
   }
 });
