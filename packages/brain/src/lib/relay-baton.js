@@ -167,7 +167,7 @@ function synthesizeHandoff(task, delivery, sessionId) {
   const handoff = buildHandoff({
     task_id: task.id,
     title: task.title,
-    verdict: ordinary ? task.result?.verdict : (task.result?.verdict === 'FAIL' ? 'FAIL' : 'PASS'),
+    verdict: task.result?.verdict,
     done: delivery ? [...task.result.facts, summary] : [summary || `完成：${task.title || task.id}`],
     not_done: ordinary ? task.result?.not_done : [],
     data_sources: ordinary ? [`GET /api/brain/tasks/${task.id}`] : [],

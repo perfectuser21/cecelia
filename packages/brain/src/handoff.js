@@ -57,7 +57,6 @@ export function buildHandoffLogEntry(h) {
 export const BASELINE_DATA_SOURCES = [
   'GET /api/brain/invariants?level=area',
   'GET /api/brain/invariants?target_type=journey_feature&target_id=<ability_id>',
-  'GET /api/brain/journeys/<journey_id>/golden-paths',
   'GET /api/brain/tasks/<task_id>（result.handoff 本体）',
 ];
 
