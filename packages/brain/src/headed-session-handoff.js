@@ -12,7 +12,7 @@
  *       账本任务 source_id = headed-session:<sessionId>（work_routing_receipts 唯一）。
  */
 import { createRoutedTask } from './work-routing-store.js';
-import { buildHandoff, saveHandoff as defaultSaveHandoff } from './handoff.js';
+import { buildHandoff, hasHandoff, saveHandoff as defaultSaveHandoff } from './handoff.js';
 import { NEXT_STEP_KINDS } from './lib/relay-baton.js';
 
 export const HEADED_SOURCE_ID_PREFIX = 'headed-session:';
@@ -67,7 +67,8 @@ export function buildLedgerTaskRequest(session, summary) {
 
 /** 现有 handoff + 本会话 → 合并后的 handoff；无变化返回 null */
 function mergeHandoff(task, existing, session, text, resumeKind) {
-  const real = existing && typeof existing === 'object' && existing.schema_version && !existing.synthesized;
+  if (existing?.task_id !== undefined && existing.task_id !== task.id) return null;
+  const real = hasHandoff(existing) && !existing.synthesized;
   const base = real
     ? { ...existing }
     : buildHandoff({ task_id: task.id, title: task.title || '', verdict: null, done: [], next_steps: [] });

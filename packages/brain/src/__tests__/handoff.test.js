@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
+import { attachHeadedSession } from '../headed-session-handoff.js';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -101,6 +102,40 @@ describe('saveHandoff', () => {
     expect(r.dbWritten).toBe(true);
     expect(r.mirrorPath).toMatch(new RegExp(`${TASK_ID.slice(0, 8)}\\.md$`));
     expect(fs.readFileSync(r.mirrorPath, 'utf8')).toContain('# Handoff');
+  });
+
+  it('补写交接的镜像文件名只取规范时间', async () => {
+    const pool = { query: vi.fn(async () => ({ rowCount: 1, rows: [] })) };
+    const handoff = buildHandoff({ task_id: TASK_ID });
+    handoff.created_at = '2026-12-30T08:00:00+08:00';
+    const saved = await saveHandoff({ pool }, handoff);
+    expect(path.basename(saved.mirrorPath)).toBe(`202612300000-${TASK_ID.slice(0, 8)}.md`);
+  });
+
+  it('补写有头摘要保留无版本交接的失败、未完成项和证据', async () => {
+    const existing = { task_id: TASK_ID, verdict: 'FAIL', not_done: ['未发布'], artifacts: { pr_urls: ['https://github.com/example/app/pull/1'] } };
+    const task = { id: TASK_ID, status: 'completed', result: { handoff: existing } };
+    const pool = { query: vi.fn(async sql => sql.includes('SELECT id, title, status')
+      ? { rows: [task] } : { rowCount: 1, rows: [] }) };
+    const session = { sessionId: 's1', linkedTaskIds: [TASK_ID] };
+    await attachHeadedSession(pool, { session, summary: '版本核验失败' });
+    const [, params] = pool.query.mock.calls.find(([sql]) => sql.includes('UPDATE tasks'));
+    const saved = JSON.parse(params[1]);
+    expect(saved).toMatchObject(existing);
+    expect(saved).not.toHaveProperty('schema_version');
+    expect(saved.done[0]).toContain('版本核验失败');
+    expect(fs.readFileSync(path.join(tmpDir, fs.readdirSync(tmpDir)[0]), 'utf8')).toContain('未发布');
+  });
+
+  it.each([['无版本交接', undefined], ['未知版本交接', 'unknown']])('已完成任务补写%s不派生决策或项目变更', async (_, version) => {
+    applyHandoffBriefDeltaMock.mockClear();
+    const pool = { query: vi.fn(async sql => sql.includes('SELECT id, title, status')
+      ? { rows: [{ id: TASK_ID, status: 'completed' }] } : { rowCount: 1, rows: [] }) };
+    const handoff = buildHandoff({ task_id: TASK_ID, next_steps: [{ kind: 'decision', title: '推进部署' }], brief_delta: { status: '成功' } });
+    handoff.schema_version = version;
+    await saveHandoff({ pool }, handoff);
+    expect(pool.query.mock.calls.some(([sql]) => sql.includes('INSERT INTO decisions'))).toBe(false);
+    expect(applyHandoffBriefDeltaMock).not.toHaveBeenCalled();
   });
 
   it('task 不存在（rowCount=0）→ 抛错且不写镜像（防分裂态）', async () => {

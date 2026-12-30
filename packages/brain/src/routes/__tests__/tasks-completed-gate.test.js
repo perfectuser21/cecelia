@@ -9,6 +9,8 @@ const mockQuery = vi.fn();
 const mockBlockTask = vi.fn().mockResolvedValue({ success: true });
 
 
+// 提交后唤醒的调度循环不应消费下一次 HTTP 请求的数据库响应。
+vi.mock('../../tick-loop.js', () => ({ runTickSafe: vi.fn(async () => ({})) }));
 vi.mock('../../db.js', async () => ({
   default:(await import('./helpers/task-mutation-pool.js')).taskMutationFixturePool((...args)=>mockQuery(...args)),
 }));

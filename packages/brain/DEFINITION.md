@@ -121,7 +121,7 @@ Notion 委派按来源库、租户、机器与受管仓库查找当前实测部�
 
 Toonflow 受保护合并核对同一候选的原任务授权、独立实测证据和官方 CI。
 
-研发 PR 由原负责人按 Babysit 看护 CI。Shipping 从原单 ship_candidate.evidence 读取同一提交的独立验证者、结论和本地报告摘要，按 dod_evidence 核对冻结验收项。
+研发 PR 由原负责人按 Babysit 看护 CI。普通有头任务按 Shipping 在原单 result 记录 actor、facts、pr_url、head_sha 和 evidence，独验可引用 PR 验证评论。受管任务和已绑定候选按原协议核验，已登记的 ship_candidate.evidence 和 dod_evidence 仍须核对同一候选及冻结验收项。
 
 `POST /api/brain/internal/coding-merge/reconcile` 是 orphan 误报后的窄恢复边界。它先在无锁阶段重验完整 coding pathway、独立双版实测结果 及 GitHub 原生 PR URL、HEAD、MERGED、merge SHA，再以 failed orphan 快照 CAS 在短事务内保留原证据、写 completed/合并事实和单次 task event；replay 不重复写入。
 
