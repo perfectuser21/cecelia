@@ -24,3 +24,11 @@ describe('现役开发授权收据',()=>{
    expect(assertDispatchRoutingReceipt(task('dev'),{...receipt('dev'),map_scope_validation_version:null},{hasV2Run:true})).toBe(true);
  });
 });
+
+it.each(['director','receipt'])('受管编程不能通过改写 work_kind 去掉模型校验 %s',kind=>{
+ const t=task('codex_dev'),r=receipt('codex_dev');
+ t.payload.work_kind='research';
+ if(kind==='director')t.payload.director_request=true;
+ else r.evidence={director_model_selection:{model:'gpt-6.2-sol',reasoning_effort:'high',coding_task_type:'review'}};
+ expect(()=>assertDispatchRoutingReceipt(t,r)).toThrow('route_violation');
+});
