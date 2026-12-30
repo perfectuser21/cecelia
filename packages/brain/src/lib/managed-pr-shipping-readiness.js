@@ -37,26 +37,27 @@ export async function readManagedPrShippingReadiness(pool,taskId,runId,options={
  const capability=options.readCapability??readManagedPrCandidateCapability;
  const readCi=options.readCi??readManagedPrCi;
  const inspect=options.inspect??inspectManagedCodingRun;
- const first=await capability(pool,taskId,runId,options.reservationOptions);
+ const read=()=>capability(pool,taskId,runId,{...options.reservationOptions,shippingRead:true});
+ const first=await read();
  const c=first?.candidate;if(!c||c.merge_base_sha!==c.main_sha)fail();
  const r=await pool.query("SELECT context->'coding_launch' AS launch FROM task_runs WHERE task_id=$1 AND run_id=$2",[taskId,runId]);
  const launch=r.rows[0]?.launch;
  if(r.rowCount!==1||launch?.task_id!==taskId||launch.run_id!==runId||launch.repo!==c.repo||launch.branch!==c.branch||!launch.machine_id||!launch.account_id)fail();
- const receipt=await inspect({pool,task_id:taskId,run_id:runId,repo:c.repo,branch:c.branch,machine_id:launch.machine_id,account_id:launch.account_id});
+ const receipt=await inspect({pool,shippingRead:true,task_id:taskId,run_id:runId,repo:c.repo,branch:c.branch,machine_id:launch.machine_id,account_id:launch.account_id});
  if(receipt?.schema_version!=='fleet-coding-inspect/v1'||receipt.status!=='running')fail();
  const handler=(options.handlerFactory??createCodingCandidateHandler)({pool,...options.gateOptions})(true);let decision;
  await handler({query:{repo:c.repo,pr:String(c.pr_number),head:c.head_sha,base:c.main_sha,task_id:taskId}},
   {set(){return this;},status(code){this.code=code;return this;},json(body){decision={status:this.code??200,body};return this;}});
  if(decision?.status!==200||decision.body?.verdict!=='pass'||decision.body.task_id!==taskId||decision.body.head!==c.head_sha)fail();
  const ci=await readCi({repo:c.repo,head:c.head_sha},options.ciOptions);
- const again=await capability(pool,taskId,runId,options.reservationOptions);
+ const again=await read();
  const ciAgain=await readCi({repo:c.repo,head:c.head_sha},options.ciOptions);
  if(!isDeepStrictEqual(first,again)||!isDeepStrictEqual(ci,ciAgain))fail();
  const observedAt=Date.now();
- const lastReceipt=await inspect({pool,task_id:taskId,run_id:runId,repo:c.repo,branch:c.branch,machine_id:launch.machine_id,account_id:launch.account_id});
+ const lastReceipt=await inspect({pool,shippingRead:true,task_id:taskId,run_id:runId,repo:c.repo,branch:c.branch,machine_id:launch.machine_id,account_id:launch.account_id});
  if(lastReceipt?.schema_version!=='fleet-coding-inspect/v1'||lastReceipt.status!=='running'
-  ||!isDeepStrictEqual(first,await capability(pool,taskId,runId,options.reservationOptions))||Date.now()-observedAt>10000)fail();
- const checked=Date.now();return {schema_version:'managed-pr-shipping-readiness/v1',task_id:taskId,run_id:runId,
+  ||!isDeepStrictEqual(first,await read())||Date.now()-observedAt>10000)fail();
+ const checked=(options.now??Date.now)();return {schema_version:'managed-pr-shipping-readiness/v1',task_id:taskId,run_id:runId,
   claimed_by:first.claimed_by,claim_epoch:first.claim_epoch,repo:c.repo,branch:c.branch,pr_number:c.pr_number,
   pr_url:c.pr_url,head_sha:c.head_sha,main_sha:c.main_sha,pr_base_sha:c.pr_base_sha,candidate_sha256:c.candidate_sha256,required_checks:ci.required_checks,
   checked_at:new Date(checked).toISOString(),expires_at:new Date(checked+15000).toISOString()};

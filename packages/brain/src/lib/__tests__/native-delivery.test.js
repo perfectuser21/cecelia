@@ -60,3 +60,33 @@ it.each(['pr_only',undefined])('已释放执行权的终态可读回，保留原
   task.result.evidence[0].head_sha = base;
   expect(pathway.codingPathwayReadbackTerminalStatus(task,task.id)).toBeNull();
 });
+
+it.each([
+  {verdict:'FAIL'},
+  {not_done:['业务尚未验收']},
+  {handoff:{verdict:' failed '}},
+  {handoff:{not_done:['部署后复验']}},
+])('原单与交接明确未通过时保留续修，完成请求也不能夹带 %j', patch => {
+  const task = ordinary();
+  expect(pathway.codingPathwayMutationError(task,patch,'completed')?.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+  expect(pathway.codingPathwayMutationError(task,patch)).toBeNull();
+  Object.assign(task.result,patch);
+  expect(pathway.codingPathwayCompletionError(task,'completed')?.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+  expect(pathway.codingPathwayReadbackTerminalStatus({...task,status:'completed'},task.id)).toBeNull();
+});
+
+it('同版独验通过不能覆盖业务失败，原执行者可在同单重验并保留旧候选证据', ()=>{
+  const task = ordinary();
+  const failure = {...task.result.evidence[0], verifier:actor, command:'业务实跑', result:' error '};
+  task.result.evidence.push(failure);
+  expect(pathway.codingPathwayCompletionError(task,'completed')?.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+  task.result.evidence.reverse();
+  expect(pathway.codingPathwayCompletionError(task,'completed')?.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+  const retry = {verdict:'PASS', not_done:[], evidence:[
+    {...failure, head_sha:'c'.repeat(40)}, {...failure, base_sha:'d'.repeat(40)},
+    {...failure, result:'PASS'}, task.result.evidence[1],
+  ]};
+  expect(pathway.codingPathwayMutationError(task,retry)).toBeNull();
+  Object.assign(task.result,retry);
+  expect(pathway.codingPathwayCompletionError(task,'completed')).toBeNull();
+});

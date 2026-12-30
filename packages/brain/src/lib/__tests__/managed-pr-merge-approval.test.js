@@ -20,3 +20,14 @@ it('只接受宿主真实 JSON.stringify 固定顺序和单换行的原字节',a
   connect.mockClear();await expect(mergeManagedPr({pool,input:inputFor(text)})).rejects.toThrow();expect(connect).not.toHaveBeenCalled();
  }
 });
+
+it('合并拒绝日志只记录固定阶段和整数耗时',async()=>{
+ const log=vi.spyOn(console,'warn').mockImplementation(()=>{});
+ try {
+  const pool={connect:async()=>{throw Error('credential_in_error');}};
+  await expect(mergeManagedPr({pool,input:inputFor('private_report')})).rejects.toThrow();
+  await expect(mergeManagedPr({pool,input:inputFor(JSON.stringify(intent)+'\n')})).rejects.toThrow();
+  expect(log.mock.calls).toEqual(['approval','connection'].map(stage=>['[managed-pr-merge]',{stage,elapsed_ms:expect.any(Number)}]));
+  expect(log.mock.calls.every(([,entry])=>Number.isSafeInteger(entry.elapsed_ms)&&entry.elapsed_ms>=0)).toBe(true);
+ } finally {log.mockRestore();}
+});

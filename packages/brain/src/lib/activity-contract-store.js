@@ -2,7 +2,7 @@
 import { snapshotDefinitions } from './definition-versions.js';
 import {syncAssemblyActivity,ensureAssemblyWarehouse} from './workflow-assembly-store.js';
 import { canonicalJson } from '../../scripts/sync-steps-from-workspace.mjs';
-import { contractPath } from './activity-contract-loader.js';
+import { CENTRAL_REPO } from './central-workflow-bundle.js';
 import { assertStepsHaveReadback } from './contract-steps.js';
 export const REGISTRATIONS_SQL = `SELECT id,key,capability_id,source_repo,source_path,source_workflow,source_capability,status,contract_sync_revision,
   (SELECT capability_code FROM capabilities WHERE id=workflows.capability_id) AS capability_code
@@ -28,7 +28,15 @@ export async function storeActivityContracts(pool, plans, head, repo, registrati
       code:'ACTIVITY_CONTRACT_SNAPSHOT_CHANGED',status:409,
     });
     // 只锁已核实登记归属的能力；全表锁会与异仓逐行 UPSERT 构成反向锁环。
-    const ownedCaps = [...new Set(registrations.map(w=>w.source_capability).filter(Boolean))];
+    const owners = new Map(registrations.filter(w=>w.source_capability).map(w=>[w.source_capability,w]));
+    const ownedCaps = [...owners.keys()];
+    if (repo === CENTRAL_REPO && ownedCaps.length) {
+      const competing = await client.query(`SELECT id FROM workflows
+        WHERE source_capability=ANY($1::text[]) AND source_repo IS DISTINCT FROM $2 LIMIT 1`, [ownedCaps, repo]);
+      if (competing.rows.length) throw Object.assign(Error('工作流能力已登记到其他仓库'), {
+        code: 'WORKFLOW_SOURCE_ALREADY_OWNED', status: 409,
+      });
+    }
     const rows = (await client.query(`SELECT id,capability_key,activity_key,contract_sha256,status FROM activities
       WHERE capability_key=ANY($1::text[]) AND activity_key IS NOT NULL ORDER BY id FOR UPDATE`,[ownedCaps])).rows;
     const definitions = new Map();
@@ -37,10 +45,10 @@ export async function storeActivityContracts(pool, plans, head, repo, registrati
       if (definitions.has(key)) continue;
       const matches = rows.filter(r=>r.capability_key===a.from && r.activity_key===a.key);
       if (matches.length > 1) throw new Error(`活动定义不唯一: ${key}`);
-      const owner = registrations.find(w=>w.source_capability===a.from);
+      const owner = owners.get(a.from);
       if (!owner) throw new Error(`活动定义缺少已登记来源工作流: ${a.from}`);
       const {from,...contract} = a;
-      const source = `https://github.com/${repo}/blob/${head}/${contractPath(from)}`;
+      const source = `https://github.com/${repo}/blob/${head}/${owner.source_path}`;
       let row = matches[0];
       if (row) {
         if (row.contract_sha256 !== sha256 || row.status === 'deprecated') {
@@ -67,7 +75,7 @@ export async function storeActivityContracts(pool, plans, head, repo, registrati
     for (const {workflow:w,activities} of plans) {
       // 先释放顺序唯一索引，容许交换两个槽位的顺序；保留旧引用历史。
       await client.query('UPDATE workflow_activity_refs SET active=false WHERE workflow_id=$1 AND active',[w.id]);
-      for (const {activity:a,source_ref} of activities) {
+      for (const {activity:a,source_ref,sequence_no} of activities) {
         await client.query(`INSERT INTO workflow_activity_refs(workflow_id,slot_key,activity_id,sequence_no,source_ref,source_repo,source_path,source_commit,active)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,true) ON CONFLICT(workflow_id,slot_key) DO UPDATE SET
           activity_id=EXCLUDED.activity_id,activity_definition_version_id=CASE WHEN workflow_activity_refs.activity_id=EXCLUDED.activity_id THEN workflow_activity_refs.activity_definition_version_id ELSE NULL END,
@@ -75,12 +83,12 @@ export async function storeActivityContracts(pool, plans, head, repo, registrati
           source_repo=EXCLUDED.source_repo,source_path=EXCLUDED.source_path,source_commit=EXCLUDED.source_commit,active=true,
           updated_at=CASE WHEN (workflow_activity_refs.activity_id,workflow_activity_refs.sequence_no,workflow_activity_refs.source_ref,workflow_activity_refs.source_commit)
             IS DISTINCT FROM (EXCLUDED.activity_id,EXCLUDED.sequence_no,EXCLUDED.source_ref,EXCLUDED.source_commit) THEN NOW() ELSE workflow_activity_refs.updated_at END`,
-        [w.id,a.key,definitions.get(`${a.from}.${a.key}`),a.order,source_ref,repo,w.source_path,head]);
+        [w.id,a.key,definitions.get(`${a.from}.${a.key}`),sequence_no ?? a.order,source_ref,repo,w.source_path,head]);
       }
     }
     for (const row of rows) {
       const key = `${row.capability_key}.${row.activity_key}`;
-      if (ownedCaps.includes(row.capability_key) && !definitions.has(key) && row.status !== 'deprecated') {
+      if (owners.has(row.capability_key) && !definitions.has(key) && row.status !== 'deprecated') {
         const result = await client.query(`UPDATE activities SET status='deprecated',updated_at=NOW() WHERE id=$1
           AND NOT EXISTS(SELECT 1 FROM workflow_activity_refs WHERE activity_id=$1 AND active) RETURNING id`,[row.id]);
         if (result.rows.length) out.deprecated.push(key);
@@ -90,7 +98,7 @@ export async function storeActivityContracts(pool, plans, head, repo, registrati
     for(const [key,activityId] of definitions){
       const activity=plans.flatMap(p=>p.activities).find(i=>`${i.activity.from}.${i.activity.key}`===key).activity;
       await syncAssemblyActivity(client,{activityId,contract:activity,canonical:key,activityKey:activity.key,capabilityKey:activity.from,
-        source:{repo,path:contractPath(activity.from)},synchronizeSteps});
+        source:{repo,path:owners.get(activity.from).source_path},synchronizeSteps});
     }
     const bindingsByActivity=new Map();
     for(const plan of plans) for(const item of plan.activities) bindingsByActivity.set(definitions.get(`${item.activity.from}.${item.activity.key}`),item.bindings);

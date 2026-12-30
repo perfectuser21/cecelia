@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { currentRelease } from '../poteto-playbooks.js';
 import { verifyDirectorRuntime } from '../director-runtime-proof.js';
 
 const task = {
@@ -83,4 +84,33 @@ it('无项目原单证明绑定任务、原路由与真实运行版本', async (
   await expect(verifyProjectlessDirectorRuntime(original,pr,{...options,
     probe:async()=>({projectless:true,schema:true,crossProjectDenied:false})}))
     .rejects.toMatchObject({code:'DIRECTOR_RUNTIME_UNVERIFIED'});
+});
+
+it('原生有头单读取原 PR 与独立实跑证据，保留运行与身份核验', async () => {
+  const { verifyProjectlessDirectorRuntime } = await import('../director-runtime-proof.js');
+  const base = 'b'.repeat(40);
+  const original = {
+    id:task.id, project_id:null, status:'in_progress', task_type:'dev', executor_kind:'headed-session',
+    claimed_by:'owner', payload:{routing_receipt_id:'31e4b46a-d673-4dc6-a535-28e90bb92be6',
+      headed_manual:'true', orchestrator:'headed-session', work_kind:'coding_mutation', repo:'cecelia',
+      branch:'cp-projectless', base_sha:base},
+    result:{actor:'owner', head_sha:pr.headRefOid, pr_url:pr.url, facts:['已验证交付'],
+      coding_pathway_selection:{actor:'owner', playbook:'feature', source_revision:currentRelease.revision,
+        intent:'交付原单', acceptance:['核对交付']},
+      evidence:[{head_sha:pr.headRefOid, base_sha:base, verifier:'reviewer', result:'PASS',
+        command:'npm test', path:pr.url+'#issuecomment-123'}]},
+  };
+  const probe = vi.fn(async()=>({projectless:true,schema:true,crossProjectDenied:true}));
+  const options = {env:{GIT_SHA:git_sha,ENV_REGION:'us'}, observe:async()=>({version,invocation}),
+    release:async()=>deployment, changed:()=>false, probe};
+  const verify = row => verifyProjectlessDirectorRuntime(row,pr,options);
+  await expect(verify(original)).resolves.toMatchObject({task_id:task.id,head_sha:pr.headRefOid,pr_number:7428,
+    route_id:original.payload.routing_receipt_id,actor:'owner',director_sha:version,merge_sha:pr.mergeCommit.oid});
+  for (const patch of [{claimed_by:'other'}, {project_id:task.project_id},
+    {payload:{...original.payload,director_request:true}}, {payload:{...original.payload,current_run_id:'other'}},
+    {result:{...original.result,pr_url:pr.url+'1'}}, {result:{...original.result,evidence:[]}},
+    {result:{...original.result,ship_candidate:{}}}]) {
+    await expect(verify({...original,...patch})).rejects.toMatchObject({code:'DIRECTOR_REQUEST_MISMATCH'});
+  }
+  expect(probe).toHaveBeenCalledOnce();
 });

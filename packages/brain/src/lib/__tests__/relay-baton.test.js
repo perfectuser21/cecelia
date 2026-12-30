@@ -133,6 +133,8 @@ describe('ensureHandoffOnComplete', () => {
     expect(r.handoff.done).toEqual(['容器删了']);
     expect(r.handoff.synthesized).toBe(true);
     expect(r.handoff.session_id).toBe('s9');
+    expect(r.handoff.verdict).toBeNull();
+    expect(r.handoff.data_sources).not.toContainEqual(expect.stringContaining('golden-paths'));
     expect(pool.query.mock.calls.some(([sql]) => /UPDATE tasks/.test(sql) && /handoff_log/.test(sql))).toBe(true);
   });
 });

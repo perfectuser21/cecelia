@@ -223,7 +223,7 @@ export async function verifyPriorManagedReview(db,task,oldCandidate,manifest,rem
  const exits=await db.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_coding_exit_reconciled' AND payload->>'run_id'=$2",[task.id,oldRun]);
  if(exits.rowCount!==1||!isDeepStrictEqual(exits.rows[0].payload,exit))fail();
  const inspect=options.inspect??inspectManagedCodingRun;
- const fresh=await inspect({pool:db,task_id:task.id,run_id:oldRun,repo:exit.repo,branch:exit.branch,machine_id:exit.machine_id,account_id:exit.account_id,...(options.fetchFn?{fetchFn:options.fetchFn}:{})});
+ const fresh=await inspect({pool:db,shippingRead:options.shippingRead===true,task_id:task.id,run_id:oldRun,repo:exit.repo,branch:exit.branch,machine_id:exit.machine_id,account_id:exit.account_id,...(options.fetchFn?{fetchFn:options.fetchFn}:{})});
  options.signal?.throwIfAborted();
  if(fresh?.schema_version!=='fleet-coding-inspect/v1'||fresh.status!=='exited'||fresh.exit_code!==exit.exit_code||fresh.signal!==exit.signal
   ||!['task_id','run_id','repo','branch','machine_id','account_id'].every(key=>fresh[key]===exit[key]))fail();
@@ -234,11 +234,11 @@ export async function verifyPriorManagedReview(db,task,oldCandidate,manifest,rem
 export async function readManagedPrReviewCompletion(pool,taskId,runId,options={}) {
  if(!uuid(taskId)||!uuid(runId))fail();
  const capability=options.readCapability??readManagedPrCandidateCapability;
- const read=()=>capability(pool,taskId,runId,options.reservationOptions);
+ const read=()=>capability(pool,taskId,runId,{...options.reservationOptions,shippingRead:true});
  const first=await read(),c=first?.candidate;if(!c)fail();
  const run=await pool.query("SELECT context->'coding_launch' AS launch FROM task_runs WHERE task_id=$1 AND run_id=$2",[taskId,runId]);
  const launch=run.rows[0]?.launch;
- const receipt=await (options.inspect??inspectManagedCodingRun)({pool,task_id:taskId,run_id:runId,repo:c.repo,branch:c.branch,machine_id:launch?.machine_id,account_id:launch?.account_id});
+ const receipt=await (options.inspect??inspectManagedCodingRun)({pool,shippingRead:true,task_id:taskId,run_id:runId,repo:c.repo,branch:c.branch,machine_id:launch?.machine_id,account_id:launch?.account_id});
  if(run.rowCount!==1||receipt?.schema_version!=='fleet-coding-inspect/v1'||receipt.status!=='running')fail();
  await livePermit(pool,taskId,runId);
  const used=await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_review_consumed' AND payload->>'run_id'=$2",[taskId,runId]);
@@ -258,7 +258,7 @@ export async function readManagedPrReviewCompletion(pool,taskId,runId,options={}
   const {readManagedWorkspaceResumeReservation}=await import('./managed-workspace-resume-read.js');
   const m=await readManagedWorkspaceResumeReservation(pool,taskId,runId,options.reservationOptions);
   const remote={repo:c.repo,branch:c.branch,number:c.pr_number,url:c.pr_url,head:c.head_sha,main:c.main_sha};
-  const proof=await verifyPriorManagedReview(pool,tasks.rows[0],r.old_candidate,m,remote,options);
+  const proof=await verifyPriorManagedReview(pool,tasks.rows[0],r.old_candidate,m,remote,{...options,shippingRead:true});
   if(!['old_run_id','old_candidate_sha256','permit_id','report_sha256','head_sha','main_sha'].every(key=>r[key]===proof[key]))fail();
   const {current_run_id:_oldRun,recorded_at:_oldTime,...oldRest}=r.old_candidate;
   const current=tasks.rows[0].result?.ship_candidate,{current_run_id:_newRun,recorded_at:_newTime,...newRest}=current??{};

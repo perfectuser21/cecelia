@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { currentRelease } from '../../lib/poteto-playbooks.js';
+import pool from '../../db.js';
+import { registerTaskPatchRoute } from '../task-task-patch.js';
 import { registerTaskStatusRoutes } from '../tasks-status.js';
 
 const fx = vi.hoisted(() => ({ query: vi.fn(), relay: vi.fn() }));
@@ -23,12 +25,14 @@ const digest = 'd'.repeat(64);
 const app = express();
 app.use(express.json());
 registerTaskStatusRoutes(app);
+registerTaskPatchRoute(app, {pool, terminalStatuses:['completed']});
 const complete = () => request(app).patch('/tasks/'+id).send({status:'completed', result:{ship_terminal:terminal}});
 
 let directory, task, writes;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(),'merge-readback-'));
   vi.stubEnv('REPO_ROOT', directory);
+  vi.stubEnv('HANDOFF_DOCS_DIR',directory);
   vi.stubEnv('PATH', directory+':'+process.env.PATH);
   writeFileSync(join(directory,'gh'), `#!/bin/sh
 case "$1 $2" in
@@ -55,6 +59,7 @@ esac
     } };
   writes = [];
   fx.relay.mockClear();
+  fx.query.mockClear();
   fx.query.mockImplementation(async (sql, params) => {
     if (sql.trim().startsWith('UPDATE tasks')) {
       writes.push(sql.includes("status = 'blocked'") ? params[1] : params[0]);
@@ -149,4 +154,68 @@ it('缓存的外仓合并日期不能替代原生候选 HEAD', async () => {
   const response = await request(app).patch('/tasks/'+id).send({status:'completed'});
   expect(response.status).toBe(422);
   expect(writes).not.toContain('completed');
+});
+
+
+function nativeTask() {
+  Object.assign(task.payload, { headed_manual:'true', routing_receipt_id:id });
+  task.result = { actor:identity.actor, pr_url:url, head_sha:head, facts:['业务回读成功'],
+    evidence:[{base_sha:base, head_sha:head, path:'/tmp/report', command:'npm test', verifier:'qa', result:'PASS'}] };
+}
+
+it.each(['/tasks/', '/'])('%s 原生交接及历史与完成一起落库，接棒钩子缺席仍可追溯', async prefix => {
+  nativeTask();
+  const response = await request(app).patch(prefix+id).set('x-session-id','origin').send({status:'completed'});
+  expect(response.status, JSON.stringify(response.body)).toBe(200);
+  const updates = fx.query.mock.calls.filter(([sql]) => sql.trim().startsWith('UPDATE tasks'));
+  expect(updates).toHaveLength(1);
+  const [, params] = updates[0];
+  const saved = params.filter(value => typeof value === 'string' && value.startsWith('{'))
+    .map(value => JSON.parse(value)).find(value => value.handoff);
+  expect(saved).toBeDefined();
+  expect(saved.handoff).toMatchObject({synthesized:true, session_id:'origin', done:task.result.facts,
+    artifacts:{pr_urls:[url], docs:['/tmp/report']}, next_steps:[]});
+  expect(saved.handoff_log).toMatchObject([{task_id:id, data_sources:['GET /api/brain/tasks/'+id]}]);
+  expect(readdirSync(directory).filter(file => file.endsWith('.md'))).toHaveLength(1);
+  expect(fx.relay).toHaveBeenCalledOnce();
+});
+
+it.each(['/tasks/', '/'])('%s 完成请求不能同时替换普通开发交付证据', async prefix => {
+  nativeTask();
+  const response = await request(app).patch(prefix+id).send({status:'completed', result:{evidence:[]}});
+  expect(response.status).toBe(422);
+  expect(writes).toEqual([]);
+  expect(fx.relay).not.toHaveBeenCalled();
+});
+
+it('字段 PATCH 的原生交付完成时，与状态入口一样释放原持有人及认领时间', async () => {
+  nativeTask();
+  const response = await request(app).patch('/'+id).send({status:'completed'});
+  expect(response.status).toBe(200);
+  const [update] = fx.query.mock.calls.find(([sql]) => sql.trim().startsWith('UPDATE tasks'));
+  expect(update).toMatch(/claimed_by\s*=\s*NULL/i);
+  expect(update).toMatch(/claimed_at\s*=\s*NULL/i);
+});
+
+it.each(['/tasks/', '/'])('%s 终态写入失败时没有交接副本或后续派发', async prefix => {
+  nativeTask();
+  const query = fx.query.getMockImplementation();
+  fx.query.mockImplementation(async (sql, params) => {
+    if (sql.trim().startsWith('UPDATE tasks')) throw Error('模拟事务回滚');
+    return query(sql, params);
+  });
+  const response = await request(app).patch(prefix+id).send({status:'completed'});
+  expect(response.status).toBe(500);
+  expect(readdirSync(directory).filter(file => file.endsWith('.md'))).toEqual([]);
+  expect(fx.relay).not.toHaveBeenCalled();
+});
+
+it.each(['/tasks/', '/'])('%s 原单已明确失败时先续修，避免因上游不可读误转阻塞', async prefix => {
+  nativeTask();
+  task.result.verdict = 'FAIL';
+  vi.stubEnv('TEST_PR','');
+  const response = await request(app).patch(prefix+id).send({status:'completed'});
+  expect(response.body.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+  expect(writes).toEqual([]);
+  expect(fx.relay).not.toHaveBeenCalled();
 });

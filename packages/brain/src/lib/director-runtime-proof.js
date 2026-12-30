@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { directorChanged } from './director-inputs.js';
-import { readCurrent } from './director-delivery.js';
+import { projectlessCandidate, readCurrent } from './director-delivery.js';
 import { canReadDeploymentSettlement } from './deploy-retention-runtime.js';
 
 const run = promisify(execFile);
@@ -79,14 +79,23 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { managementTools, registerManagement } from './src/director-management.js';
 import { readTools } from './src/director-reads.js';
-const [task_id, unused, head_sha, number, merge_sha, director_sha, actor, route_id] = process.argv.slice(2);
+const [task_id, unused, head_sha, number, merge_sha, director_sha, actor, route_id, mode] = process.argv.slice(2);
 const response = await fetch('http://127.0.0.1:5221/api/brain/tasks/' + task_id, { redirect:'error', signal:AbortSignal.timeout(3000) });
 assert.equal(response.status, 200);
 const row = await response.json();
 assert.equal(row.id, task_id); assert.equal(row.project_id, null); assert.equal(row.status, 'in_progress');
 assert.equal(row.task_type, 'dev'); assert.equal(row.executor_kind, 'headed-session'); assert.equal(row.claimed_by, actor);
-assert.equal(row.payload.routing_receipt_id, route_id); assert.equal(row.result.ship_candidate.head_sha, head_sha);
-assert.equal(row.result.ship_candidate.pr_number, Number(number)); assert.equal(row.result.ship_candidate.actor, actor);
+assert.equal(row.payload.routing_receipt_id, route_id);
+if (mode === 'native') {
+  assert.equal(row.result.ship_candidate, undefined);
+  assert.equal(row.result.actor, actor);
+  assert.equal(row.result.head_sha, head_sha);
+  assert.equal(row.result.pr_url, 'https://github.com/perfectuser21/cecelia/pull/' + number);
+} else {
+  assert.equal(row.result.ship_candidate.head_sha, head_sha);
+  assert.equal(row.result.ship_candidate.pr_number, Number(number));
+  assert.equal(row.result.ship_candidate.actor, actor);
+}
 const area = '11111111-1111-4111-8111-111111111111';
 const registry = managementTools({ DIRECTOR_MANAGEMENT_READS:'1', DIRECTOR_INTAKE_WRITE:'1',
   DIRECTOR_AREA_ID:area, CECELIA_INTERNAL_TOKEN:'runtime-probe' });
@@ -104,8 +113,8 @@ await assert.rejects(reader.run({project_id:area,task_id}), error =>
 process.stdout.write(JSON.stringify({projectless:true, schema:true, crossProjectDenied:true}));
 `;
 
-async function probeHost({ task, merge, brain, version, invocation, projectless = false }) {
-  const { head_sha, pr_number } = task.result.ship_candidate;
+async function probeHost({ task, candidate, merge, brain, version, invocation, projectless = false }) {
+  const { head_sha, pr_number } = candidate;
   const exerciseScript = projectless ? projectlessExercise : exercise;
   const project = projectless ? 'none' : task.project_id;
   const actor = projectless ? task.claimed_by : 'none';
@@ -125,7 +134,7 @@ while IFS=$'\\t' read -r entry file; do
   test "$(git hash-object --no-filters "$root/$file")" = "\${entry##* }"
 done
 cd "$root/packages/mcp-readonly"
-runuser -u cecelia-director -- env -i /usr/bin/node --input-type=module - ${task.id} ${project} ${head_sha} ${pr_number} ${merge} ${version} ${actor} ${route} <<'PROBE'
+runuser -u cecelia-director -- env -i /usr/bin/node --input-type=module - ${task.id} ${project} ${head_sha} ${pr_number} ${merge} ${version} ${actor} ${route} ${task.result.ship_candidate ? 'shipping' : 'native'} <<'PROBE'
 ${exerciseScript}
 PROBE
 test "$(systemctl show -p InvocationID --value cecelia-director.service)" = ${invocation}
@@ -144,7 +153,7 @@ export async function verifyDirectorRuntime(task, pr, {
 } = {}) {
   const brain = env.GIT_SHA;
   const merge = pr.mergeCommit?.oid;
-  const candidate = task.result?.ship_candidate;
+  const candidate = projectless ? projectlessCandidate(task) : task.result?.ship_candidate;
   if (env.ENV_REGION !== 'us' || ![brain, merge, pr.headRefOid].every(value => sha.safeParse(value).success)
     || candidate?.repo !== 'perfectuser21/cecelia' || candidate.task_id !== task.id
     || candidate.pr_url !== pr.url || pr.url !== 'https://github.com/perfectuser21/cecelia/pull/' + candidate.pr_number
@@ -166,7 +175,7 @@ export async function verifyDirectorRuntime(task, pr, {
     sha.parse(version);
     z.string().regex(/^[a-f0-9]{32}$/).parse(invocation);
     if (changed(version, brain, env.REPO_ROOT)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
-    const checks = await probe({ task, merge, brain, version, invocation, projectless });
+    const checks = await probe({ task, candidate, merge, brain, version, invocation, projectless });
     if (projectless ? !(checks.projectless === true && checks.schema === true && checks.crossProjectDenied === true)
       : (checks.reversible !== 4 || checks.protected !== 2 || checks.automationDenied !== true)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');
     return {

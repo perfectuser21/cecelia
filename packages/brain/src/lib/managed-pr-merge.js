@@ -53,10 +53,10 @@ export async function lockManagedPrOriginal(db,input) {
  if(leases.rows[0].n!==0&&(leases.rows[0].n!==1||leases.rows[0].valid!==1))fail();
 }
 
-function matches(intent,ready) {
+function matches(intent,ready,now) {
  return ready?.schema_version==='managed-pr-shipping-readiness/v1'
   && ['task_id','run_id','claimed_by','claim_epoch','repo','branch','pr_number','pr_url','head_sha','main_sha','candidate_sha256']
-   .every(key=>ready[key]===intent[key]) && Date.parse(ready.expires_at)>Date.now();
+   .every(key=>ready[key]===intent[key]) && Date.parse(ready.expires_at)>now();
 }
 
 export async function readManagedPrMergeStatus(pool,{taskId,actionId,runId}) {
@@ -81,13 +81,22 @@ export async function readManagedPrMergeStatus(pool,{taskId,actionId,runId}) {
 }
 
 export async function mergeManagedPr({pool,input},options={}) {
- const now=options.now??Date.now,deadline=now()+(options.timeoutMs??90000);
- const {intent,report}=approved(input),requestHash=hash(input),client=await pool.connect(),held=[];let reserved;
+ const start=performance.now();
+ let stage='approval';
+ const diagnose=()=>console.warn('[managed-pr-merge]',{stage,elapsed_ms:Math.round(performance.now()-start)});
+ const now=options.now??Date.now,deadline=now()+Math.min(options.timeoutMs??90000,90000);
+ let approval,client,requestHash;
+ try {
+  approval=approved(input);requestHash=hash(input);
+  stage='connection';
+  client=await pool.connect();
+ } catch(error){diagnose();throw error;}
+ const {intent,report}=approval,held=[];let reserved;
  const ready=options.readiness??readManagedPrShippingReadiness,submit=options.submit??submitManagedPrMerge,verify=options.verify??verifyManagedPrMerge;
  const budget=createManagedPrBudget(client,{deadline,network:options.githubOptions,now}),{db,fetchFn,githubOptions}=budget;
  const {tokenFn}=githubOptions;
  const custom=options.readinessOptions??{};
- const readinessOptions={...custom,reservationOptions:{...custom.reservationOptions,githubOptions},ciOptions:githubOptions,
+ const readinessOptions={...custom,now,reservationOptions:{...custom.reservationOptions,githubOptions},ciOptions:githubOptions,
   inspect:custom.inspect??(args=>inspectManagedCodingRun({...args,fetchFn})),
   gateOptions:{...custom.gateOptions,transaction:async(_pool,_id,fn)=>fn(db),
    verifyPull:custom.gateOptions?.verifyPull??((identity,base,branch)=>verifyGitHubCandidate(identity,base,branch,{tokenFn,fetchFn,signal:budget.signal})),
@@ -101,6 +110,7 @@ export async function mergeManagedPr({pool,input},options={}) {
   await lockManagedPrOriginal(db,input);
  };
  try {
+  stage='authority';
   for(const id of [input.task_id,input.authority_id].sort()){
    const r=await db.query("SELECT pg_try_advisory_lock(hashtextextended('headed_task_owner:'||$1::text,0)) AS acquired",[id]);
    if(!r.rows[0]?.acquired)fail();held.push(id);
@@ -110,29 +120,45 @@ export async function mergeManagedPr({pool,input},options={}) {
   if(previous.rowCount){if(previous.rowCount!==1||previous.rows[0].payload.request_sha256!==requestHash)fail();
    const actionId=previous.rows[0].payload.action_id,status=await readManagedPrMergeStatus(db,{taskId:input.task_id,actionId});
    await db.query('COMMIT');return status;}
-  const first=await ready(db,input.task_id,input.run_id,readinessOptions);if(!matches(intent,first))fail();
+  // 先在原审批锁下核验已消费的独验原件，再生成仅有效 15 秒的实时就绪证明。
+  stage='reservation_review';
   await verifyOperatorReview(db,input,intent,report.independent_review,readinessOptions);
+  stage='reservation_readiness';
+  const first=await ready(db,input.task_id,input.run_id,readinessOptions);
+  stage='reservation';
+  await acquire();
+  if(!matches(intent,first,now))fail();
   const reservation={schema_version:'managed-pr-merge-reserved/v1',action_id:randomUUID(),task_id:input.task_id,run_id:input.run_id,
    claimed_by:input.claimer,claim_epoch:input.claim_epoch,authority_id:input.authority_id,authority_actor:input.authority_claimer,
    authority_epoch:input.authority_epoch,head_sha:intent.head_sha,main_sha:intent.main_sha,request_sha256:requestHash,
    intent_sha256:hash(intent),intent_file_sha256:JSON.parse(input.report).intent_sha256,request_json:JSON.stringify(input)};
   await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_merge_reserved',$2)",[input.task_id,reservation]);
   await db.query('COMMIT');reserved=reservation;
+  stage='submission_authority';
   await db.query('BEGIN');await acquire();
-  const latest=await ready(db,input.task_id,input.run_id,readinessOptions);
-  if(!matches(intent,latest)||!isDeepStrictEqual(first.required_checks,latest.required_checks))fail();
+  stage='submission_review';
   await verifyOperatorReview(db,input,intent,report.independent_review,readinessOptions);
+  stage='submission_readiness';
+  const latest=await ready(db,input.task_id,input.run_id,readinessOptions);
+  if(!isDeepStrictEqual(first.required_checks,latest?.required_checks))fail();
+  stage='submission_recheck';
   await acquire(); // Recheck both leases and stop immediately before the one-shot request.
-  let merged;try {merged=await submit({repo:intent.repo,pr:intent.pr_number,head:intent.head_sha},githubOptions);}
-  catch {await db.query('ROLLBACK');return {status:'pending',action_id:reservation.action_id};}
+  const fresh=()=>{if(!matches(intent,latest,now))fail();};
+  fresh();
+  stage='submit';
+  let merged;try {merged=await submit({repo:intent.repo,pr:intent.pr_number,head:intent.head_sha},
+   {...githubOptions,fetchFn:(...args)=>{fresh();return fetchFn(...args);}});}
+  catch {diagnose();await db.query('ROLLBACK');return {status:'pending',action_id:reservation.action_id};}
+  stage='merge_readback';
   try {await verify({repo:intent.repo,pr:intent.pr_number,head:intent.head_sha,branch:intent.branch,main:intent.main_sha,merge_sha:merged.merge_sha},githubOptions);}
-  catch {await db.query('ROLLBACK');return {status:'pending',action_id:reservation.action_id};}
+  catch {diagnose();await db.query('ROLLBACK');return {status:'pending',action_id:reservation.action_id};}
+  stage='merge_receipt';
   await acquire();
   const proof={schema_version:'managed-pr-merge-verified/v1',action_id:reservation.action_id,task_id:input.task_id,run_id:input.run_id,
    head_sha:intent.head_sha,merge_sha:merged.merge_sha};
   await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_merge_verified',$2)",[input.task_id,proof]);
   await db.query('COMMIT');return {status:'verified',action_id:reservation.action_id,merge_sha:merged.merge_sha};
- } catch(error){budget.abort(error);await budget.settle();await budget.cleanup('ROLLBACK').catch(()=>{});if(reserved)return {status:'pending',action_id:reserved.action_id};throw error;}
+ } catch(error){budget.abort(error);await budget.settle();await budget.cleanup('ROLLBACK').catch(()=>{});diagnose();if(reserved)return {status:'pending',action_id:reserved.action_id};throw error;}
  finally {budget.close();await budget.settle();
   for(const id of held.reverse())await budget.cleanup("SELECT pg_advisory_unlock(hashtextextended('headed_task_owner:'||$1::text,0))",[id]).catch(()=>{});client.release();}
 }
