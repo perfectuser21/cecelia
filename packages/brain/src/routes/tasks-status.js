@@ -99,6 +99,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。
     const proofMutationError = codingPathwayMutationError(task, result, status);
     if (proofMutationError && (proofMutationError.code === 'NATIVE_DELIVERY_INCOMPLETE'
+      || proofMutationError.code === 'NATIVE_DELIVERY_EVIDENCE_REQUIRED'
       || proofMutationError.code === 'CODING_QA_STAGE_RESERVED'
       || !isRelayTerminalStatus(status) || hasToonflowPlan(result))) {
       return res.status(422).json({ success: false, ...proofMutationError });

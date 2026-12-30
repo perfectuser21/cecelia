@@ -93,8 +93,8 @@ export function assessNativeCompletion(task, delivery) {
 export function nativeMutationError(task, patch, status, readDelivery) {
   if (!ordinaryHeadedTask(task)) return null;
   if (status === 'completed' && task.status !== status) {
-    const failure = completionError(task, readDelivery(task));
-    if (failure) return failure;
+    const assessment = assessNativeCompletion(task, readDelivery(task));
+    if (assessment.code) return assessment;
   }
   if (!patch) return null;
   const changed = key => Object.hasOwn(patch,key) && !isDeepStrictEqual(task.result?.[key],patch[key]);
