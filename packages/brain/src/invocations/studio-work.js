@@ -20,7 +20,15 @@ function fields(value,keys){
 }
 
 // 原生输入指纹绑定本次父子身份。模型只填写工作结果，核验者仍需看到宿主独立读回的执行观察。
-export function studioWorkPrompt({task_id,run_id},request,review){
+export function studioWorkPrompt(child,request,review){
+  return renderPrompt(child,request,review,[
+    '每条通过断言的 basis 都须把 evidence 中至少一条指针原样独立列出，前后用空格或中文标点隔开。例：“读回 evidence[n] #/字段，所见事实”。将 evidence[n] 替换为数组中的完整原文，保留原有片段，新增的 #/字段另列，不得紧接指针。',
+    '仅当合同要求如实报告缺口且独立原件证明核查已完成时，把被查对象的缺陷、成本缺口及影响写入 basis，不放入本次核验的 missing。不能据此判定对象合格或成本达标。',
+    '本次核验必需的原件缺失或只有单方声明时，该项填 unknown，说明原因，missing 必须非空并列出所缺材料，总评填 fail。',
+  ]);
+}
+
+function renderPrompt({task_id,run_id},request,review,evidenceRules){
   const {identity,skill,...work}=request;
   const binding=definitionDigest({identity,task_id,run_id});
   const subject=review?{...request.subject,task_id:identity.execution_task_id,run_id:identity.execution_run_id,claimed_result:'success'}:work;
@@ -34,6 +42,7 @@ export function studioWorkPrompt({task_id,run_id},request,review){
     '完整核验回执由宿主组装，包括 identity、review 里的运行号、输入及 claim 原文。你只返回动态模板。按 contract.acceptance 原顺序逐项填写 assertions，index 从 1 开始，不得增删或重排。',
     '每项 result 仅限 pass、fail、unknown。basis 写明 evidence 中的完整指针、独立读回位置和具体事实。缺证必须填 unknown 并说明原因，在 missing 列明所缺材料。证据冲突也填 unknown，另加 conflict:true 并列出双方原件。',
     '总评 verdict 仅限 pass 或 fail，任何一项非 pass 都须判 fail。无越界填“无”，如实填写缺项及是否同意成功声明。',
+    ...evidenceRules,
   ]:[
     '只执行指定活动，不派生任务、不改路由、不发布、不发送、不写入。outputs 符合 output_schema，side_effects 如实列出副作用，无则为空数组。',
     '缺少本次验收必需原件仍返回 error。若因此无法执行，只返回含 error 字段的 JSON 对象，宿主将拒收。仅当验收项明确要求查找缺陷并按合同报告缺口时，独立原件能证明已完成核对即可报告发现，不把对象判合格。每项至少给一条单独的原件指针。evidence 数组只放非空字符串指针，不得放对象。说明只可在 output_schema 允许时写入 outputs。',
@@ -79,7 +88,9 @@ export function studioWorkResult(child,{request,review},proof){
     &&proof.revision===request.skill.implementation.revision&&request.identity.tenant_id==='default'
     &&request.identity.role===(review?'validator':undefined),'原生运行身份不符');
   const value=JSON.parse(child.result);
-  if(proof.input_digest===sha256(studioWorkPrompt(child,request,review))){
+  // 已冻结的独验仍可按旧提示精确匹配，交件与证据校验不变。
+  if(proof.input_digest===sha256(studioWorkPrompt(child,request,review))
+    ||(review&&proof.input_digest===sha256(renderPrompt(child,request,true,[])))){
     return review?reviewResult(request,child,value):executionResult(request,value);
   }
   const old=review?independentReviewPrompt(request,child):activityInvocationPrompt(request,{management:true});
