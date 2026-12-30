@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHmac } = require('node:crypto');
-const { codingBaseBranch, supportsProtectedShipping, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
+const { validCodingModel, codingBaseBranch, supportsProtectedShipping, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
 
 const PRIMARY_CODING_WORKER = 'us-mac-m4';
 const CODING_START_FIELDS = 'account_id,branch,machine_id,repo,request_nonce,run_id,task_id';
@@ -107,7 +107,7 @@ function codingModelSelection(task, cfg) {
       || !['medium', 'high', 'xhigh'].includes(value))) throw Error('poteto_reasoning_configuration_invalid');
   const effort = Object.hasOwn(task.payload, 'reasoning_effort') ? task.payload.reasoning_effort
     : effortByType[task.task_type] ?? 'medium';
-  if (model !== 'gpt-6.1-terra' || !['medium', 'high', 'xhigh'].includes(effort)) {
+  if (!validCodingModel(model, effort)) {
     throw Error('poteto_model_selection_invalid');
   }
   return { model, effort };

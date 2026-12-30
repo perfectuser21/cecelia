@@ -71,6 +71,8 @@ export async function assertHeadedQaRoute(db, task) {
 export function assertDispatchRoutingReceipt(task, receipt, {hasV2Run=false}={}) {
   if(isRetiredDevelopmentTask(task))throw Error('route_violation');
   const coding=task?.task_type==='dev'||task?.payload?.work_kind==='coding_mutation';
+  if(!coding && task?.task_type==='codex_dev'
+    && (task.payload?.director_request===true || receipt?.evidence?.director_model_selection!==undefined))throw Error('route_violation');
   if(!coding)return true;
   const headed=task.task_type==='dev';
   if(!receipt || receipt.id!==task.payload?.routing_receipt_id || receipt.task_id!==task.id

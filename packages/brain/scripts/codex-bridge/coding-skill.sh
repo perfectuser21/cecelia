@@ -1,55 +1,29 @@
 #!/usr/bin/env bash
 require_managed_model_hook() {
-    node - "$CODEX_BIN" "$CODEX_HOME" "$PROJECT_ROOT" <<'NODE'
-const { spawn } = require('node:child_process');
+    node - "$CODEX_BIN" "$CODEX_HOME" "$PROJECT_ROOT" "$SCRIPT_DIR/../fleet-worker/managed-coding-repositories.cjs" <<'NODE'
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
-const [bin, home, cwd] = process.argv.slice(2);
+const [bin, home, cwd, runtime] = process.argv.slice(2);
 const matcher = '^(Agent|spawn_agent|collaborationspawn_agent)$';
-const expectedHash = '778152a9f6ae556f90b3573d88da7d2836bf4365744d08d65a8921e5c11008b9';
-let finished = false, buffer = '';
-const child = spawn(bin, ['app-server'], { cwd, env: { ...process.env, CODEX_HOME: home }, stdio: ['pipe', 'pipe', 'ignore'] });
-const fail = () => { if (!finished) { finished = true; clearTimeout(timer); child.kill(); process.exitCode = 1; } };
-const timer = setTimeout(fail, 10000);
-child.on('error', fail);
-child.on('exit', () => { if (!finished) fail(); });
-child.stdout.setEncoding('utf8');
-child.stdout.on('data', chunk => {
-  buffer += chunk;
-  if (buffer.length > 1048576) return fail();
-  let pos;
-  while ((pos = buffer.indexOf('\n')) >= 0) {
-    const line = buffer.slice(0, pos); buffer = buffer.slice(pos + 1);
-    let message;
-    try { message = JSON.parse(line); } catch { return fail(); }
-    if (message.id === 1 && message.result) {
-      child.stdin.write(JSON.stringify({ id: 2, method: 'hooks/list', params: { cwds: [cwd] } }) + '\n');
-    } else if (message.id === 2) {
-      try {
-        const hooksPath = fs.realpathSync(path.join(home, 'hooks.json'));
-        const config = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
-        const definitions = config.hooks.PreToolUse.filter(entry => entry.matcher === matcher)
-          .flatMap(entry => entry.hooks).filter(entry => entry.type === 'command' && entry.onFailure === 'block');
-        const candidates = message.result.data.flatMap(entry => entry.hooks).filter(hook => hook.eventName === 'preToolUse'
-          && hook.source === 'user' && hook.sourcePath === hooksPath && hook.matcher === matcher
-          && hook.handlerType === 'command' && hook.enabled === true && hook.async === false && hook.trustStatus === 'trusted');
-        if (definitions.length !== 1 || candidates.length !== 1 || definitions[0].command !== candidates[0].command) throw Error();
-        const match = /^\/opt\/homebrew\/bin\/node (\/usr\/local\/libexec\/cecelia\/managed-coding-policy\/[a-f0-9]{40}\/coding-model-policy\.cjs)$/.exec(candidates[0].command);
-        if (!match || fs.realpathSync(match[1]) !== match[1]) throw Error();
-        for (let dir = match[1]; dir !== '/'; dir = path.dirname(dir)) {
-          const stat = fs.lstatSync(dir);
-          if (stat.uid !== 0 || stat.mode & 0o022) throw Error();
-        }
-        if (crypto.createHash('sha256').update(fs.readFileSync(match[1])).digest('hex') !== expectedHash) throw Error();
-        finished = true; clearTimeout(timer); child.kill();
-      } catch { fail(); }
-    } else if ((message.id === 1 || message.id === 2) && message.error) fail();
+const expectedHash = '7604b4e01eda5e922bdd1d8d32759c64a53219190578bcc4049c6ed97dbbba4f';
+require(runtime).verifyManagedRuntime(bin, home, cwd, result => {
+  const hooksPath = fs.realpathSync(path.join(home, 'hooks.json'));
+  const config = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+  const definitions = config.hooks.PreToolUse.filter(entry => entry.matcher === matcher)
+    .flatMap(entry => entry.hooks).filter(entry => entry.type === 'command' && entry.onFailure === 'block');
+  const candidates = result.data.flatMap(entry => entry.hooks).filter(hook => hook.eventName === 'preToolUse'
+    && hook.source === 'user' && hook.sourcePath === hooksPath && hook.matcher === matcher
+    && hook.handlerType === 'command' && hook.enabled === true && hook.async === false && hook.trustStatus === 'trusted');
+  if (definitions.length !== 1 || candidates.length !== 1 || definitions[0].command !== candidates[0].command) throw Error();
+  const match = /^\/opt\/homebrew\/bin\/node (\/usr\/local\/libexec\/cecelia\/managed-coding-policy\/[a-f0-9]{40}\/coding-model-policy\.cjs)$/.exec(candidates[0].command);
+  if (!match || fs.realpathSync(match[1]) !== match[1]) throw Error();
+  for (let dir = match[1]; dir !== '/'; dir = path.dirname(dir)) {
+    const stat = fs.lstatSync(dir);
+    if (stat.uid !== 0 || stat.mode & 0o022) throw Error();
   }
+  if (crypto.createHash('sha256').update(fs.readFileSync(match[1])).digest('hex') !== expectedHash) throw Error();
 });
-child.stdin.write(JSON.stringify({ id: 1, method: 'initialize', params: {
-  clientInfo: { name: 'cecelia_validation', title: 'Cecelia', version: '1.0' }, capabilities: { experimentalApi: true },
-} }) + '\n');
 NODE
 }
 prepare_coding_skill() (
@@ -165,6 +139,16 @@ verify_resume_candidate_readback() {
     ' "$MANAGED_RESUME_PR" "$1" "$2" "$3" <<< "$TASK_SNAPSHOT"
 }
 require_runner_binding() {
+    if [[ "$BOUND_CLAIM" == '{}' && -n "${POTETO_EXPECTED_RUN:-}" && -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] &&
+        jq -e '.payload | has("director_request_options") or (.director_request == true and (has("model") or has("reasoning_effort") or has("coding_task_type")))' <<< "$TASK_SNAPSHOT" >/dev/null; then
+        local confirmed
+        confirmed=$(curl -fsS --max-time 10 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}?director_scope_run=${BOUND_RUN}") &&
+            jq -e --arg run "$BOUND_RUN" --argjson selected "$(jq -c '.payload|{model,reasoning_effort,coding_task_type}' <<< "$TASK_SNAPSHOT")" '
+              .director_scope_authority.run_id == $run and .director_scope_authority.model_selection == $selected and
+              (.payload | {model,reasoning_effort,coding_task_type}) == $selected' <<< "$confirmed" >/dev/null ||
+            { echo "coding_managed_model_binding_unavailable" >&2; exit 1; }
+        TASK_SNAPSHOT="$confirmed"
+    fi
     BOUND_CLAIM=$(node -e '
         const [id, branch, run, owner, previous] = process.argv.slice(1);
         const prior = JSON.parse(previous);
@@ -181,6 +165,8 @@ require_runner_binding() {
             || !["in_progress","dispatched","queued"].includes(task.status))) process.exit(1);
         const claim = {
             claimed_at: task.claimed_at, claim_epoch: task.claim_epoch,
+            selection: JSON.stringify([task.payload?.model,task.payload?.reasoning_effort,task.payload?.coding_task_type,
+                task.payload?.director_request,task.payload?.director_request_options]),
             branch: task.payload?.branch, leased: task.lease_until != null,
         };
         if (Object.keys(prior).some(key => prior[key] != null && prior[key] !== claim[key])) process.exit(1);
@@ -432,6 +418,18 @@ prepare_f1_scope_policy() {
                 return 1
             fi
         fi
+    fi
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_EXPECTED_RUN:-}" ]] &&
+        ! jq -e --arg model "$CODEX_MODEL" --arg effort "$CODEX_REASONING_EFFORT" --arg run "$BOUND_RUN" --arg managed "$cecelia_managed" '
+          .payload as $p | .director_scope_authority as $a |
+          if ($p | has("director_request_options")) or $a.model_selection != null or
+              ($p.director_request == true and ($p | has("model") or has("reasoning_effort") or has("coding_task_type"))) then
+            $managed == "true" and $a.run_id == $run and $p.model == $model and $p.reasoning_effort == $effort and
+            ($p.coding_task_type | type == "string") and
+            $a.model_selection == {model:$model,reasoning_effort:$effort,coding_task_type:$p.coding_task_type}
+          else true end' <<< "$TASK_SNAPSHOT" >/dev/null; then
+        echo "coding_managed_model_binding_unavailable" >&2
+        return 1
     fi
     if [[ "$SKILL" == dev ]] && jq -e '.payload.director_coding_scope.domain_version != null' <<< "$TASK_SNAPSHOT" >/dev/null 2>&1; then
         if [[ -z "$BOUND_RUN" || -z "${CODEX_MANAGED_ARGS_FILE:-}" || "$F1_SCOPE_FIXED" == "" || "$F1_SCOPE_FIXED" == null ]]; then

@@ -156,16 +156,21 @@ export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOpt
         const bound = route?.evidence?.director_coding_scope, current = task.payload?.director_coding_scope;
         const restricted = bound?.domain_version != null || current?.domain_version != null
           || task.payload?.branch?.startsWith('cp-f1scope-');
-        if (restricted) {
+        const selection = route?.evidence?.director_model_selection;
+        const directorSelection = selection !== undefined || task.payload?.director_request_options !== undefined
+          || (task.payload?.director_request === true && ['model','reasoning_effort','coding_task_type'].some(key => Object.hasOwn(task.payload,key)));
+        if (restricted || directorSelection) {
           if (!route) return res.status(409).json({ error: 'director_scope_route_missing' });
           try { assertDispatchRoutingReceipt(task, route); }
           catch { return res.status(409).json({ error: 'director_scope_route_invalid' }); }
+        }
+        if (restricted) {
           if (!isDeepStrictEqual(bound, current) || bound?.domain_version !== 1
             || !await hasScopedManagedCodingAuthority(pool, task)) {
             return res.status(409).json({ error: 'director_scope_unavailable' });
           }
         }
-        task.director_scope_authority = { run_id: run, scope: restricted ? bound : null };
+        task.director_scope_authority = { run_id: run, scope: restricted ? bound : null, ...(selection && { model_selection: selection }) };
       }
       // Director 在持有任务行锁的完成事务内回读结果。执行权探测会再次请求该锁。
       if (task.project_id && req.query.director_project === task.project_id && Object.keys(req.query).length === 1) {

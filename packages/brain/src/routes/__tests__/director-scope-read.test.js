@@ -24,7 +24,7 @@ it('普通历史任务无范围收据时可继续，受限分支缺收据则拒�
 
 it('序列任务只从本次派工回执返回绑定型号和强度，篡改或缺回执一律拒绝',async()=>{
   const selection={model:'gpt-6.2-sol',reasoning_effort:'high',coding_task_type:'review'};
-  const task={id,status:'in_progress',task_type:'codex_dev',payload:{current_run_id:run,branch:'cp-serial',repo:'cecelia',
+  const task={id,status:'in_progress',task_type:'codex_dev',payload:{current_run_id:run,branch:'cp-serial',work_kind:'coding_mutation',repo:'cecelia',
     change_kind:'capability_change',routing_receipt_id:'receipt',director_request:true,director_request_options:{},...selection}};
   const receipt={id:'receipt',task_id:id,router_version:'work-router-v1',work_kind:'coding_mutation',canonical_task_type:'codex_dev',
     pipeline:'agent_development',orchestrator:'codex-bridge',change_kind:'capability_change',repo:'cecelia',impact_contract_required:false,
@@ -34,10 +34,10 @@ it('序列任务只从本次派工回执返回绑定型号和强度，篡改或�
   registerTaskReadRoutes(router,pool);app.use('/tasks',router);
   const read=()=>request(app).get('/tasks/'+id).query({director_scope_run:run});
   expect((await read()).body.director_scope_authority).toEqual({run_id:run,scope:null,model_selection:selection});
-  for(const patch of [{model:'gpt-6.1-sol'},{reasoning_effort:'medium'},{coding_task_type:'general'}]){
+  for(const patch of [{work_kind:'invalid'},{model:'gpt-6.1-sol'},{reasoning_effort:'medium'},{coding_task_type:'general'}]){
     Object.assign(task.payload,patch);
     expect((await read()).status).toBe(409);
-    Object.assign(task.payload,selection);
+    Object.assign(task.payload,selection,{work_kind:'coding_mutation'});
   }
   delete receipt.evidence.director_model_selection;
   expect((await read()).status).toBe(409);

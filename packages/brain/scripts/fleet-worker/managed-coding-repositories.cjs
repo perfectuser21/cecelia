@@ -146,7 +146,7 @@ function checkReviewTask(snapshot,current,trusted) {
     ||a?.state!=='observed_running'||a.claimer!==trusted.claimed_by||a.run_id!==trusted.run_id||a.claim_epoch!==trusted.claim_epoch
     ||['expired','released','conflict'].includes(current.managed_delivery.lease_status)
     ||(current.lease_until!=null&&!(Date.parse(current.lease_until)>Date.now()))
-    ||![p.model,p.reasoning_effort].every(value=>typeof value==='string'&&/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(value))
+    ||!validCodingModel(p.model,p.reasoning_effort)
     ||p.model!==snapshot.payload.model||p.reasoning_effort!==snapshot.payload.reasoning_effort
     ||!isDeepStrictEqual(p.director_coding_scope,snapshot.payload.director_coding_scope)
     ||!isDeepStrictEqual(current.result?.ship_candidate,snapshot.result.ship_candidate)
@@ -162,7 +162,7 @@ function checkReviewPermit(permit,trusted,head,main,digest,selection,criteria) {
     ||!Number.isSafeInteger(permit.depth)||permit.depth<1||permit.depth>32||typeof permit.agent_path!=='string'
     ||!permit.agent_path.startsWith('/root/')||permit.agent_path.length>206||/[\x00-\x1f\x7f]/.test(permit.agent_path)||permit.agent_path.includes('..')
     ||typeof permit.expires_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(permit.expires_at)
-    ||!(Date.parse(permit.expires_at)>Date.now())||permit.model!==selection.model||permit.effort!==selection.effort
+    ||!(Date.parse(permit.expires_at)>Date.now())||!validCodingModel(permit.model,permit.effort)||permit.model!==selection.model||permit.effort!==selection.effort
     ||typeof permit.verifier!=='string'||!permit.verifier.trim()||permit.verifier===trusted.claimed_by||!['PASS','PASS+NOTES'].includes(permit.verdict)
     ||!Array.isArray(criteria)||!criteria.length||new Set(criteria).size!==criteria.length||!isDeepStrictEqual(permit.criteria,criteria))fail('managed_review_unconfirmed');
 }
@@ -323,4 +323,59 @@ module.exports.runShipping = async (ship,args) => {
   process.once('SIGTERM',interrupt);process.once('SIGINT',interrupt);
   try {return await ship({...args,controller});}
   finally {process.off('SIGTERM',interrupt);process.off('SIGINT',interrupt);}
+};
+
+
+function validCodingModel(model, effort) {
+  return ['gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-sol'].includes(model)
+    && ['medium','high','xhigh'].includes(effort);
+}
+module.exports.validCodingModel = validCodingModel;
+
+// 同一受管账号、同一工作目录和同一 app-server，必须同时确认 hook 信任与实际可用档位。
+module.exports.verifyManagedRuntime = function(bin, home, cwd, checkHook) {
+  const {CODEX_MODEL:model,CODEX_REASONING_EFFORT:effort} = process.env;
+  if (!validCodingModel(model, effort)) fail('coding_managed_model_selection_invalid');
+  const child = require('node:child_process').spawn(bin,['app-server'],{
+    cwd, env:{...process.env,CODEX_HOME:home}, stdio:['pipe','pipe','ignore'],
+  });
+  let finished=false, expected=1, buffer='';
+  const stop = ok => {
+    if (finished) return;
+    finished=true;
+    clearTimeout(timer);
+    child.kill();
+    if (!ok) process.exitCode=1;
+  };
+  const timer=setTimeout(()=>stop(false),10000);
+  for (const emitter of [child,child.stdin,child.stdout]) emitter.on('error',()=>stop(false));
+  child.on('exit',()=>stop(false));
+  const send=(id,method,params)=>child.stdin.write(JSON.stringify({id,method,params})+'\n');
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data',chunk=>{
+    buffer+=chunk;
+    if(buffer.length>1048576)return stop(false);
+    let pos;
+    while(!finished&&(pos=buffer.indexOf('\n'))>=0) {
+      try {
+        const message=JSON.parse(buffer.slice(0,pos));buffer=buffer.slice(pos+1);
+        if(message.id===undefined)continue;
+        if(message.id!==expected++||message.error||!message.result)return stop(false);
+        if(message.id===1) send(2,'hooks/list',{cwds:[cwd]});
+        else if(message.id===2) {
+          checkHook(message.result);
+          send(3,'model/list',{limit:100});
+        } else {
+          const {data,nextCursor}=message.result;
+          const rows=data.filter(row=>row.id===model||row.model===model);
+          const [row]=rows;
+          const ok=nextCursor===null&&rows.length===1&&row.id===model&&row.model===model&&row.hidden===false
+            &&row.supportedReasoningEfforts.some(item=>item.reasoningEffort===effort);
+          if(!ok)console.error('coding_managed_model_unavailable');
+          stop(ok);
+        }
+      } catch {stop(false);}
+    }
+  });
+  send(1,'initialize',{clientInfo:{name:'cecelia_validation',title:'Cecelia',version:'1.0'},capabilities:{experimentalApi:true}});
 };
