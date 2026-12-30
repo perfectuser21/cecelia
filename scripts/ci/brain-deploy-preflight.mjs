@@ -140,6 +140,17 @@ function certification(repoRoot, tree, timeout) {
   return { value, oid: entry.oid };
 }
 
+// 只读提示，不能作为部署决定。只针对已提交的候选，复用发布时的路径和字节校验。
+export function reviewTestDigest(repoRoot) {
+  const read = (...args) => git(repoRoot, args, 10000).toString().trim();
+  const head = read('rev-parse', '--verify', 'HEAD^{commit}');
+  if (!SHA.test(head) || read('status', '--porcelain', '--untracked-files=normal')) fail('uncommitted');
+  const tree = projection(repoRoot, head, 10000, true);
+  const { value } = certification(repoRoot, tree, 10000);
+  if (tree.excluded.size !== TESTS.size || !value.test_consumer_tree_sha256) fail('certification_unavailable');
+  return { head, digest: tree.consumerHash, matches: tree.consumerHash === value.test_consumer_tree_sha256 };
+}
+
 async function verifyTestLane(repoRoot, report) {
   const { GITHUB_ACTIONS, GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_JOB, GITHUB_SHA } = process.env;
   if (!report.run || GITHUB_ACTIONS !== 'true' || GITHUB_EVENT_NAME !== 'push'
