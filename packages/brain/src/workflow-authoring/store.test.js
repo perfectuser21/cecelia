@@ -81,6 +81,18 @@ describe('workflow authoring 六阶段事务状态机', () => {
     await verify();
     expect((await getAuthoring(pool,ID)).stage).toBe('register');
   });
+  it.each(['同作者','同执行人','实施单'])('中央冻结不采信自验：%s',async kind=>{
+    const source = {repo:'perfectuser21/zenithjoy-skills',ref:'sample/workflow.json',revision:'a'.repeat(40)};
+    const document = {...definition,source};
+    await through('compose',document,{...request,registration_protocol:'definition-freeze-v1'});
+    validation({authoring_task_id:ID,definition_sha256:definitionDigest(document),
+      actor:kind==='同作者'?request.actor:'validator'});
+    if(kind==='同执行人') pool.row(VALID).claimed_by=pool.row(ID).claimed_by;
+    const ids=kind==='实施单'?[VALID]:[];
+    await submit('build',3,{implementation_task_ids:ids,reuse_only:!ids.length,evidence_refs:['test:artifact']});
+    await expect(submit('verify',4,{validation_task_id:VALID})).rejects.toThrow('验收须独立于本次编写与实施');
+    expect((await getAuthoring(pool,ID)).stage).toBe('verify');
+  });
   it('初始化幂等、行锁事务，并保留 result 其他键', async () => {
     const state = await initializeAuthoring(pool, ID, request);
     expect(state).toMatchObject({ schema_version: 1, revision: 0, stage: 'intake', request, outputs: {}, receipts: [] });

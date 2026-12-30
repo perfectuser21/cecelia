@@ -5,6 +5,8 @@ import {compileInvocation} from '../orchestrator/invocation-plan.js';
 import {createSkillEnvelope} from '../orchestrator/skill-activity-adapter.js';
 import {validateAuthoringAdapterConfig} from './ci-adapter.js';
 import {readFixedGitFile} from './fixed-git-source.js';
+import {definitionDigest} from './contracts.js';
+import {resolveInvocation} from '../invocations/resolve.js';
 
 vi.mock('../github-credentials.js',()=>({resolveGitHubToken:async()=> 'test'}));
 afterEach(()=>vi.unstubAllGlobals());
@@ -115,7 +117,6 @@ it.each(['workflow','activity'])('正式 %s 按冻结版本核验原件，缺发
   d.activities[1].input_mapping.text='$activity.read.text';
   const {db,workflow,activities}=frozenCatalog(d);
   const options=gitApi({[repo]:{sha:revision,files:files(d)}});
-  const {resolveInvocation}=await import('../invocations/resolve.js');
   const selected=kind==='workflow'?workflow:activities[0];
   const target={kind,id:selected[kind+'_id'],definition_version_id:selected.id};
   const result=await resolveInvocation(db,{target,input:{text:'原件'},mode:'released'},'default',
@@ -132,7 +133,6 @@ it('有必需上游交件的冻结活动不能用单次直接输入替代证据'
   d.activities[1].input_mapping.text='$activity.read.text';
   const {db,activities}=frozenCatalog(d);
   const options=gitApi({[repo]:{sha:revision,files:files(d)}});
-  const {resolveInvocation}=await import('../invocations/resolve.js');
   const target={kind:'activity',id:activities[1].activity_id,definition_version_id:activities[1].id};
   const result=await resolveInvocation(db,{target,input:{text:'无上游证据'},mode:'released'},'default',
     {...options,probeRuntime:async()=>({ready:true})});
@@ -187,4 +187,44 @@ it('旧业务树无分发锁时直接读取原件，锁损坏时禁止退回同�
   expect((await envelope(d,options)).activities[0].skill_content).toBe(skill('review-cases'));
   const corrupt=gitApi({[business]:{sha:revision,files:{...legacy,'.skills-source.json':'{}'}}});
   await expect(envelope(d,corrupt)).rejects.toMatchObject({code:'definition_source_invalid'});
+});
+
+async function candidateActivity({change=()=>{},transport=true,slot=false,wrongOwner=false}={}){
+  const d=definition(),taskId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  d.workflow_id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  d.activities[1].activity_id='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  d.activities[1].input_mapping.text='$activity.read.text';
+  if(!transport)delete d.runtime.transport;
+  const options=gitApi({[repo]:{sha:revision,files:files(d)}});
+  change(d);
+  const request={workflow_id:wrongOwner?taskId:d.workflow_id};
+  const task={id:taskId,status:'in_progress',payload:{workflow_authoring:true},
+    result:{workflow_authoring:{request,outputs:{compose:{definition:d}}}}};
+  const db={query:async sql=>{
+    if(sql.includes('FROM tasks'))return {rows:[task]};
+    if(sql.includes('FROM skill_registry'))return {rows:[{id:skillId,status:'active'}]};
+    throw Error('未知测试查询 '+sql);
+  }};
+  const target={kind:'activity',...(slot?{id:taskId,slot_key:'verify'}:{id:d.activities[1].activity_id})};
+  return resolveInvocation(db,{mode:'candidate',authoring_task_id:taskId,compose_sha256:definitionDigest(d),
+    target,input:{text:'上游原件'}},'default',{...options,probeRuntime:async()=>({ready:true})});
+}
+
+it.each([true,false])('候选整份原件相符时保留单活动直接输入，指定 slot=%s',async slot=>{
+  const result=await candidateActivity({slot});
+  expect(result.readiness).toBe('ready');
+  expect(result.envelope.activities).toMatchObject([{key:'verify',input_mapping:{text:'$input.text'}}]);
+});
+
+it.each([
+  ['注入调度入口',{transport:false,change:d=>{d.runtime.transport='codex-bridge';}}],
+  ['替换上游映射',{slot:true,change:d=>{d.activities[1].input_mapping.text='$input.text';}}],
+  ['冒用工作流标识',{change:d=>{d.workflow_id=skillId;d.key='other';}}],
+  ['替换活动之外的版本',{change:d=>{d.version='1.0.1';}}],
+  ['原单和完整来源属于不同流程',{wrongOwner:true}],
+])('候选单活动不能因裁剪定义而接受%s',async(_case,options)=>{
+  const result=await candidateActivity(options);
+  expect(result.readiness).toBe('blocked');
+  expect(result.gaps).toContainEqual({code:'implementation_source_unverified'});
+  expect(result.envelope).toBeNull();
 });
