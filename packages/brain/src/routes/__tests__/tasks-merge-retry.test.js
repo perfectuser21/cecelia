@@ -187,3 +187,25 @@ it.each(['/tasks/', '/'])('%s 完成请求不能同时替换普通开发交付�
   expect(writes).toEqual([]);
   expect(fx.relay).not.toHaveBeenCalled();
 });
+
+it('字段 PATCH 的原生交付完成时，与状态入口一样释放原持有人及认领时间', async () => {
+  nativeTask();
+  const response = await request(app).patch('/'+id).send({status:'completed'});
+  expect(response.status).toBe(200);
+  const [update] = fx.query.mock.calls.find(([sql]) => sql.trim().startsWith('UPDATE tasks'));
+  expect(update).toMatch(/claimed_by\s*=\s*NULL/i);
+  expect(update).toMatch(/claimed_at\s*=\s*NULL/i);
+});
+
+it.each(['/tasks/', '/'])('%s 终态写入失败时没有交接副本或后续派发', async prefix => {
+  nativeTask();
+  const query = fx.query.getMockImplementation();
+  fx.query.mockImplementation(async (sql, params) => {
+    if (sql.trim().startsWith('UPDATE tasks')) throw Error('模拟事务回滚');
+    return query(sql, params);
+  });
+  const response = await request(app).patch(prefix+id).send({status:'completed'});
+  expect(response.status).toBe(500);
+  expect(readdirSync(directory).filter(file => file.endsWith('.md'))).toEqual([]);
+  expect(fx.relay).not.toHaveBeenCalled();
+});
