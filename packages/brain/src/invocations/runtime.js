@@ -117,7 +117,7 @@ export async function runInvocationActivities(db,task,runId,options={}){
     await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'invocation_runner_event',$2::jsonb)",[task.id,JSON.stringify({actor:'shared-runner',request_key:inv.request_key,target:inv.target,...event})]);
     await options.onEvent?.(event);
   };
-  const validator=options.validator??options.executeSkill?.independentReview;
+  const validator=options.executeSkill?.independentReview??options.validator;
   const result=await runSkillInvocation(inv.envelope,task.id,runId,{...options,validator,onEvent});
   await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'invocation_runner_finalized',$2::jsonb)",[task.id,JSON.stringify({actor:'shared-runner',run_id:runId,tenant_id:inv.tenant_id,request_key:inv.request_key,target:inv.target,
     input_sha256:inv.input_sha256,envelope_sha256:inv.envelope.envelope_sha256,status:result.runtime.status,receipt_sha256:result.receipt?definitionDigest(result.receipt):null,runtime:result.runtime})]);

@@ -10,7 +10,8 @@ const evidenceRef=value=>nonempty(value)&&value===value.trim()&&value!=='本次�
 function readResult(raw,expected){
   const decoded=typeof raw==='string'?JSON.parse(raw):raw;
   const value=decoded?.protocol===undefined&&typeof decoded?.result==='string'?JSON.parse(decoded.result):decoded;
-  requireCondition(value?.protocol===expected&&[decoded,value].every(row=>!row.error
+  const records=expected===protocol?[decoded,value,value?.review]:[decoded,value];
+  requireCondition(value?.protocol===expected&&records.every(row=>row&&!row.error
     &&row.execution_stopped!==false&&row.external_effect!=='unknown'
     &&(row.side_effects===undefined||equal(row.side_effects,[]))),'子运行回执存在错误、未知状态或副作用');
   return value;
@@ -18,12 +19,14 @@ function readResult(raw,expected){
 
 function observedAt(basis,ref){
   if(!nonempty(basis))return false;
-  const start=basis.indexOf(ref);
-  if(start<0)return false;
-  const end=start+ref.length;
-  // 证据编号或文件名的共同前缀不能指向同一原件。
-  const boundary=char=>!char||/[\s，。；、：,;()（）「」【】"'“”]/.test(char);
-  return boundary(basis[start-1])&&boundary(basis[end])&&/[\p{L}\p{N}]/u.test(basis.replaceAll(ref,''));
+  // 中文正文可紧邻完整引用。遇到同前缀的其他文件，继续找下一处。
+  const boundary=char=>!char||/[\s\p{Script=Han}，。；、：,;()（）「」【】"'“”]/u.test(char);
+  for(let start=basis.indexOf(ref);start!==-1;start=basis.indexOf(ref,start+1)){
+    if(boundary(basis[start-1])&&boundary(basis[start+ref.length])){
+      return /[\p{L}\p{N}]/u.test(basis.replaceAll(ref,''));
+    }
+  }
+  return false;
 }
 
 /** 核验材料只来自冻结合同和本次执行的终态，核验身份由服务端创建。 */

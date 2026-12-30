@@ -2,10 +2,19 @@
 import {randomUUID} from 'node:crypto';
 import {createRoutedTask} from '../work-routing-store.js';
 import {startRun} from '../lib/task-run.js';
+import {normalizeCallbackStatus} from '../lib/callback-utils.js';
 import {definitionDigest,requireCondition} from '../workflow-authoring/contracts.js';
 import {activityInvocationPrompt} from '../orchestrator/skill-activity-adapter.js';
 import {independentReviewRequest,independentReviewPrompt,independentReviewResult} from './independent-review.js';
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function matchesCallback(row,runId){
+ const {current_run_id,last_run_result}=row.payload;
+ // 终态回调会清空 current_run_id，历史摘要可能只保留 run_id 与结果。
+ if(current_run_id!=null&&current_run_id!==runId)return false;
+ if(!['completed','completed_no_pr'].includes(row.status))return true;
+ return last_run_result?.run_id===runId
+  &&(!Object.hasOwn(last_run_result,'status')||normalizeCallbackStatus(last_run_result.status)==='completed');
+}
 export function createInvocationActivityExecutor(db,{task,runId,submitActivity,createTask=createRoutedTask,start=startRun,id=randomUUID,pollMs=1000}={}){
  const {envelope,request_key}=task.payload.invocation;
  const executions=new Map();
@@ -57,7 +66,7 @@ export function createInvocationActivityExecutor(db,{task,runId,submitActivity,c
      &&definitionDigest(context.invocation_activity)===definitionDigest(identity)
      &&row?.parent_task_id===task.id&&row.payload?.tenant_id===identity.tenant_id
      &&definitionDigest(row.payload.invocation_activity)===definitionDigest(binding())
-     &&(!['completed','completed_no_pr'].includes(row.status)||row.payload.last_run_result?.run_id===childRunId),
+     &&matchesCallback(row,childRunId),
     '独立核验子任务与运行账不一致');
    }
    if(run?.ended_at&&run.run_id===childRunId&&definitionDigest(run.context?.invocation_activity)===definitionDigest(identity)){
