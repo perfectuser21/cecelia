@@ -290,7 +290,7 @@ describe('正式只读管理调用的原生派发', () => {
         components:[activity,verifier].map(s=>({...s.implementation,digest:'sha256:'+s.sha256}))}};
     const record={source:'api',source_id:'invocation:default:readonly-002',work_kind:'research',canonical_task_type:'research',release,
       accepted:{actor:invocation.operator,tenant_id:'default',target,input_sha256:envelope.input_sha256,envelope_sha256:envelope.envelope_sha256}};
-    const full={...structuredClone(task),status:'in_progress'};
+    const full={...structuredClone(task),status:'in_progress',tenant_id:null};
     change({task,invocation,envelope,record,release,full});
     vi.clearAllMocks();
     const {calculateSlotBudget}=await import('../slot-allocator.js');
@@ -315,6 +315,11 @@ describe('正式只读管理调用的原生派发', () => {
     expect(mockIsAllowed).not.toHaveBeenCalledWith('cecelia-run');
     expect(mockTriggerCeceliaRun).toHaveBeenCalledOnce();
     expect(mockTriggerCeceliaRun.mock.calls[0][1].selectedInvestigation).toBe(false);
+  });
+
+  it('任务表明确指定默认租户仍可派发',async()=>{
+    const result=await run({change:({full})=>{full.tenant_id='default';}});
+    expect(result.dispatched).toBe(true);
   });
 
   it('未派发成功也不会给旧桥累积故障',async()=>{
@@ -342,6 +347,7 @@ describe('正式只读管理调用的原生派发', () => {
     ['候选',({envelope})=>{envelope.mode='candidate';}],
     ['普通研究',({task})=>{delete task.payload.invocation;}],
     ['已有派发',({invocation})=>{invocation.dispatch={run_id:'existing'};}],
+    ['领取后任务租户变更而请求仍为默认租户',({full})=>{full.tenant_id='customer';}],
     ['领取后调换请求',({full})=>{full.payload.invocation.request_key='changed';}],
   ])('无活跃 KR 时拒绝%s',async(_,change)=>{
     const result=await run({change,breaker:true});

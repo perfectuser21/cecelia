@@ -98,4 +98,5 @@ it('无活跃目标时仅显式加入服务端正式管理父单，不能放开�
   expect(sql).toContain("t.payload#>>'{invocation,envelope,tenant_id}'='default'");
   expect(sql).toContain('t.parent_task_id IS NULL');
   expect(sql).toContain("t.trigger_source='api'");
+  expect(sql).toContain("(t.tenant_id IS NULL OR t.tenant_id='default')");
 });
