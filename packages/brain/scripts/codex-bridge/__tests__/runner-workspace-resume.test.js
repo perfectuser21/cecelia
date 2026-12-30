@@ -8,8 +8,13 @@ const usage=fs.readFileSync(fileURLToPath(new URL('../managed-usage.sh',import.m
 const task='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', oldRun='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', run='cccccccc-cccc-cccc-cccc-cccccccccccc';
 const write=(p,s)=>{fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,s);};
 const git=(dir,...args)=>execFileSync('/usr/bin/git',['-C',dir,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
-async function fixture(mutate=()=>{}) {
+async function fixture(mutate=()=>{},ciCase) {
  const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'resume-')); const seed=path.join(root,'seed'); fs.mkdirSync(seed);
+ if(ciCase){
+   write(path.join(seed,'package.json'),JSON.stringify({devDependencies:{esbuild:'0.25.12'}}));
+   write(path.join(seed,'package-lock.json'),JSON.stringify({lockfileVersion:3,packages:{'node_modules/esbuild':{version:'0.25.12'}}}));
+   write(path.join(seed,'.npmrc'),'ignore-scripts=false');
+ }
  git(seed,'-c','init.defaultBranch=master','init','-q','-b','main');git(seed,'config','core.hooksPath','/dev/null');git(seed,'config','user.email','test@example.test');git(seed,'config','user.name','Test');write(path.join(seed,'file.txt'),'base\n');write(path.join(seed,'outside.txt'),'base\n');write(path.join(seed,'.gitignore'),'node_modules/\n*.tmp\n.dev-*\n');write(path.join(seed,'apps/dashboard/.keep'),'');write(path.join(seed,'packages/brain/.keep'),'');write(path.join(seed,'apps/api/.keep'),'');write(path.join(seed,'packages/mcp-readonly/.keep'),'');git(seed,'add','.');git(seed,'commit','-qm','base');const base=git(seed,'rev-parse','HEAD');
  const work=path.join(root,'work','registered-products','perfectuser21','cecelia',task), old=path.join(work,oldRun,'repository'), current=path.join(work,run,'repository');
  for(const dir of [old,current]) {fs.mkdirSync(path.dirname(dir),{recursive:true});execFileSync('/usr/bin/git',['clone','-q','--no-hardlinks',seed,dir]);git(dir,'remote','set-url','origin','https://github.com/perfectuser21/cecelia.git');git(dir,'checkout','-qb','cp-test');}
@@ -25,6 +30,22 @@ async function fixture(mutate=()=>{}) {
  const manifest={schema_version:'managed-workspace-resume/v1',task_id:task,old_run_id:oldRun,new_run_id:run,old_machine_id:'worker-1',old_account_id:'team6',claimed_by:'worker',claim_epoch:epoch,repo:'perfectuser21/cecelia',branch:'cp-test',base_sha:base,scope,files:[{path:'file.txt',mode:'100644',sha256:crypto.createHash('sha256').update('edited\n').digest('hex')}]};
  const context={old,current,prior,manifest,snapshot,root,seed,base,env:{}};mutate(context);let count=0,capabilityReads=0,revoked=false;
  if(context.hostEntry){fs.copyFileSync(source,path.join(script,'runner.sh'));const skill=path.join(script,'coding-skill.sh'),real=fs.readFileSync(fileURLToPath(new URL('../coding-skill.sh',import.meta.url)),'utf8');fs.appendFileSync(skill,'\n'+real.slice(real.indexOf('prepare_managed_pr_observation()'),real.indexOf('require_runner_binding()')));}
+ if(ciCase) {
+   const npm=path.join(root,'fixture-npm'),auth=path.join(script,'../coding-workflow/lib/codex-auth.mjs');
+   write(auth,fs.readFileSync(fileURLToPath(new URL('../../coding-workflow/lib/codex-auth.mjs',import.meta.url)),'utf8').replace("'/opt/homebrew/bin/npm'",JSON.stringify(npm)));
+   write(npm,`#!${process.execPath}
+const fs=require('fs'),args=process.argv.slice(2),env=process.env;
+if(['ci','--include=dev','--ignore-scripts','--no-bin-links','--workspaces=false','--no-audit','--no-fund'].some(flag=>!args.includes(flag))
+  ||env.GH_TOKEN||env.NPM_TOKEN||env.NODE_AUTH_TOKEN||env.npm_config_registry||fs.existsSync('.npmrc')
+  ||!fs.existsSync('package-lock.json')||fs.existsSync('node_modules')||!env.npm_config_cache.startsWith(process.cwd()+'/'))process.exit(3);
+fs.writeFileSync(${JSON.stringify(path.join(root,'installed'))},'yes');
+fs.mkdirSync('node_modules/esbuild',{recursive:true});
+fs.writeFileSync('node_modules/esbuild/package.json',JSON.stringify({version:${JSON.stringify(ciCase==='wrong'?'other':'0.25.12')}}));
+if('${ciCase}'==='link')fs.symlinkSync('/var/empty','node_modules/unsafe');
+if('${ciCase}'==='failed')process.exit(2);
+`);fs.chmodSync(npm,0o755);
+   Object.assign(context.env,{GH_TOKEN:'fixture',NPM_TOKEN:'fixture',NODE_AUTH_TOKEN:'fixture',npm_config_registry:'https://invalid.invalid'});
+ }
  if(context.hostShipping)write(path.join(script,'managed-usage.sh'),usage);
  if(context.prRemote){
    const p=path.join(script,'managed-usage.sh');let text=fs.readFileSync(p,'utf8');
@@ -72,7 +93,8 @@ async function fixture(mutate=()=>{}) {
    else res.end(JSON.stringify(snapshot));});await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const env={...process.env,CODEX_BIN:'/usr/bin/true',CODEX_MANAGED_ARGS_FILE:args,CODEX_PROJECT_ROOT:current,POTETO_EXPECTED_RUN:run,POTETO_EXPECTED_OWNER:'worker',BRAIN_API_URL:`http://127.0.0.1:${server.address().port}`,CODEX_HOME:root,...context.env};
  const child=spawn('/bin/bash',[path.join(script,'runner.sh'),'--branch','cp-test','--task-id',task],{env});let output='';child.stdout.on('data',v=>output+=v);child.stderr.on('data',v=>output+=v);const code=await new Promise(r=>child.on('close',r));server.close();
- const result={code,output,capabilityReads,mergeCalls:context.calls&&fs.existsSync(context.calls)?fs.readFileSync(context.calls,'utf8').trim().split('\n').length:0,candidate:snapshot.result?.ship_candidate??null,launched:fs.existsSync(signal),content:fs.readFileSync(path.join(current,'file.txt'),'utf8'),prompt:fs.existsSync(prompt)?fs.readFileSync(prompt,'utf8'):'',pwned:fs.existsSync(path.join(root,'pwned')),oldContent:fs.readFileSync(path.join(old,'file.txt'),'utf8'),oldOutside:fs.readFileSync(path.join(old,'outside.txt'),'utf8'),newOutside:fs.readFileSync(path.join(current,'outside.txt'),'utf8'),oldDependencies:fs.existsSync(path.join(old,'node_modules/kept.txt'))?fs.readFileSync(path.join(old,'node_modules/kept.txt'),'utf8'):null,newDependencies:fs.existsSync(path.join(current,'node_modules/kept.txt'))};fs.rmSync(root,{recursive:true,force:true});if(output.includes('ERR_MODULE_NOT_FOUND'))throw Error('adapter fixture dependency missing: '+output);return result;
+ const result={installed:fs.existsSync(path.join(root,'installed')),published:fs.existsSync(path.join(current,'node_modules/esbuild/package.json')),
+  code,output,capabilityReads,mergeCalls:context.calls&&fs.existsSync(context.calls)?fs.readFileSync(context.calls,'utf8').trim().split('\n').length:0,candidate:snapshot.result?.ship_candidate??null,launched:fs.existsSync(signal),content:fs.readFileSync(path.join(current,'file.txt'),'utf8'),prompt:fs.existsSync(prompt)?fs.readFileSync(prompt,'utf8'):'',pwned:fs.existsSync(path.join(root,'pwned')),oldContent:fs.readFileSync(path.join(old,'file.txt'),'utf8'),oldOutside:fs.readFileSync(path.join(old,'outside.txt'),'utf8'),newOutside:fs.readFileSync(path.join(current,'outside.txt'),'utf8'),oldDependencies:fs.existsSync(path.join(old,'node_modules/kept.txt'))?fs.readFileSync(path.join(old,'node_modules/kept.txt'),'utf8'):null,newDependencies:fs.existsSync(path.join(current,'node_modules/kept.txt'))};fs.rmSync(root,{recursive:true,force:true});if(output.includes('ERR_MODULE_NOT_FOUND'))throw Error('adapter fixture dependency missing: '+output);return result;
 }
 test('导入核准文件后启动模型',async()=>{const r=await fixture();expect(r.code,r.output).toBe(0);expect(r.launched).toBe(true);expect(r.content).toBe('edited\n');});
 test.each([['路径穿越',c=>{c.manifest.files[0].path='../file.txt';}],['内容漂移',c=>{c.manifest.files[0].sha256='0'.repeat(64);}],['额外文件',c=>write(path.join(c.old,'extra'),'x')],['错误运行',c=>{c.manifest.new_run_id=oldRun;}],['魔法 pathspec',c=>{c.manifest.files[0].path=':(glob)**';}],['assume-unchanged 隐藏修改',c=>{write(path.join(c.old,'outside.txt'),'hidden\n');git(c.old,'update-index','--assume-unchanged','outside.txt');}],['skip-worktree 隐藏修改',c=>{git(c.old,'update-index','--skip-worktree','outside.txt');write(path.join(c.old,'outside.txt'),'hidden\n');}],['错误范围',c=>{c.manifest.scope={domain_version:2};}],['错误基线',c=>{c.manifest.base_sha='0'.repeat(40);}],['错误模式',c=>{c.manifest.files[0].mode='100755';}],['文件符号链接',c=>{fs.unlinkSync(path.join(c.old,'file.txt'));fs.symlinkSync('/etc/passwd',path.join(c.old,'file.txt'));}],['硬链接',c=>fs.linkSync(path.join(c.old,'file.txt'),path.join(path.dirname(c.old),'linked'))]])('拒绝%s',async(_name,mutate)=>{const r=await fixture(mutate);expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);expect(r.content).toBe('base\n');});
@@ -250,3 +272,32 @@ test('真实 runner 拒绝旧运行留下的同 HEAD 候选',async()=>{const r=a
 test('真实 runner 在受保护新 HEAD 的下一轮续跑',async()=>{const r=await fixture(c=>{preparePr(c);c.hostEntry=true;c.hostCapability=true;c.candidateAfter=true;c.env.WORKTREE_BASE=c.root;});expect(r.code,r.output).toBe(0);expect(r.launched).toBe(true);expect(r.content).toBe('new candidate\n');expect(r.capabilityReads).toBe(1);});
 
 test('真实 runner 显式意图只读核验并保留候选',async()=>{const r=await fixture(c=>{preparePr(c);c.hostEntry=true;c.hostCapability=true;c.hostShipping=true;});expect(r.code,r.output).not.toBe(0);expect(r.launched,r.output).toBe(true);expect(r.mergeCalls,r.output).toBe(0);expect(r.candidate.dod_evidence).toEqual({});expect(r.output).toContain('coding_delivery_unconfirmed');},20000);
+
+function resumeCi(mode) {
+ return fixture(c=>{
+  Object.assign(c.manifest.scope,{status:'frozen',map_node:'F1',domain_version:1,resolver:'director-cecelia-f1-v1',domain:'ci_tests'});
+  Object.assign(c.snapshot,{task_type:'codex_dev',executor_kind:'external-worker',project_id:'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1',area_id:'bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358'});
+  c.snapshot.payload.director_request=true;
+  if(mode==='v3')prepareV3(c);else preparePr(c,{dependencies:true});
+  if(mode==='revoke')c.revokeAt=5;
+  if(mode==='existing')write(path.join(c.current,'node_modules/kept.txt'),'keep');
+  if(mode==='destination link')fs.symlinkSync(path.join(c.old,'node_modules'),path.join(c.current,'node_modules'));
+  if(mode==='different lock'||mode==='different manifest'){
+    const key=mode==='different lock'?'package-lock.json':'package.json';
+    const remote=path.join(c.root,'origin');execFileSync('/usr/bin/git',['clone','-q',c.old,remote]);
+    git(remote,'checkout','-qb','main','origin/main');fs.appendFileSync(path.join(remote,key),' ');
+    git(remote,'-c','core.hooksPath=/dev/null','-c','user.name=test','-c','user.email=test@example.invalid','commit','-qam','different');
+    c.manifest.pr.main=git(remote,'rev-parse','HEAD');c.prRemote=remote;
+  }
+ },mode);
+}
+test.each(['v2','v3'])('冻结 ci_tests %s 在模型启动前隔离准备双版同源依赖',async mode=>{
+ const r=await resumeCi(mode);expect(r.code,r.output).toBe(0);expect(r.installed).toBe(true);expect(r.published).toBe(true);
+ expect(r.prompt).toContain('node_modules');expect(r.prompt).toContain('主线');expect(r.newDependencies).toBe(false);
+ if(mode==='v2')expect(r.oldDependencies).toBe('unchanged');
+},15000);
+test.each(['different lock','different manifest','existing','destination link','wrong','link','failed','revoke'])('冻结 ci_tests 拒绝 %s 且不启动模型',async mode=>{
+ const r=await resumeCi(mode);expect(r.code,r.output).not.toBe(0);expect(r.launched).toBe(false);expect(r.published).toBe(false);
+ expect(r.oldDependencies).toBe('unchanged');expect(r.installed).toBe(['wrong','link','failed','revoke'].includes(mode));
+ if(mode==='existing')expect(r.newDependencies).toBe(true);
+},15000);

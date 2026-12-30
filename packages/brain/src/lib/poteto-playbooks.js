@@ -22,7 +22,7 @@ const priorDelivery = [
 const text = value => typeof value === 'string' && Boolean(value.trim());
 const sha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 
-function ordinaryHeadedTask(task) {
+export function ordinaryHeadedTask(task) {
   const {payload, result} = task;
   return headedTask(task) && repositories.includes(payload.repo)
     && (payload.director_request == null || payload.director_request === false) && payload.director_read_policy == null

@@ -74,3 +74,48 @@ it('skill实际init-or-check入口复用当前cp工作树且只补齐该工作�
     assert.equal(readdirSync(fixture.repo).some(name => name.startsWith('.dev-lock.')), false);
   } finally { fixture.dispose(); }
 });
+
+it('本地 main 已分叉时从最新远端创建工作树，保留主仓提交和未提交内容', t => {
+  const f = nativeWorktreeFixture();
+  t.after(f.dispose);
+  const remote = join(f.base, 'origin.git');
+  f.git('clone', '--bare', '--local', f.repo, remote);
+  f.git('remote', 'add', 'origin', remote);
+  f.git('fetch', 'origin');
+  const upstream = f.git('-C', remote, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'remote update');
+  f.git('--git-dir', remote, 'update-ref', 'refs/heads/main', upstream);
+  f.git('commit', '--allow-empty', '-qm', 'local update');
+  const local = f.git('rev-parse', 'HEAD');
+  writeFileSync(join(f.repo, '.gitignore'), 'local edit');
+  const result = f.run('bash', [WORKTREE_MANAGE, 'init-or-check', 'diverged']);
+  assert.equal(result.status, 0, result.stderr);
+  const path = worktreePathFromOutput(result.stdout);
+  assert.equal(f.git('-C', path, 'rev-parse', 'HEAD'), upstream);
+  assert.equal(f.git('rev-parse', 'main'), local);
+  assert.equal(readFileSync(join(f.repo, '.gitignore'), 'utf8'), 'local edit');
+});
+
+it('已配置的 origin 不可用时拒绝沿用缓存的 main', t => {
+  const f = nativeWorktreeFixture();
+  t.after(f.dispose);
+  const pinned = f.git('rev-parse', 'HEAD');
+  f.git('remote', 'add', 'origin', join(f.base, 'unavailable.git'));
+  f.git('update-ref', 'refs/remotes/origin/main', pinned);
+  f.git('commit', '--allow-empty', '-qm', 'local update');
+  const before = f.git('worktree', 'list', '--porcelain');
+  const failed = f.run('bash', [WORKTREE_MANAGE, 'create', 'unavailable']);
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.equal(f.git('worktree', 'list', '--porcelain'), before);
+});
+
+it('显式原单 SHA 优先于当前 main，拒绝无效的固定基线', t => {
+  const f = nativeWorktreeFixture();
+  t.after(f.dispose);
+  const pinned = f.git('rev-parse', 'HEAD');
+  f.git('commit', '--allow-empty', '-qm', 'local update');
+  const result = f.run('bash', [WORKTREE_MANAGE, 'create', 'pinned'], {CECELIA_BASE_SHA: pinned});
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(f.git('-C', worktreePathFromOutput(result.stdout), 'rev-parse', 'HEAD'), pinned);
+  const invalid = f.run('bash', [WORKTREE_MANAGE, 'create', 'invalid'], {CECELIA_BASE_SHA: 'HEAD'});
+  assert.equal(invalid.status, 1, invalid.stderr);
+});

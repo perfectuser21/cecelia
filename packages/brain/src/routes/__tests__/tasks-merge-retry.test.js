@@ -8,6 +8,8 @@ import { currentRelease } from '../../lib/poteto-playbooks.js';
 import { registerTaskStatusRoutes } from '../tasks-status.js';
 
 const fx = vi.hoisted(() => ({ query: vi.fn(), relay: vi.fn() }));
+// 提交后唤醒的调度循环不应消费下一次 HTTP 请求的数据库响应。
+vi.mock('../../tick-loop.js', () => ({ runTickSafe: vi.fn(async () => ({})) }));
 vi.mock('../../db.js', async () => ({ default: (await import('./helpers/task-mutation-pool.js')).taskMutationFixturePool(fx.query) }));
 vi.mock('../../event-bus.js', () => ({ emit: vi.fn() }));
 vi.mock('../../lib/task-terminal.js', async original => ({ ...await original(), afterTerminalTransition: fx.relay }));

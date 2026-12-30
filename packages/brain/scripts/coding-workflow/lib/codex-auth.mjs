@@ -436,3 +436,56 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
   const [api,taskId,runId,owner,raw,main]=process.argv.slice(3);
   try{await rebindManagedCandidate({api,taskId,runId,owner,trusted:JSON.parse(raw),main});}catch{console.error('managed_candidate_rebind_unconfirmed');process.exitCode=1;}
 }
+
+export async function prepareCiDependencies({project,pr,scope,task,authority,git}) {
+  const fail=()=>{throw Error('managed_ci_dependencies_unconfirmed');};
+  if(task.task_type!=='codex_dev'||task.executor_kind!=='external-worker'||task.payload.director_request!==true
+    ||task.project_id!=='b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1'||task.area_id!=='bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358'
+    ||scope.resolver!=='director-cecelia-f1-v1'||scope.status!=='frozen'||scope.domain_version!==1)fail();
+  const destination=path.join(project,'node_modules'),names=['package.json','package-lock.json'];
+  const clean=()=>{
+    if(fs.realpathSync(project)!==project||fs.lstatSync(destination,{throwIfNoEntry:false})
+      ||git(project,'rev-parse','HEAD').trim()!==pr.head)fail();
+  };
+  clean();
+  const tree=ref=>git(project,'ls-tree',ref,'--',...names);
+  const main=tree(pr.main);
+  if(main!==tree(pr.head)||main.match(/^100644 blob [a-f0-9]{40}\t/gm)?.length!==2)fail();
+  git(project,'check-ignore','--no-index','-q','node_modules/');
+  const stage=fs.mkdtempSync(path.join(path.dirname(project),'.locked-ci-'));
+  try {
+    for(const name of names)fs.writeFileSync(path.join(stage,name),git(project,'cat-file','blob',pr.main+':'+name),{flag:'wx'});
+    const read=file=>JSON.parse(fs.readFileSync(file,'utf8'));
+    const lock=read(path.join(stage,names[1])),version=read(path.join(stage,names[0])).devDependencies?.esbuild;
+    if(!/^\d+\.\d+\.\d+$/.test(version)||lock.packages?.['node_modules/esbuild']?.version!==version)fail();
+    const env={PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',HOME:stage,TMPDIR:stage,
+      npm_config_cache:path.join(stage,'.cache'),npm_config_logs_dir:path.join(stage,'.logs'),
+      npm_config_userconfig:path.join(stage,'user.npmrc'),npm_config_globalconfig:path.join(stage,'global.npmrc')};
+    const args=['ci','--include=dev','--ignore-scripts','--workspaces=false','--no-bin-links','--no-audit','--no-fund'];
+    const {execFile}=await import('node:child_process'),controller=new AbortController();
+    let checking;
+    const timer=setInterval(()=>{checking??=authority().catch(()=>controller.abort()).finally(()=>{checking=null;});},10000);
+    try {
+      await new Promise((resolve,reject)=>execFile('/opt/homebrew/bin/npm',args,{cwd:stage,env,timeout:120000,signal:controller.signal},
+        error=>error?reject(Error('managed_ci_install_failed')):resolve()));
+    } finally {clearInterval(timer);await checking;}
+    if(controller.signal.aborted)fail();
+    const modules=path.join(stage,'node_modules');
+    const inspect=dir=>{
+      const root=fs.lstatSync(dir);
+      if(!root.isDirectory()||root.uid!==process.getuid())fail();
+      for(const name of fs.readdirSync(dir)){
+        const file=path.join(dir,name),stat=fs.lstatSync(file);
+        if(stat.isDirectory())inspect(file);
+        else if(!stat.isFile()||stat.nlink!==1||stat.uid!==process.getuid())fail();
+      }
+    };
+    inspect(modules);
+    if(read(path.join(modules,'esbuild/package.json')).version!==version)fail();
+    await authority();clean();
+    fs.mkdirSync(destination,{mode:0o700});
+    fs.cpSync(modules,destination,{recursive:true,force:false,errorOnExist:true});
+    await authority();
+    return `当前工作树根 node_modules 已按主线 ${pr.main} 和候选 ${pr.head} 完全相同的根清单及锁文件隔离安装。独验时再次核对两版 SHA 与清单，分别在主线与候选执行同一测试。可将已准备的同源依赖复制到隔离的主线副本，禁止链接或复用旧运行依赖。`;
+  } finally {fs.rmSync(stage,{recursive:true,force:true});}
+}

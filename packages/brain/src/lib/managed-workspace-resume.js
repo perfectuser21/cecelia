@@ -1,3 +1,4 @@
+import { registeredObservation, observationHistory } from './managed-registered-observation.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { validateNoChangeInput, lockNoChangeSource } from './no-change-review.js';
@@ -70,6 +71,11 @@ export async function loadWorkspaceResumeSource(db,input,release,prMode) {
  if(prMode&&task.result?.ship_candidate!=null&&history.at(-2)?.workspaceActivation?.payload?.manifest?.new_run_id!==input.run_id) {
   if(history.length!==1||emptyMode)fail();
   archive=await verifyInitialArchive(db,task,report,prUpdate);
+ }
+ if(prMode&&!archive&&(registeredObservation(task)||(await db.query(`SELECT 1 FROM task_events
+  WHERE task_id=$1 AND event_type='managed_initial_pr_archived' AND payload->>'run_id'=$2`,[task.id,input.run_id])).rowCount)) {
+  archive=await observationHistory(db,task);
+  if(!archive||archive.head_sha!==report.workspace_inspection.head||(prUpdate[0]?.old_head??report.pr.head)!==archive.head_sha)fail();
  }
  for(let i=0;i<history.length;i++) {
   const entry=history[i];

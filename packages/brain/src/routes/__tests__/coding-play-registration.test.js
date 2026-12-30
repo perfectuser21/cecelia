@@ -19,6 +19,19 @@ beforeAll(async () => {
   app.use('/api/brain', (await import('../tasks.js')).default);
 });
 
+it.each([{}, { coding_pathway_selection: valid }])('普通有头任务缺证时只提示原生独验记录 %j', async result => {
+  const task = { id, task_type: 'dev', status: 'in_progress', claimed_by: valid.actor, executor_kind: 'headed-session',
+    payload: { repo: 'cecelia', work_kind: 'coding_mutation', headed_manual: 'true', base_sha: 'b'.repeat(40),
+      routing_receipt_id: 'cd59158c-95fe-4fcf-aa37-9ef4edb7bb46' }, result };
+  query.mockReset().mockResolvedValueOnce({ rows: [task] });
+  const response = await request(app).patch('/api/brain/tasks/' + id).send({ status: 'completed' });
+  expect(response.status).toBe(422);
+  expect(response.body.code).toBe('NATIVE_DELIVERY_EVIDENCE_REQUIRED');
+  expect(response.body.error).toContain('result.evidence');
+  expect(response.body.error).not.toMatch(/PLAY|DoD|ship_candidate|dod_evidence/);
+  expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE tasks'))).toBe(false);
+});
+
 describe.each(['dev', 'codex_dev'])('首次登记 P-Stack 剧本 %s', task_type => {
   beforeEach(() => query.mockReset());
 
