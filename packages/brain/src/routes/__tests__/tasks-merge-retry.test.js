@@ -237,3 +237,14 @@ it.each(['/tasks/', '/'])('%s 缺读回和未决时不结单，补齐同版证�
   expect((await submit()).status).toBe(200);
   expect(fx.relay).toHaveBeenCalledOnce();
 });
+
+it.each(['/tasks/', '/'])('%s 独验未决时保留当前执行权，不因开放 PR 把原单转为阻塞', async prefix => {
+  nativeTask();
+  task.result.evidence[0].result = 'PENDING';
+  vi.stubEnv('TEST_PR', JSON.stringify({...JSON.parse(process.env.TEST_PR), state:'OPEN', mergedAt:null, mergeCommit:null}));
+  const response = await request(app).patch(prefix+id).send({status:'completed'});
+  expect(response.status).toBe(422);
+  expect(response.body.code).toBe('NATIVE_DELIVERY_EVIDENCE_REQUIRED');
+  expect(writes).toEqual([]);
+  expect(fx.relay).not.toHaveBeenCalled();
+});
