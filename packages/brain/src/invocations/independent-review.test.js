@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { it, expect, vi } from 'vitest';
-import { runInvocationActivities } from './runtime.js';
+import { assertInvocationAuthority, runInvocationActivities } from './runtime.js';
 import { createInvocationActivityExecutor } from './activity-worker.js';
 import { buildLastRunResult } from '../lib/callback-utils.js';
 import { definitionDigest } from '../workflow-authoring/contracts.js';
-import { INVOCATION_RUNNER_POLICY, SKILL_INVOCATION_PROTOCOL } from '../orchestrator/skill-activity-adapter.js';
+import { assertSkillEnvelope, INVOCATION_RUNNER_POLICY, SKILL_INVOCATION_PROTOCOL } from '../orchestrator/skill-activity-adapter.js';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
 const schema = {type:'object',properties:{ref:{type:'string'}},required:['ref'],additionalProperties:false};
@@ -28,6 +28,60 @@ function snapshot() {
     verifier:{content,sha256:hash(content),implementation:{...implementation,path:'run-verify/SKILL.md'}},runner_policy:INVOCATION_RUNNER_POLICY};
   return {...body,envelope_sha256:definitionDigest(body)};
 }
+
+function released(kind='workflow'){
+  const envelope=snapshot();
+  const id='2bb88224-28b6-4d78-892f-49b138f895df';
+  envelope.mode='released';
+  envelope.release_id=id;
+  envelope.target.kind=kind;
+  const component=(impl,sha)=>({kind:'skill',repo:impl.repo,path:impl.path,revision:impl.revision,digest:'sha256:'+sha});
+  const components=[component(implementation,envelope.activities[0].skill_sha256),
+    component(envelope.verifier.implementation,envelope.verifier.sha256)];
+  const version={id:envelope.target.definition_version_id,[kind+'_id']:envelope.target.id};
+  const release={id,environment:'isolated',target:'fixture',payload:{verification:{status:'verified'},components,
+    [kind==='workflow'?'workflows':'activities']:[version]}};
+  const observation={release_id:id,collector:'测试',evidence_ref:'ledger:observed',
+    payload:{environment:release.environment,target:release.target,components:structuredClone(components)}};
+  const db={query:async(sql,args)=>{
+    if(sql.includes('FROM release_versions')&&args?.[0]===id&&!sql.includes('LIMIT 100'))return {rows:[release]};
+    if(sql.includes('FROM release_observations'))return {rows:[observation]};
+    throw Error('派发只允许读取原发布及观测');
+  }};
+  const dispatch=()=>{
+    delete envelope.envelope_sha256;
+    envelope.envelope_sha256=definitionDigest(envelope);
+    assertSkillEnvelope(envelope);
+    return assertInvocationAuthority(db,{envelope,target:envelope.target,tenant_id:envelope.tenant_id},
+      {probeRuntime:async()=>({ready:true})});
+  };
+  return {dispatch,envelope,observation};
+}
+
+it.each(['workflow','activity'])('正式 %s 在派发前按原发布拒绝替换核验正文和两个自述摘要',async kind=>{
+  const {dispatch,envelope}=released(kind);
+  await dispatch();
+  envelope.verifier.content+='\n这段正文从未发布';
+  envelope.verifier.sha256=hash(envelope.verifier.content);
+  await expect(dispatch()).rejects.toMatchObject({status:409});
+});
+
+it.each([
+  ['执行技能原件',e=>{const a=e.activities[0];a.skill_content+='\n新内容';a.skill_sha256=hash(a.skill_content);}],
+  ['目标版本',e=>e.target.definition_version_id='other'],
+  ['目标身份',e=>e.target.id='other'],
+  ['固定提交',e=>{e.verifier.implementation.revision=e.activities[0].implementation.revision='b'.repeat(40);}],
+])('正式独验在派发前对照组件和定义，拒绝修改%s',async(_,change)=>{
+  const {dispatch,envelope}=released();
+  change(envelope);
+  await expect(dispatch()).rejects.toMatchObject({status:409});
+});
+
+it('正式独验组件吻合仍须原部署观测通过',async()=>{
+  const {dispatch,observation}=released();
+  observation.payload.target='other';
+  await expect(dispatch()).rejects.toMatchObject({status:409});
+});
 
 // 只替换数据库和远端运输。走真实 Runner、子任务预留、提示词模板和两份终态读回。
 function fixture({editExecution,editReview,editReadback,editEnvelope,sameRun=false}={}) {
