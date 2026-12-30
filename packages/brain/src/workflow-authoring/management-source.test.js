@@ -90,3 +90,101 @@ it('原业务仓存在分发锁时调用核对中央目录，不使用同名残�
   });
   expect((await envelope(d,options)).activities[0].skill_content).toBe(skill('review-cases'));
 });
+
+function frozenCatalog(d){
+  const ids=Array.from({length:6},(_,i)=>'00000000-0000-4000-8000-00000000000'+i);
+  const fixed={source_repo:d.source.repo,source_path:d.source.ref,source_commit:d.source.revision};
+  const meta={source:d.source,workflow_key:d.key,runtime:d.runtime};
+  const activities=d.activities.map((slot,i)=>({
+    ...fixed,id:ids[i+1],activity_id:ids[i+3],payload:{activity_id:ids[i+3],contract:{...slot,workflow_authoring:meta}},
+  }));
+  const workflow={...fixed,id:ids[0],workflow_id:ids[5],payload:{workflow_id:ids[5],contract:d,
+    activities:activities.map((a,i)=>({slot_key:d.activities[i].key,activity_id:a.activity_id,activity_version_id:a.id}))}};
+  const db={query:async(sql,args)=>{
+    if(sql.includes('FROM workflow_definition_versions'))return {rows:[workflow]};
+    if(sql.includes('FROM activity_definition_versions'))return {rows:activities.filter(a=>[args[0]].flat().includes(a.id))};
+    if(sql.includes('FROM skill_registry'))return {rows:[{id:skillId,status:'active'}]};
+    if(sql.includes('FROM release_versions'))return {rows:[]};
+    throw Error('未知测试查询 '+sql);
+  }};
+  return {db,workflow,activities};
+}
+
+it.each(['workflow','activity'])('正式 %s 按冻结版本核验原件，缺发布实证继续拦截',async kind=>{
+  const d=definition();
+  d.activities[1].input_mapping.text='$activity.read.text';
+  const {db,workflow,activities}=frozenCatalog(d);
+  const options=gitApi({[repo]:{sha:revision,files:files(d)}});
+  const {resolveInvocation}=await import('../invocations/resolve.js');
+  const selected=kind==='workflow'?workflow:activities[0];
+  const target={kind,id:selected[kind+'_id'],definition_version_id:selected.id};
+  const result=await resolveInvocation(db,{target,input:{text:'原件'},mode:'released'},'default',
+    {...options,probeRuntime:async()=>({ready:true})});
+  expect(result.gaps).toEqual([{code:'verified_release_missing'}]);
+  expect(result.readiness).toBe('blocked');
+  const check=result.envelope.activities.at(-1);
+  expect(check.skill_content).toBe(skill(kind==='workflow'?'cross-check':'review-cases'));
+  expect(check.input_mapping.text).toBe(kind==='workflow'?'$activity.read.text':'$input.text');
+});
+
+it('有必需上游交件的冻结活动不能用单次直接输入替代证据',async()=>{
+  const d=definition();
+  d.activities[1].input_mapping.text='$activity.read.text';
+  const {db,activities}=frozenCatalog(d);
+  const options=gitApi({[repo]:{sha:revision,files:files(d)}});
+  const {resolveInvocation}=await import('../invocations/resolve.js');
+  const target={kind:'activity',id:activities[1].activity_id,definition_version_id:activities[1].id};
+  const result=await resolveInvocation(db,{target,input:{text:'无上游证据'},mode:'released'},'default',
+    {...options,probeRuntime:async()=>({ready:true})});
+  expect(result.gaps).toContainEqual(expect.objectContaining({code:'input_mapping_invalid'}));
+  expect(result.envelope).toBeNull();
+});
+
+
+it.each([
+  ['目录与定义键不符',d=>{d.source.ref='other/workflow.json';}],
+  ['非固定提交',d=>{d.source.revision='main';}],
+  ['任意代码',d=>{d.activities[0].implementation.kind='code';}],
+  ['任意文件',d=>{d.activities[0].implementation.path='review-cases/scripts/check.mjs';}],
+  ['嵌套技能',d=>{d.activities[0].implementation.path='misc/review-cases/SKILL.md';}],
+  ['异仓',d=>{d.activities[0].implementation.repo='perfectuser21/cecelia';}],
+  ['异提交',d=>{d.activities[0].implementation.revision='b'.repeat(40);}],
+  ['附带代码',d=>{d.activities[0].implementation_bindings=[{kind:'code',path:'check.mjs'}];}],
+  ['伪造派生来源',d=>{d.activities[0].implementation.resolved_source=d.source;}],
+])('中央定义拒绝%s，不读取越界来源',async(_case,change)=>{
+  const d=definition();change(d);
+  const readFile=vi.fn();
+  await expect(prepareDefinitionFreeze(d,{readFile})).rejects.toMatchObject({code:'definition_source_invalid'});
+  expect(readFile).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['技能名',d=>skill('other')],
+  ['版本',d=>skill('review-cases').replace('1.2.3','1.2.4')],
+  ['摘要',d=>{d.activities[0].implementation.digest='sha256:'+'0'.repeat(64);return skill('review-cases');}],
+])('冻结和调用都拒绝与声明不符的%s',async(_case,change)=>{
+  const d=definition(),content=change(d);
+  const options=gitApi({[repo]:{sha:revision,files:{...files(d),'review-cases/SKILL.md':content}}});
+  await expect(prepareDefinitionFreeze(d,options)).rejects.toThrow();
+  await expect(envelope(d,options)).rejects.toThrow();
+});
+
+it('中央定义仍保留登记写入边界，纯技能调用拒绝写入',async()=>{
+  const d=definition();
+  d.activities[1].mutation_intent='write';
+  const options=gitApi({[repo]:{sha:revision,files:files(d)}});
+  expect((await prepareDefinitionFreeze(d,options)).bindings.size).toBe(2);
+  const plan=compileInvocation(d,{skills:[{id:skillId,status:'active'}]},{input:{text:'原件'}});
+  expect(plan.gaps).toContainEqual({code:'mutation_unsupported',activity_key:'verify'});
+});
+
+it('旧业务树无分发锁时直接读取原件，锁损坏时禁止退回同名文件',async()=>{
+  const business='perfectuser21/zenithjoy-workspace',d=definition();
+  d.source.repo=business;
+  const legacy=files(d);
+  for(const a of d.activities)a.implementation.repo=business;
+  const options=gitApi({[business]:{sha:revision,files:legacy}});
+  expect((await envelope(d,options)).activities[0].skill_content).toBe(skill('review-cases'));
+  const corrupt=gitApi({[business]:{sha:revision,files:{...legacy,'.skills-source.json':'{}'}}});
+  await expect(envelope(d,corrupt)).rejects.toMatchObject({code:'definition_source_invalid'});
+});

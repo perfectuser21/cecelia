@@ -1,3 +1,4 @@
+import {CENTRAL_REPO} from '../lib/central-workflow-bundle.js';
 import {
   STAGES, requireCondition, object, text, uuid, stringArray,
   definitionDigest, validateRequest, validateSubmission, validateStageOutput,
@@ -121,6 +122,9 @@ async function processStage(client, taskId, state, body, deps) {
     object(result, 'workflow_validation');
     requireCondition(result.verdict === 'PASS', '验证回执必须为 PASS');
     requireCondition(result.definition_sha256 === state.outputs.compose.definition_sha256, '验证定义指纹不匹配');
+    if (state.request.registration_protocol === FREEZE_PROTOCOL && state.outputs.compose.definition.source?.repo === CENTRAL_REPO) {
+      requireCondition(result.authoring_task_id === taskId, '验收原单不匹配', 409);
+    }
     text(result.actor, 'validation.actor', 128);
     stringArray(result.evidence_refs, 'validation.evidence_refs');
     stringArray(result.activity_keys, 'validation.activity_keys');

@@ -1,5 +1,7 @@
 import { definitionDigest } from './contracts.js';
-import { readFixedGitFile, validateGitSource, validateFixedImplementationBindings,createFixedGitReadSession } from './fixed-git-source.js';
+import { readFixedGitFile, readManagementFile, validateGitSource, validateFixedImplementationBindings,createFixedGitReadSession } from './fixed-git-source.js';
+import { CENTRAL_REPO } from '../lib/central-workflow-bundle.js';
+import { checkManagementDefinition, verifyManagementSkill } from './management-source.js';
 import { snapshotDefinitions } from '../lib/definition-versions.js';
 import { assertStepsHaveReadback } from '../lib/contract-steps.js';
 import { prepareSharedFreeze } from './shared-freeze.js';
@@ -13,14 +15,17 @@ const fail=(message,code='definition_freeze_proof_invalid')=>{throw Object.assig
 /** 网络核验在事务外完成；源JSON不含source，避免文件自引用commit。 */
 export async function prepareDefinitionFreeze(definition, options={}) {
   const source={repo:definition.source?.repo,path:definition.source?.ref,revision:definition.source?.revision};
-  validateGitSource(source);
+  const management=source.repo===CENTRAL_REPO;
+  if(management)checkManagementDefinition(definition);
+  else validateGitSource(source);
   options={...options,gitSession:options.gitSession??createFixedGitReadSession()};
   const deadline=Math.min(options.deadline??Infinity,Date.now()+60000);
-  const readFile=options.readFile||((s)=>readFixedGitFile(s,{...options,deadline})),cache=new Map();
+  const reader=management?readManagementFile:readFixedGitFile;
+  const readFile=options.readFile||((s)=>reader(s,{...options,deadline})),cache=new Map();
   let totalBytes=0,bindingFiles=0;
   const read=async s=>{
     if(options.signal?.aborted||Date.now()>=deadline)fail('readiness_deadline_exceeded');
-    validateGitSource(s);const key=JSON.stringify([s.repo,s.path,s.revision]);
+    validateGitSource(s,{central:management});const key=JSON.stringify([s.repo,s.path,s.revision]);
     if(!cache.has(key)){
       if(cache.size+bindingFiles>=200||Date.now()>=deadline)fail('来源核验超过文件数量或总时限');
       const content=await readFile(s);
@@ -47,7 +52,7 @@ export async function prepareDefinitionFreeze(definition, options={}) {
       const pin=await prepareSharedFreeze(activity,options.sharedVersions,read,verifyBindings);
       shared.set(activity.key,pin.version);bindings.set(activity.key,pin.bindings);continue;
     }
-    const verified=await verifyBindings(activity,fixed);
+    const verified=management?await verifyManagementSkill(activity,fixed,read):await verifyBindings(activity,fixed);
     if(!verified.length||verified.some(b=>b.status!=='verified'))fail(`活动实现无法完整核验：${activity.key}`);
     bindings.set(activity.key,verified);
   }

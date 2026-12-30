@@ -12,6 +12,7 @@ export function validateInvocationOutput(schema, value) {
 }
 export function compileInvocation(definition, catalog = {}, options = {}) {
   const plan = compileAssemblyPlan(definition,catalog,options);
+  plan.source=definition.source;
   plan.gaps = plan.gaps.filter(g=>!STATIC_GAPS.has(g.code));
   const gap = (code,key=null)=>plan.gaps.push({code,activity_key:key});
   plan.input_schema=definition.input_schema;

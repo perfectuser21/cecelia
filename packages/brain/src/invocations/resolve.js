@@ -1,4 +1,5 @@
 import { compileInvocation } from '../orchestrator/invocation-plan.js';
+import { CENTRAL_REPO } from '../lib/central-workflow-bundle.js';
 import { createSkillEnvelope } from '../orchestrator/skill-activity-adapter.js';
 import { definitionDigest,object,uuid,requireCondition } from '../workflow-authoring/contracts.js';
 import { legacyExecutorEntries } from '../execution-directory/legacy-executor.js';
@@ -20,9 +21,14 @@ export function validateTargetRequest(body) {
 function source(row) {return {repo:row.source_repo,ref:row.source_path,revision:row.source_commit};}
 function activityDefinition(row) {
   const contract=row.payload.contract;
+  const author=contract.workflow_authoring,required=contract.input_schema?.required;
+  const direct=row.source_repo===CENTRAL_REPO&&author?.source?.repo===CENTRAL_REPO
+    &&author.source.ref===row.source_path&&author.source.revision===row.source_commit
+    &&Array.isArray(required)&&required.every(field=>contract.input_mapping?.[field]==='$input.'+field)
+    &&Object.values(contract.input_mapping??{}).every(path=>typeof path==='string'&&path.startsWith('$input.'));
   return {key:'single-activity',tenant_id:contract.tenant_id,source:source(row),
     input_schema:contract.input_schema,output_schema:contract.output_schema,
-    activities:[{...contract,key:'single'}]};
+    ...(direct?{runtime:author.runtime,activities:[contract]}:{activities:[{...contract,key:'single'}]})};
 }
 async function loadDefinition(db,body,tenantId) {
   if(body.mode==='candidate'){

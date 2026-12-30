@@ -2,20 +2,30 @@
 import { createHash } from 'node:crypto';
 import { definitionDigest, requireCondition, object } from '../workflow-authoring/contracts.js';
 import { validateImplementationBindings } from '../lib/implementation-bindings.js';
+import { CENTRAL_REPO } from '../lib/central-workflow-bundle.js';
+import { createFixedGitReadSession, readInvocationFile } from '../workflow-authoring/fixed-git-source.js';
+import { checkManagementPlan, verifyManagementSkill } from '../workflow-authoring/management-source.js';
 import { validateInvocationOutput } from './invocation-plan.js';
 import {runActivityContract} from './activity-runtime.js';
 import {createCommanderBridge} from './runner-commander-bridge.js';
 import {trustedCommanderTransport} from './activity-supervision.js';
 export const SKILL_INVOCATION_PROTOCOL='skill-invocation-v1';
 export const INVOCATION_RUNNER_POLICY={protocol:'skill-invocation-runner-v1',budget:{max_duration_s:300,heartbeat_s:5},on_status:{done:'next',empty:'pause',retry:'pause',failed:'pause',partial:'pause',needs_review:'pause'}};
-export async function createSkillEnvelope(identity,{readFile=async source=>(await import('../workflow-authoring/fixed-git-source.js')).readFixedGitFile(source)}={}) {
+export async function createSkillEnvelope(identity,options={}) {
+  const source=identity.plan.source,management=source?.repo===CENTRAL_REPO;
+  const gitSession=options.gitSession??createFixedGitReadSession({reuseBlobs:true});
+  const readFile=options.readFile??(file=>readInvocationFile(file,{...options,gitSession}));
+  if(management)await checkManagementPlan(identity.plan,identity.target,readFile);
   const activities=[];let size=0;
   for(const activity of identity.plan.activities){
     const impl=activity.implementation;
     requireCondition(impl?.kind==='skill','只支持固定 Skill 实现');
+    requireCondition((impl.repo===CENTRAL_REPO)===management,'中央技能须来自同提交的中央工作流');
     const content=await readFile({repo:impl.repo,path:impl.path,revision:impl.revision});
     size+=Buffer.byteLength(content);requireCondition(size<=512*1024,'Skill 全文总量超过限制',413);
-    const bindings=await validateImplementationBindings({implementation:impl},async()=>content,{repo:impl.repo,commit:impl.revision});
+    const fixed={repo:impl.repo,commit:impl.revision};
+    const bindings=management?await verifyManagementSkill(activity.activity_contract,fixed,async()=>content)
+      :await validateImplementationBindings({implementation:impl},async()=>content,fixed);
     requireCondition(bindings.length===1&&bindings[0].status==='verified','Skill 来源无法核验');
     activities.push({...activity,skill_content:content,skill_sha256:createHash('sha256').update(content).digest('hex'),skill_name:bindings[0].name,skill_version:bindings[0].version});
   }
