@@ -24,10 +24,13 @@ export async function seedMachineResult(pool,request,grant,scope,id) {
 export async function withMachineResult(pool,task,pr,reconcile) {
  const {id,area_id,project_id}=task;
  expect(await machineAuthority(pool,task)).toMatchObject({task_id:id});
+ const {rows:projects}=await pool.query('SELECT id,area_id FROM projects WHERE id=$1',[project_id]);
+ expect(projects).toEqual([{id:project_id,area_id}]);
+ const [project]=projects;
  const app=express(),router=express.Router();
  registerTaskReadRoutes(router,pool);
  app.use('/tasks',router);
- app.get('/projects/:id',async(req,res)=>res.json((await pool.query('SELECT id,area_id FROM projects WHERE id=$1',[req.params.id])).rows[0]));
+ app.get('/projects/:id',(req,res)=>req.params.id===project.id?res.json(project):res.sendStatus(404));
  const server=app.listen(0,'127.0.0.1');await once(server,'listening');
  const local='http://127.0.0.1:'+server.address().port+'/';
  const original=globalThis.fetch,base='http://127.0.0.1:5221/api/brain/';
@@ -52,6 +55,8 @@ export async function withMachineResult(pool,task,pr,reconcile) {
   const request={name:'get_task_result',arguments:{task_id:id,project_id}};
   const env={DIRECTOR_MANAGEMENT_READS:'1',DIRECTOR_AREA_ID:area_id};
   const consume=(args,completion)=>readPrivateResult({request:{...request,arguments:args},completion},env);
+  expect((await original(local+'projects/'+area_id)).status).toBe(404);
+  await expect(consume({task_id:id,project_id:area_id},{})).rejects.toThrow();
   await expect(consume({project_id},{})).rejects.toThrow();
   await expect(consume(request.arguments,null)).rejects.toThrow();
   remote.mockResolvedValueOnce({...pr,headRefOid:null});
