@@ -65,3 +65,18 @@ it('核验者只收到原运行账里的受控摘要，不能把样本运行号�
   db.query.mockResolvedValue({rows:[{payload},{payload}]});
   await expect(run.readEvidence({...child,result:text})).rejects.toThrow();
 });
+
+it('执行和核验成对一致也不能在第二个活动更换整单原件',async()=>{
+  const {db,child,run,text}=scenario();
+  await run(child,{});
+  const receipt=JSON.parse(db.query.mock.calls[0][1][1]);
+  const read=async(ref,digest)=>{
+    const payload={...receipt,...ref,status:'completed',execution_stopped:true,management_inputs_sha256:digest};
+    db.query.mockResolvedValueOnce({rows:[{payload}]});
+    return run.readEvidence({...ref,result:text});
+  };
+  const next={task_id:'next',run_id:'second'};
+  await read(child,'a'.repeat(64));
+  await expect(read(next,'b'.repeat(64))).rejects.toThrow('studio_evidence_unconfirmed');
+  await expect(read(next,'a'.repeat(64))).resolves.toMatchObject(next);
+});
