@@ -86,20 +86,24 @@ test('真实 Director 入口核对现役 SHA，不把测试提交写成现役版
   await f.put(files[0], 'changed');
   const proof = await f.check();
   const requests = [];
+  const f1 = {status:'verified', runtime_sha:f.base, revision:f.base, digest:'a'.repeat(64)};
   f.post = async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     requests.push(JSON.parse(body));
-    res.end(JSON.stringify({ status:'verified', target_sha:f.base, director_sha:f.base }));
+    res.end(JSON.stringify({ status:'verified', target_sha:f.base, director_sha:f.base, ...(requests.length>1 && {f1}) }));
   };
   const report = join(f.root, 'report.json');
   const entry = fileURLToPath(new URL('../../deploy/director-ci.mjs', import.meta.url));
-  await promisify(execFile)(process.execPath, [entry, report], {
+  const deploy = () => promisify(execFile)(process.execPath, [entry, report, '--verify-f1'], {
     cwd:f.root, env:{ PATH:process.env.PATH, GITHUB_SHA:proof.target_sha, BRAIN_URL:f.url, DEPLOY_TOKEN:'fixture' },
   });
-  assert.deepEqual(requests, [{ mode:'director', sha:f.base }]);
+  await assert.rejects(deploy(), '旧版缺 F1 回读时必须阻断发布确认');
+  await deploy();
+  assert.deepEqual(requests, Array(2).fill({ mode:'director', sha:f.base, verify_f1:true }));
   const final = JSON.parse(await readFile(report));
   assert.equal(final.director.actual_sha, f.base);
+  assert.deepEqual(final.f1, f1);
   assert.equal(final.result, 'passed');
 });
 

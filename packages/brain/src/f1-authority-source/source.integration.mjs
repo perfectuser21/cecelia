@@ -151,3 +151,66 @@ test('production registration rejects serialized witness and callback injection 
   await assert.rejects(registerF1AuthoritySource(pool,{...input(),mode:'trusted_main',main_run_id:1,witness:{verified:true}},{}),{code:'F1_SOURCE_INPUT_INVALID'});
   await assert.rejects(registerF1AuthoritySource(pool,{...input(),mode:'trusted_main',main_run_id:1},{checkMain:()=>true}),{code:'F1_SOURCE_OPTIONS_INVALID'});
 });
+
+test('正式发布只认已结算的运行版本，核实 push main 证明，登记后按当前策略独立读回并复用', async t=>{
+  const {releaseDirector}=await import('../lib/director-release.js');
+  const {buildF1MainSnapshot}=await import('./main-snapshot.js');
+  const prior=process.env.GITHUB_TOKEN;
+  process.env.GITHUB_TOKEN='fixture';
+  t.after(()=>{if(prior===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=prior;});
+  await pool.query('UPDATE activity_cells SET assertion_revision=4 WHERE id=$1',[I.cell_id]);
+  git('update-ref','refs/remotes/origin/main',revision);
+  const snapshot=buildF1MainSnapshot(repository,revision);
+  const tree=git('rev-parse',revision+'^{tree}');
+  const entries=git('ls-tree','-r',revision).split('\n').map(line=>{
+    const [meta,path]=line.split('\t'),[mode,type,sha]=meta.split(' ');
+    return {path,mode,type,sha};
+  });
+  const run={id:17,name:'Implementation impact',path:'.github/workflows/implementation-impact.yml',
+    head_branch:'main',head_sha:revision,event:'workflow_dispatch',status:'completed',conclusion:'success',repository:{full_name:I.repo}};
+  await fs.writeFile(path.join(repository,'head.json'),JSON.stringify(snapshot));
+  const zip=execFileSync('zip',['-q','-','head.json'],{cwd:repository});
+  const fetch=t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if(url==='https://fixture.blob.core.windows.net/file'){
+      assert.equal(init.headers,undefined);return new Response(zip);
+    }
+    const prefix='https://api.github.com/repos/'+I.repo+'/';
+    assert.ok(url.startsWith(prefix));
+    assert.equal(init.headers.Authorization,'Bearer fixture');
+    const path=url.slice(prefix.length);
+    if(path.startsWith('actions/workflows/implementation-impact.yml/runs?'))return Response.json({total_count:1,workflow_runs:[run]});
+    if(path==='actions/runs/17')return Response.json(run);
+    if(path.startsWith('actions/runs/17/jobs?'))return Response.json({total_count:1,jobs:[{name:'snapshot-main',status:'completed',conclusion:'success'}]});
+    if(path.startsWith('actions/runs/17/artifacts?'))return Response.json({total_count:1,artifacts:[{name:'implementation-snapshot-'+revision,id:29,expired:false,workflow_run:{id:17,head_sha:revision}}]});
+    if(path==='actions/artifacts/29/zip')return Response.redirect('https://fixture.blob.core.windows.net/file',302);
+    if(path==='commits/main')return new Response(revision);
+    if(path==='compare/'+revision+'...'+revision)return Response.json({status:'identical',base_commit:{sha:revision},merge_base_commit:{sha:revision}});
+    if(path==='git/commits/'+revision)return Response.json({sha:revision,tree:{sha:tree}});
+    if(path==='git/trees/'+tree+'?recursive=1')return Response.json({sha:tree,tree:entries,truncated:false});
+    if(path.startsWith('git/blobs/')){
+      const sha=path.split('/').at(-1);
+      const data=execFileSync('/usr/bin/git',['-C',repository,'cat-file','blob',sha]);
+      return Response.json({sha,encoding:'base64',content:data.toString('base64'),size:data.length});
+    }
+    throw Error('unexpected upstream');
+  });
+  const state={status:'success'},receipt={outcome:'success',git_sha:revision};
+  const deploy=()=>releaseDirector(revision,state,{env:{GIT_SHA:revision,ENV_REGION:'us'},publish:async()=>revision,
+    loadRuntime:async()=>({createRuntime:()=>({ledger:{settlement:async()=>receipt}})}),f1Pool:pool});
+  const before=await countVersions();
+  await assert.rejects(deploy(),'不得用手动触发替代 push main');
+  run.event='push';run.conclusion='failure';
+  await assert.rejects(deploy());
+  run.conclusion='success';run.head_sha='0'.repeat(40);
+  await assert.rejects(deploy());
+  run.head_sha=revision;
+  assert.equal(await countVersions(),before);
+  const result=await deploy();
+  const authority=await readF1AuthorityForTask(pool,{canonical_f1_required:true});
+  assert.equal(authority.admission_only,false);
+  assert.deepEqual(result.f1,{status:'verified',runtime_sha:revision,revision,digest:authority.digest});
+  const calls=fetch.mock.callCount();
+  assert.deepEqual(await deploy(),result);
+  assert.equal(fetch.mock.callCount(),calls);
+  assert.equal(await countVersions(),before+1);
+});
