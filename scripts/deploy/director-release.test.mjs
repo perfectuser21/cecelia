@@ -330,3 +330,50 @@ test('真实发布入口三次明确未取得宿主锁后可重新核验，普�
     assert.equal(reads, calls);
   }
 });
+
+test('#7625 等锁与实际核验分别计数，重试仍须同版 F1 原件', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'director-retry-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const report = join(dir, 'report.json');
+  const f1 = {status:'verified', runtime_sha:sha, revision:sha, digest:'b'.repeat(64)};
+  let steps;
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const part of req) body += part;
+    assert.deepEqual(JSON.parse(body), {mode:'director', sha, verify_f1:true});
+    const stage = steps.shift();
+    if (stage === 'disconnect') return res.destroy();
+    if (stage === 'ok' || stage === 'missing') {
+      res.end(JSON.stringify({status:'verified',target_sha:sha,director_sha:sha,...(stage === 'ok' && {f1})}));
+    } else {
+      res.writeHead(stage === 'forbidden' ? 403 : 503);
+      res.end(JSON.stringify({stage}));
+    }
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  // 只省去子进程退避时间，实际入口和 HTTP 请求保持原样。
+  const preload = "import timers from 'node:timers/promises';import {syncBuiltinESMExports} from 'node:module';timers.setTimeout=async()=>{};syncBuiltinESMExports()";
+  const busy = Array(8).fill('host_busy');
+  for (const [sequence, count, pass] of [
+    [[...busy, 'f1', 'ok'], 10, true],
+    [[...busy, 'disconnect', 'ok'], 10, true],
+    [['disconnect', ...busy, 'f1', 'disconnect', 'ok'], 11, false],
+    [['f1', ...busy, 'f1', 'f1', 'ok'], 11, false],
+    [[...busy, 'forbidden', 'ok'], 9, false],
+    [[...busy, 'missing', 'ok'], 9, false],
+    [[...Array(20).fill('host_busy'), 'ok'], 20, false],
+  ]) {
+    steps = [...sequence];
+    await writeFile(report, JSON.stringify({schema:'brain-deploy-preflight/v1',target_sha:sha,action:'deploy',deploy_required:true}));
+    const result = run(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload),
+      join(import.meta.dirname, 'director-ci.mjs'), report, '--verify-f1'], {
+      env:{GITHUB_SHA:sha, DEPLOY_TOKEN:'fixture', BRAIN_URL:'http://127.0.0.1:' + server.address().port}});
+    if (pass) await result;
+    else await assert.rejects(result, error => error.code === 1);
+    const evidence = JSON.parse(await readFile(report, 'utf8'));
+    assert.equal(evidence.director.attempts.length, count);
+    assert.equal(evidence.stages.director, pass ? 'passed' : 'failed');
+    assert.deepEqual(evidence.f1, pass ? f1 : {status:'failed'});
+  }
+});

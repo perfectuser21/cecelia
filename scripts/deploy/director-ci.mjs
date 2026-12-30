@@ -35,6 +35,7 @@ const attempts = [];
 async function reconcile(sha) {
   // 备份共用发布锁。只对明确未进入发布的请求延长等待，每轮仍重新核验现役版本。
   const lockDeadline = performance.now() + 30 * 60_000;
+  let lockWaits = 0;
   for (let attempt = 1; ; attempt++) {
     try {
       const response = await fetch(BRAIN_URL + '/api/brain/deploy', {
@@ -53,16 +54,19 @@ async function reconcile(sha) {
       } else {
         await response.body?.cancel();
       }
-      const waiting = observation.stage === 'host_busy' && attempt < 20 &&
-        performance.now() + attempt * 1000 + 90_000 <= lockDeadline;
-      if ((!waiting && attempt >= 3) || ![408, 429, 500, 502, 503, 504].includes(response.status)) {
+      const busy = observation.stage === 'host_busy';
+      if (busy) lockWaits++;
+      const exhausted = busy
+        ? lockWaits >= 20 || performance.now() + attempt * 1000 + 90_000 > lockDeadline
+        : attempt - lockWaits >= 3;
+      if (exhausted || ![408, 429, 500, 502, 503, 504].includes(response.status)) {
         process.stderr.write('Director 发布被拒绝 ' + response.status + '\n');
         process.exitCode = 1;
         return;
       }
     } catch (error) {
       if (attempts.length < attempt) attempts.push({error:error.name === 'TimeoutError' ? 'timeout' : 'network'});
-      if (attempt >= 3 || (error.name !== 'TimeoutError' && !error.cause?.code)) throw error;
+      if (attempt - lockWaits >= 3 || (error.name !== 'TimeoutError' && !error.cause?.code)) throw error;
     }
     process.stderr.write('Director 核对未取得回执，将重新核对现役版本\n');
     await delay(attempt * 1000);
