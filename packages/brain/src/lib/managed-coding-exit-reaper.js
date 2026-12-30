@@ -5,7 +5,11 @@ import { relevantRejectionSql, currentRunDeferredSql, hasAuthorizedRunBudget } f
 const initial = `(tasks.payload#>>'{director_coding_scope,resolver}'='director-cecelia-f1-v1'
  AND tasks.payload#>>'{director_coding_scope,status}'='frozen'
  AND tasks.result#>>'{ship_candidate,evidence,0,result}'='OBSERVED'
- AND NOT EXISTS(SELECT 1 FROM task_events x WHERE x.task_id=tasks.id AND x.event_type='managed_workspace_resume_reserved'))`;
+ AND (NOT EXISTS(SELECT 1 FROM task_events x WHERE x.task_id=tasks.id AND x.event_type='managed_workspace_resume_reserved')
+   OR (tasks.result#>'{ship_candidate,dod_evidence}'='{}'::jsonb
+     AND tasks.result#>>'{ship_candidate,evidence,0,command}' LIKE 'gh pr view % --repo perfectuser21/cecelia --json number,url,state,headRefName,headRefOid,isCrossRepository,baseRefOid'
+     AND EXISTS(SELECT 1 FROM task_events x WHERE x.task_id=tasks.id AND x.event_type='managed_pr_candidate_recorded'
+       AND x.payload->>'run_id'=tasks.payload->>'current_run_id'))))`;
 const globalBudget = `(SELECT COUNT(*) FROM task_events e WHERE e.task_id=tasks.id
   AND e.event_type='managed_delivery_deferred') < 10
   AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=tasks.id

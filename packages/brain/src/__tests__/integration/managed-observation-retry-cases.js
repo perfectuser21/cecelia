@@ -19,6 +19,9 @@ export async function checkObservationRetries({pool,f,run,remote,options,report,
  const originalEvents=(await pool.query('SELECT id FROM task_events WHERE task_id=$1',[id])).rows.map(r=>r.id);
  const old=(await pool.query('SELECT * FROM task_runs WHERE task_id=$1 AND run_id=$2',[id,run])).rows[0];
  const exited=[];
+ const {inspectManagedCodingRun}=await import('../../execution-directory/coding-worker.js');
+ const inspect=identity=>exitedRuns.has(identity.run_id)?inspectManagedCodingRun(identity):options.inspect(identity);
+
  try {
   let current=run;
   for(const [main,head] of [['3','4'],['7','8']]) {
@@ -35,13 +38,19 @@ export async function checkObservationRetries({pool,f,run,remote,options,report,
    exitedRuns.add(current);exited.push(current);
    const released=await reconcileManagedCodingExit({pool,taskId:id},{emit:async()=>{}});
    expect(released).toMatchObject({status:'released',delivery:{reason:'VERIFIED_MERGE_EVIDENCE_INVALID'}});
-   const readPr=async()=>({...observed,baseRefName:'main'});
+   remote.main=main.repeat(40);
+   const readPr=async()=>({...observed,baseRefOid:remote.main,baseRefName:'main'});
    const recover=()=>recoverOpenPrCandidateExit({pool,taskId:id},{readPr,readRemote:async()=>structuredClone(remote),emit:async()=>{}});
    await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,evidence,0,sha256}',to_jsonb(repeat('0',64))) WHERE id=$1",[id]);
    expect((await recover()).status).toBe('unconfirmed');
    await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate}',$2) WHERE id=$1",[id,candidate]);
    const files=remote.files;remote.files=[{path:'outside.js',status:'modified'}];
    expect((await recover()).status).toBe('unconfirmed');remote.files=files;
+   const rejection=await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='managed_delivery_rejected' ORDER BY created_at DESC LIMIT 1",[id]);
+   const row=rejection.rows[0];
+   await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[row.id,{...row.payload,code:'VERIFIED_MERGE_GITHUB_MISMATCH'}]);
+   expect((await recover()).status).toBe('unconfirmed');
+   await pool.query('UPDATE task_events SET payload=$2 WHERE id=$1',[row.id,row.payload]);
    const reap=createManagedCodingExitReaper({openRecovery:recover});
    await reap(pool);
    expect((await read()).status).toBe('blocked');
@@ -51,8 +60,8 @@ export async function checkObservationRetries({pool,f,run,remote,options,report,
    body.workspace_inspection.head=remote.head;
    const input={...f.input,run_id:current,report:JSON.stringify(body)};
    const oldHead=remote.head;
-   remote.main=body.expected_main;
-   const update=()=>updateManagedPrBranch({pool,input},{...options,checkBlockedProject:async()=>true,
+   expect(remote.main).toBe(body.expected_main);
+   const update=()=>updateManagedPrBranch({pool,input},{...options,inspect,checkBlockedProject:async()=>true,
     submitUpdate:async()=>{remote.head=head.repeat(40);remote.merge_base=remote.main;},
     readCommit:async()=>({sha:remote.head,parents:[oldHead,remote.main]}),isAncestor:async()=>true});
    const archived=await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='managed_initial_pr_archived' ORDER BY created_at",[id]);
@@ -65,9 +74,9 @@ export async function checkObservationRetries({pool,f,run,remote,options,report,
    delete body.expected_main;
    body.old_checkout_head=oldHead;body.pr.head=remote.head;body.pr_update_action_id=updated.proof.action_id;
    input.report=JSON.stringify(body);
-   const resumed=await activateManagedWorkspaceResume({pool,input},options);
+   const resumed=await activateManagedWorkspaceResume({pool,input},{...options,inspect});
    expect(resumed.status).toBe('accepted');
-   expect(await activateManagedWorkspaceResume({pool,input},options)).toMatchObject({run_id:resumed.run_id,replay:true});
+   expect(await activateManagedWorkspaceResume({pool,input},{...options,inspect})).toMatchObject({run_id:resumed.run_id,replay:true});
    current=resumed.run_id;
    expect((await read()).result.ship_candidate).toBeUndefined();
    const refused=await pool.query(`SELECT count(*)::int AS total,count(*) FILTER(WHERE ${relevantRejectionSql('e','t')})::int AS active

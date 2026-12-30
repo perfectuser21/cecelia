@@ -1,3 +1,4 @@
+import { registeredObservation, verifyRegisteredExit } from './managed-registered-observation.js';
 import { initialObservation, verifyInitialExit } from './managed-initial-observation.js';
 import { readManagedPrResumeGithub } from './managed-pr-resume-github.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -88,7 +89,8 @@ export async function recoverOpenPrCandidateExit({pool,taskId,expected},{inspect
   const before=await readPr(prUrl);
   if(!samePr(before,first.result.ship_candidate,identity.branch))return absent();
   const initial=initialObservation(first);
-  const remote=initial?await readRemote(initial):null;
+  const observation=initial??registeredObservation(first);
+  const remote=observation?await readRemote(observation):null;
   const events=[];
   const result=await transaction(pool,async db=>{
    const gate=await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('headed_task_owner:'||$1::text,0)) AS acquired WHERE current_setting('transaction_isolation')='read committed'",[taskId]);
@@ -99,9 +101,10 @@ export async function recoverOpenPrCandidateExit({pool,taskId,expected},{inspect
    const prLock=await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('managed_pr_update:'||$1::text,0)) AS acquired",
     [`${identity.repo}:${current.result.ship_candidate.pr_number}`]);
    if(prLock.rows[0]?.acquired!==true)return absent();
-   if(!await currentSafety(db,current,identity,Boolean(initial)))return absent();
+   if(!await currentSafety(db,current,identity,Boolean(observation)))return absent();
    let capability;
    if(initial) capability=await verifyInitialExit(db,current,remote,readRemote);
+   else if(observation) capability=await verifyRegisteredExit(db,current,remote,readRemote);
    else {
    const manifest=await readManagedWorkspaceResumeReservation(db,taskId,identity.run_id);
    if(!manifest||!['managed-workspace-resume/v2','managed-workspace-resume/v3'].includes(manifest.schema_version)
@@ -114,7 +117,7 @@ export async function recoverOpenPrCandidateExit({pool,taskId,expected},{inspect
    if(!samePr(latest,current.result.ship_candidate,identity.branch)||!isDeepStrictEqual(before,latest)
     ||signed?.schema_version!=='fleet-coding-inspect/v1'||signed.status!=='exited'
     ||!identityFields.every(key=>signed[key]===identity[key])||signed.exit_code!==receipt.exit_code
-    ||(signed.signal??null)!==current.receipt.signal||!await currentSafety(db,current,identity,Boolean(initial)))return absent();
+    ||(signed.signal??null)!==current.receipt.signal||!await currentSafety(db,current,identity,Boolean(observation)))return absent();
    const finished=await finishRun({runId:identity.run_id,status:'failed',exitCode:receipt.exit_code,
     artifacts:current.run_result?.artifacts,error:'managed_coding_worker_exited',result:{managed_coding_exit:current.receipt}},
    {pool:db,strict:true,emit:async(...args)=>events.push(args)});
@@ -129,7 +132,7 @@ export async function recoverOpenPrCandidateExit({pool,taskId,expected},{inspect
     pr_number:capability.candidate.pr_number,pr_url:capability.candidate.pr_url,head_sha:capability.candidate.head_sha,
     candidate_sha256:capability.candidate.candidate_sha256,exit_code:receipt.exit_code};
    await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_open_pr_exit_blocked',$2)",[taskId,event]);
-   if(initial)await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_initial_pr_archived',$2)",
+   if(observation)await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_initial_pr_archived',$2)",
     [taskId,{...event,schema_version:'managed-initial-pr-archive/v1',candidate:current.result.ship_candidate,
      rejection:capability.rejection,route_id:current.payload.routing_receipt_id,remote}]);
    return {status:'blocked',event};
