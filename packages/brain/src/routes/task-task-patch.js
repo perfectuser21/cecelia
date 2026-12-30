@@ -2,7 +2,9 @@ import { usesShippingEvidence } from '../lib/shipping-evidence.js';
 import { assertAudioPlanStatusChange, isAudioPlanFailure } from '../lib/audio-source-plan-authority.js';
 import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
-import {managedCiRecoveryMutationError,codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
+import { nativeCompletionPatch } from '../lib/relay-baton.js';
+import { ordinaryHeadedTask } from '../lib/poteto-playbooks.js';
+import {managedCiRecoveryMutationError,codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
 import {headedTaskMutation} from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -26,11 +28,12 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
       const reservedError = authoringMutationError(null, { result: taskResult }) ?? managedCiRecoveryMutationError(taskResult);
       if (reservedError) return res.status(409).json(reservedError);
 
+      const setClauses = [];
       let stageResult;
       if (status !== undefined) {
         const current = await pool.query(
           `SELECT id, status, claimed_by, executor_kind, payload, result,
-                  task_type, title, description, project_id, area_id,
+                  task_type, title, description, project_id, area_id, summary,
                   payload->>'review_required' AS review_required_raw, review_status, pr_url, pr_merged_at,
                   EXISTS (
                     SELECT 1 FROM harness_gaps
@@ -85,6 +88,10 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
         if (status === 'in_progress') {
           await assertCanvasClaim(pool, { ...currentTask, id: req.params.id }, currentTask.executor_kind ?? 'headed-session', { lock: true });
         }
+        if (status === 'completed' && taskResult !== undefined && ordinaryHeadedTask(currentTask)) {
+          const error = codingPathwayMutationError(currentTask, taskResult, status);
+          if (error) return res.status(422).json(error);
+        }
         if (status === 'completed' && currentTask.status !== 'completed') {
           if (currentTask.review_required_raw === 'true' && currentTask.review_status !== 'approved') {
             return res.status(422).json({code:'REVIEW_NOT_APPROVED',error:'完成前必须通过审核'});
@@ -101,9 +108,13 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           const codingError = codingPathwayCompletionError(currentTask, status, {terminal:req.body.result?.ship_terminal});
           if (codingError) return res.status(422).json(codingError);
         }
+        if (status === 'completed' && currentTask.status !== status && ordinaryHeadedTask(currentTask)) {
+          setClauses.push('claimed_by = NULL', 'claimed_at = NULL');
+          stageResult = await nativeCompletionPatch(pool, { ...currentTask, title: title ?? currentTask.title },
+            stageResult, req.headers['x-session-id']);
+        }
       }
 
-      const setClauses = [];
       const params = [];
       let paramIndex = 1;
       if (status !== undefined) {

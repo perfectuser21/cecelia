@@ -42,6 +42,7 @@ export function buildHandoffLogEntry(h) {
   return {
     at: h.created_at || new Date().toISOString(),
     task_id: h.task_id,
+    ...(h.synthesized && h.artifacts?.pr_urls?.length ? { data_sources: [`GET /api/brain/tasks/${h.task_id}`] } : {}),
     title: String(h.title || '').slice(0, MAX_ITEM_LEN),
     verdict: h.verdict ?? null,
     session_id: h.session_id ?? null,
@@ -239,6 +240,10 @@ export async function saveHandoff({ pool }, handoff) {
       console.warn(`[handoff] 接棒失败（不阻塞 saveHandoff）: ${err.message}`);
     }
   }
+  return publishSavedHandoff(pool, handoff, entry.at);
+}
+
+export async function publishSavedHandoff(pool, handoff, at = handoff.created_at) {
   // T10 统一收件箱：DB 主写成功后顺手推一条 atom（吞错，不阻塞镜像与返回；
   // 与 relay PATCH 路径共用 pushHandoffAtom 保证同口径）
   await pushHandoffAtom(pool, handoff.task_id, handoff);
@@ -246,9 +251,9 @@ export async function saveHandoff({ pool }, handoff) {
   try {
     const dir = process.env.HANDOFF_DOCS_DIR || DEFAULT_DOCS_DIR;
     fs.mkdirSync(dir, { recursive: true });
-    const stamp = new Date(entry.at).toISOString().replace(/[-:T]/g, '').slice(0, 12);
+    const stamp = new Date(at).toISOString().replace(/[-:T]/g, '').slice(0, 12);
     mirrorPath = path.join(dir, `${stamp}-${String(handoff.task_id).slice(0, 8)}.md`);
-    fs.writeFileSync(mirrorPath, renderHandoffMarkdown({ ...handoff, created_at: entry.at }));
+    fs.writeFileSync(mirrorPath, renderHandoffMarkdown({ ...handoff, created_at: at }));
   } catch (err) {
     console.warn(`[handoff] markdown mirror failed (non-fatal): ${err.message}`);
     mirrorPath = null;

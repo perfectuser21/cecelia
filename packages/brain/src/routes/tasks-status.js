@@ -15,7 +15,7 @@ import { COMPANY_KR_SQL_GUARD } from '../lib/company-kr-metrics.js';
 import pool from '../db.js';
 import { emit as emitEvent } from '../event-bus.js';
 import { pushHandoffAtom } from '../handoff.js';
-import { prepareHandoffForWrite } from '../lib/relay-baton.js';
+import { nativeCompletionPatch, prepareHandoffForWrite } from '../lib/relay-baton.js';
 import { blockTask } from '../task-updater.js';
 import { resolveAllowedTransitions } from '../lib/task-status-transitions.js';
 import { afterTerminalTransition, isRelayTerminalStatus } from '../lib/task-terminal.js';
@@ -80,7 +80,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       `SELECT id, status, claimed_by, executor_kind, task_type, title, description, project_id, area_id,
               payload->>'orchestrator' AS orchestrator,
               payload->>'review_required' AS review_required_raw,
-              review_status, pr_url, pr_merged_at, payload, result
+              review_status, pr_url, pr_merged_at, payload, result, summary
        FROM tasks WHERE id = $1`,
       [task_id]
     );
@@ -300,9 +300,13 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       setClauses.push('completed_at = COALESCE(completed_at, NOW())');
     }
 
-    if (result !== undefined || stageResult) {
+    let patch = stageResult ? { ...result, ...stageResult } : result;
+    if (status === 'completed' && !isStatusNoop) {
+      patch = await nativeCompletionPatch(pool, task, patch, req.headers['x-session-id']);
+    }
+    if (patch !== undefined) {
       setClauses.push(`result = COALESCE(result, '{}'::jsonb) || $${paramIdx++}::jsonb`);
-      params.push(JSON.stringify(stageResult ? { ...result, ...stageResult } : result));
+      params.push(JSON.stringify(patch));
     }
 
     params.push(task_id);
