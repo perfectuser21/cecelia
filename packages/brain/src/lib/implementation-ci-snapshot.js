@@ -10,6 +10,7 @@ import {hasFrozenConsumerSource,sealedConsumerVersion,sealedBrainConsumerDefinit
 import {preparePilotManifestAdvance,advancePilotManifest} from './implementation-ci-pilot-manifest.js';
 import { stepSha256 } from '../../scripts/sync-steps-from-workspace.mjs';
 import { validateImplementationQuery } from './implementation-consumers.js';
+import { CENTRAL_REPO,centralContractPath } from './central-workflow-bundle.js';
 import { syncActivityContracts,CONTRACT_REPO } from '../activity-contract-sync.js';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { TREE_NODES_SQL } from './tree-nodes-sql.js';
@@ -31,34 +32,49 @@ const crossCompanionParent = s => s.scope==='zenithjoy'&&s.repo===CONTRACT_REPO;
 const exactIds = (actual,expected) => Array.isArray(actual)&&actual.length===expected.length
   &&new Set(actual).size===expected.length&&expected.every(id=>actual.includes(id));
 const sameIds = (rows,expected) => Array.isArray(rows)&&exactIds(rows.map(r=>r.id),expected);
+const contractRepo=repo=>repo===CONTRACT_REPO||repo===CENTRAL_REPO;
+const sourcePath=(repo,key)=>repo===CENTRAL_REPO?centralContractPath(key):`product-map/contracts/${key}.yaml`;
 const SOURCE_OWNER_FIELDS=['id','key','name','channel','capability_id','status','source_repo','source_path','source_capability','source_workflow'];
 const sourceOwner=row=>Object.fromEntries(SOURCE_OWNER_FIELDS.map(k=>[k,row[k]]));
 function sourceOwnerRequirements(definitions){
-  return definitions.filter(w=>w.payload.contract?.contract_key).map(w=>{
+  const needs=definitions.filter(w=>w.payload.contract?.contract_key).map(w=>{
     const doc=w.payload.contract;
     return {capability:doc.capability,capability_id:w.payload.capability_id,
       ...(Object.hasOwn(doc,'brain_workflow_key')&&Object.hasOwn(doc,'source_repo')?{
         workflow_id:w.workflow_id,contract_key:doc.contract_key,brain_workflow_key:doc.brain_workflow_key,
         source_repo:doc.source_repo,source_workflow:doc.workflow}:{}),};
   });
+  const known=new Set(needs.map(n=>n.contract_key));
+  for(const {payload:{contract}} of definitions){
+    if(contract?.source_repo!==CENTRAL_REPO)continue;
+    for(const slot of contract.activities??[]){
+      const key=typeof slot.ref==='string'&&slot.ref.split('.')[0];
+      if(!key||known.has(key))continue;
+      known.add(key);
+      needs.push({reference_only:true,contract_key:key,brain_workflow_key:key,
+        source_repo:CENTRAL_REPO,source_workflow:key.replaceAll('_','-')});
+    }
+  }
+  return needs;
 }
 function sourceOwnerMatches(owner,need,journeys){
   if(!need.contract_key)return owner.source_capability===need.capability&&owner.capability_id===need.capability_id;
-  const caps=journeys.filter(j=>j.id===need.capability_id&&j.parent_journey_id!=null);
-  return owner.id===need.workflow_id&&owner.key===need.brain_workflow_key&&owner.capability_id===need.capability_id
-    &&owner.source_capability===need.contract_key&&owner.source_path===`product-map/contracts/${need.contract_key}.yaml`
+  const caps=journeys.filter(j=>j.id===owner.capability_id&&j.parent_journey_id!=null);
+  return (need.reference_only?owner.status==='retired':owner.id===need.workflow_id&&owner.capability_id===need.capability_id)
+    &&owner.key===need.brain_workflow_key
+    &&owner.source_capability===need.contract_key&&owner.source_path===sourcePath(need.source_repo,need.contract_key)
     &&owner.source_repo===need.source_repo&&owner.source_workflow===need.source_workflow
-    &&caps.length===1&&caps[0].capability_code===need.capability;
+    &&caps.length===1&&(need.reference_only?!!caps[0].capability_code:caps[0].capability_code===need.capability);
 }
 function freezeSourceRegistry(q,definitions,workflows,gap,journeys){
   const needs=sourceOwnerRequirements(definitions);
-  if(q.repo!==CONTRACT_REPO||q.scope===EXISTING_OPS_SCOPE||!needs.length)return null;
+  if(!contractRepo(q.repo)||q.scope===EXISTING_OPS_SCOPE||!needs.length)return null;
   const owners=[];
   for(const need of needs){
     const matches=workflows.filter(w=>need.contract_key?sourceOwnerMatches(w,need,journeys):w.source_capability===need.capability);
     const owner=matches.length===1?matches[0]:null;
-    if(!owner||owner.source_repo!==q.repo||owner.capability_id!==need.capability_id
-      ||owner.source_path!==`product-map/contracts/${need.contract_key||need.capability}.yaml`
+    if(!owner||owner.source_repo!==q.repo||(!need.reference_only&&owner.capability_id!==need.capability_id)
+      ||owner.source_path!==sourcePath(q.repo,need.contract_key||need.capability)
       ||(!definitions.some(w=>w.workflow_id===owner.id)&&owner.status!=='retired')){
       gap('definition_source_owner_unknown',need);return null;
     }
@@ -70,12 +86,12 @@ function freezeSourceRegistry(q,definitions,workflows,gap,journeys){
 function validateSourceRegistry(s){
   const needs=sourceOwnerRequirements(s.definitions.workflows),registry=s.source_registry;
   if(!registry){
-    if(needs.length&&s.repo===CONTRACT_REPO&&s.scope!==EXISTING_OPS_SCOPE
+    if(needs.length&&contractRepo(s.repo)&&s.scope!==EXISTING_OPS_SCOPE
       &&!(s.status==='unknown'&&s.gaps.some(g=>g.code==='definition_source_owner_unknown')))
       throw ciFailure('SOURCE_REGISTRY_MISSING');
     return;
   }
-  if(s.repo!==CONTRACT_REPO||s.scope===EXISTING_OPS_SCOPE||!needs.length
+  if(!contractRepo(s.repo)||s.scope===EXISTING_OPS_SCOPE||!needs.length
     ||Object.keys(registry).sort().join(',')!=='purpose,repo,schema_version,workflows'
     ||registry.schema_version!==1||registry.purpose!=='definition_source_only'||registry.repo!==s.repo
     ||!Array.isArray(registry.workflows)||new Set(registry.workflows.map(w=>w.id)).size!==registry.workflows.length)
@@ -86,7 +102,7 @@ function validateSourceRegistry(s){
       ||!SOURCE_OWNER_FIELDS.every(k=>typeof owner[k]==='string'&&owner[k].length>0)
       ||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(owner.id)
       ||!/^[\w-]+$/.test(owner.source_capability)||owner.source_repo!==s.repo
-      ||owner.source_path!==`product-map/contracts/${owner.source_capability}.yaml`
+      ||owner.source_path!==sourcePath(s.repo,owner.source_capability)
       ||!needs.some(n=>sourceOwnerMatches(owner,n,s.canonical.journeys))
       ||!s.canonical.journeys.some(j=>j.id===owner.capability_id&&j.parent_journey_id!=null)
       ||(canonical?digest(sourceOwner(canonical))!==digest(owner):owner.status!=='retired'))
@@ -100,7 +116,8 @@ export function implementationSourceOwners(s){
   const needs=sourceOwnerRequirements(s.definitions.workflows);
   return [...s.canonical.workflows,...(s.source_registry?.workflows||[]).filter(w=>!s.canonical.workflows.some(c=>c.id===w.id))].map(w=>{
     const need=needs.find(n=>n.contract_key&&sourceOwnerMatches(w,n,s.canonical.journeys));
-    return need&&s.source_registry?.workflows.some(owner=>owner.id===w.id)?{...w,capability_code:need.capability}:w;
+    return need&&s.source_registry?.workflows.some(owner=>owner.id===w.id)
+      ?{...w,capability_code:s.canonical.journeys.find(j=>j.id===w.capability_id&&j.parent_journey_id!=null).capability_code}:w;
   });
 }
 /** Factory 完整来源证据始终不授予流程执行权限。 */
@@ -265,6 +282,7 @@ export async function readImplementationSnapshotInTransaction(db,q){
     (await db.query('SELECT * FROM workflows WHERE source_repo=$1 ORDER BY id',[anchor.repo])).rows;
   const selected=[];
   for(const id of [...new Set(candidates.map(r=>r.workflow_id))]){
+    if(q.repo===CENTRAL_REPO&&workflows.some(w=>w.id===id&&w.status==='retired'))continue;
     let rows=candidates.filter(r=>r.workflow_id===id);
     if(crossConsumer&&id===EXISTING_OPS_IDENTITIES.find(i=>i.workflow_key==='factory_f3_ops').workflow_id)rows=rows.filter(r=>rowsMatchingCross.has(r.id));
     const current=rows.find(r=>r.id===workflows.find(w=>w.id===id)?.current_definition_version_id);
@@ -371,7 +389,8 @@ export async function exportImplementationSnapshot(pool,input){
 }
 /** 目标主机与仓库由受信adapter常量选择，外部输入只作为编码后的path/query。 */
 export function implementationGitHubUrl(repo,{path,revision}={}){
-  const base=repo===CONTRACT_REPO?'https://api.github.com/repos/perfectuser21/zenithjoy-workspace':
+  const base=repo===CENTRAL_REPO?'https://api.github.com/repos/perfectuser21/zenithjoy-skills':
+    repo===CONTRACT_REPO?'https://api.github.com/repos/perfectuser21/zenithjoy-workspace':
     repo==='perfectuser21/cecelia'?'https://api.github.com/repos/perfectuser21/cecelia':null;
   if(!base)throw ciFailure('SYNC_ADAPTER_MISSING');
   if(path===undefined)return `${base}/commits/main`;
@@ -405,7 +424,7 @@ export async function refreshImplementationSnapshot(pool,input,{fetchFn=globalTh
   if(q.scope==='cecelia-kr'&&q.repo==='perfectuser21/cecelia')throw ciFailure('KR_ANALYSIS_RETIRED','公司KR自动分析登记已退役；正式指标同步不受影响',410);
   if(q.scope===EXISTING_OPS_SCOPE)throw ciFailure('FACTORY_COLLECTION_RETIRED','工厂消费者来源采集已退役；既有历史仍可只读查询',410);
   if(!allowRepos.includes(q.repo))throw ciFailure('REFRESH_UNCONFIGURED','main同步repo未授权',503);
-  if(![CONTRACT_REPO,'perfectuser21/cecelia'].includes(q.repo))throw ciFailure('SYNC_ADAPTER_MISSING','该repo缺少固定main同步adapter',422);
+  if(!(q.scope==='zenithjoy'&&q.repo===CENTRAL_REPO)&&![CONTRACT_REPO,'perfectuser21/cecelia'].includes(q.repo))throw ciFailure('SYNC_ADAPTER_MISSING','该repo缺少固定main同步adapter',422);
   const checkRegistration=async()=>{
     const rows=(await pool.query(`SELECT repo FROM map_scope_repositories WHERE scope_key=$1
       AND (repo=$2 OR adapter_config->>'source_repo'=$2)`,[q.scope,q.repo])).rows;
@@ -430,8 +449,8 @@ export async function refreshImplementationSnapshot(pool,input,{fetchFn=globalTh
   }
   if(q.scope===INFRA_CONSUMER_SCOPE)return refreshInfraSnapshot(pool,q,{fetchFn,token,checkMain,readFile:async path=>{const response=await fetchFn(implementationGitHubUrl(q.repo,{path,revision:q.revision}),{redirect:'error',headers:{Accept:'application/vnd.github.raw',Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000)});if(!response.ok)throw ciFailure('SOURCE_UNAVAILABLE');return response.text();}});
   const pilotPlan=await preparePilotManifestAdvance(pool,q);
-  if(q.repo===CONTRACT_REPO){
-    try{await syncActivityContracts(pool,{fetchFn,resolveToken:async()=>token,expectedRevision:q.revision,beforeCommit:checkMain,synchronizeSteps:true,readBinding});}
+  if(contractRepo(q.repo)){
+    try{await syncActivityContracts(pool,{repo:q.repo,fetchFn,resolveToken:async()=>token,expectedRevision:q.revision,beforeCommit:checkMain,synchronizeSteps:true,readBinding});}
     catch(error){
       if(error.code!=='ACTIVITY_CONTRACT_SNAPSHOT_CHANGED'||error.status!==409)throw error;
       return reuseConcurrentSnapshot(pool,q,checkMain,error,conflictWaitMs);
