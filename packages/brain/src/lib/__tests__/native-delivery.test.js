@@ -11,6 +11,7 @@ function ordinary(repo = 'cecelia') {
       routing_receipt_id:'0112ba82-8395-47be-9b4e-8931e57cf7ec'},
     result:{actor, pr_url, head_sha:head, facts:['两版运行结果已在 PR 留痕'], evidence:[
       {verifier:'reviewer', head_sha:head, base_sha:base, result:'PASS+NOTES', command:'node --test', path:pr_url+'#issuecomment-123'},
+      {verifier:actor, head_sha:head, base_sha:base, result:'PASS', command:'检查发布回执和目标业务', path:'/tmp/readback'},
     ]},
   };
 }
@@ -53,6 +54,7 @@ it('有头交付不替代已登记候选、受管运行、失败结论或其他 
 it.each(['pr_only',undefined])('已释放执行权的终态可读回，保留原单证据 %s', scope=>{
   const task = ordinary();
   task.payload.delivery_scope = scope;
+  task.result.evidence.pop();
   task.status = 'completed';
   task.claimed_by = null;
   expect(pathway.codingPathwayReadbackTerminalStatus(task,task.id)).toBe('completed');
@@ -63,6 +65,8 @@ it.each(['pr_only',undefined])('已释放执行权的终态可读回，保留原
 
 it.each([
   {verdict:'FAIL'},
+  {verdict:' pending '},
+  {handoff:{verdict:'BLOCKED'}},
   {not_done:['业务尚未验收']},
   {handoff:{verdict:' failed '}},
   {handoff:{not_done:['部署后复验']}},
@@ -77,7 +81,7 @@ it.each([
 
 it('同版独验通过不能覆盖业务失败，原执行者可在同单重验并保留旧候选证据', ()=>{
   const task = ordinary();
-  const failure = {...task.result.evidence[0], verifier:actor, command:'业务实跑', result:' error '};
+  const failure = {...task.result.evidence.pop(), result:' error '};
   task.result.evidence.push(failure);
   expect(pathway.codingPathwayCompletionError(task,'completed')?.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
   task.result.evidence.reverse();
@@ -88,5 +92,43 @@ it('同版独验通过不能覆盖业务失败，原执行者可在同单重验�
   ]};
   expect(pathway.codingPathwayMutationError(task,retry)).toBeNull();
   Object.assign(task.result,retry);
+  expect(pathway.codingPathwayCompletionError(task,'completed')).toBeNull();
+});
+
+it('独验只能证明候选，完整交付另需原执行者实跑，明确只交 PR 时沿用开放候选', ()=>{
+  const task = ordinary();
+  task.result.evidence.pop();
+  task.result.verdict = 'PASS';
+  expect(pathway.readNativeDelivery(task)).toMatchObject({verifier:'reviewer'});
+  expect(pathway.codingPathwayCompletionError(task,'completed')).toMatchObject({
+    code:'NATIVE_DELIVERY_INCOMPLETE', error:expect.stringContaining('result.evidence'),
+  });
+  task.payload.delivery_scope = 'pr_only';
+  expect(pathway.codingPathwayCompletionError(task,'completed')).toBeNull();
+});
+
+it.each([
+  {result:'PENDING'}, {result:'PASS+NOTES'}, {result:'not_evaluated'}, {verifier:'other'},
+  {path:' '}, {command:''}, {head_sha:base}, {base_sha:'d'.repeat(40)},
+])('执行者、版本、结果及原件均须对应本次交付 %j', patch=>{
+  const task = ordinary();
+  Object.assign(task.result.evidence[1],patch);
+  expect(pathway.codingPathwayCompletionError(task,'completed')?.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+});
+
+it('独验原件不能仅替换执行者重复计入业务读回', ()=>{
+  const task = ordinary();
+  const report = task.result.evidence[0];
+  task.result.evidence[1] = {...report,verifier:actor,result:'PASS',path:' '+report.path+' '};
+  expect(pathway.codingPathwayCompletionError(task,'completed')?.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+});
+
+it('在同一候选上只接受已结清的证据，跟进主线后按独验基线验收', ()=>{
+  const task = ordinary();
+  task.payload.base_sha = 'd'.repeat(40);
+  const pending = {...task.result.evidence[1],result:' pending '};
+  task.result.evidence.push(pending);
+  expect(pathway.codingPathwayCompletionError(task,'completed')?.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+  pending.base_sha = task.payload.base_sha;
   expect(pathway.codingPathwayCompletionError(task,'completed')).toBeNull();
 });
