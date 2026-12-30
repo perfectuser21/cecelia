@@ -115,7 +115,12 @@ it('每次重新核对版本，只启动一次。按原身份读回子输出，�
   validateInput(calls[3]);
   expect(child.prompt).not.toContain('CECELIA_MANAGEMENT_INPUTS');
   expect(request.prompt).toContain('CECELIA_MANAGEMENT_INPUTS');
-  expect(request.prompt.endsWith(child.prompt)).toBe(true);
+  expect(child.prompt).toContain('缺证返回 error。');
+  expect(request.prompt).not.toContain('缺证返回 error。');
+  expect(request.prompt).toContain('缺少本次验收必需原件仍返回 error');
+  expect(request.prompt).toContain('按合同报告缺口');
+  expect(request.prompt).toContain('单独的原件指针');
+  expect(request.prompt.endsWith(child.prompt.slice(child.prompt.indexOf('{"protocol":')))).toBe(true);
   expect(request).toMatchObject({tenant:'default',department:'main',role:'agent',account_ref:'brain-default',
     task_id:child.task_id,run_id:child.run_id,input_digest:hash(request.prompt),skill_ids:[],
     access:'management-read-only/v1',model,thinking:'medium',revision,skills,input_set:inputSet});
