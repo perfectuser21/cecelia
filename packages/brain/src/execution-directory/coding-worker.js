@@ -88,7 +88,7 @@ function requireScopedGrant(repo, grant) {
 }
 
 export async function inspectManagedCodingRun({ pool, metrics = false, task_id, run_id, machine_id, repo, account_id, branch,
-  token = process.env.KERNEL_FLEET_BRIDGE_TOKEN,fetchFn=globalThis.fetch,statusProbe=false }) {
+  token = process.env.KERNEL_FLEET_BRIDGE_TOKEN,fetchFn=globalThis.fetch,statusProbe=false,shippingRead=false }) {
   if (machine_id !== resolvePrimaryWorkerId()) throw fail('execution_coding_worker_unavailable');
   repo = codingRepository(repo);
   return authorize(pool, {
@@ -98,7 +98,7 @@ export async function inspectManagedCodingRun({ pool, metrics = false, task_id, 
     requireScopedGrant(repo, grant);
     return inspectCodingLaunch({ metrics, endpoint: node.endpoints.worker, token,fetchFn,
       identity: { task_id, run_id, request_nonce: randomUUID(), machine_id, repo, account_id, branch } });
-  }, {tryMachineLock:statusProbe});
+  }, {statusProbe,shippingRead});
 }
 
 function codingRepository(value) {
