@@ -168,9 +168,14 @@ if (a[0] === 'inspect') {
   enforceCandidate();
   if (a[1] === 'foreign-container') result(e.IMAGE);
   if (!state.containers[a[1]]) fail('No such container');
+  const owner = fault === 'owner' || fault === 'owner-after-restore' && state.snapshotRestored
+    ? 'another-request' : state.containers[a[1]];
+  const label = fault === 'label' ? 'unowned' : 'admission-v1';
+  if (contains('{{.Id}}') && contains('staging.request'))
+    result(['e'.repeat(64), JSON.stringify(label), JSON.stringify(owner)].join(' '));
   if (contains('{{.Id}}')) result('e'.repeat(64));
-  if (contains('staging.request')) result((fault === 'owner'||fault==='owner-after-restore'&&state.snapshotRestored) ? 'another-request' : state.containers[a[1]]);
-  if (contains('cecelia.staging')) result(fault === 'label' ? 'unowned' : 'admission-v1');
+  if (contains('staging.request')) result(owner);
+  if (contains('cecelia.staging')) result(label);
   if (contains('State.Health')) result('healthy');
   if (contains('{{.Image}}')) result(e.IMAGE);
 }
