@@ -38,3 +38,42 @@ export async function verifyTypedModel({ fixture, send, pool, row, requestId }) 
   expect(()=>assertDispatchRoutingReceipt({...stored,payload:tampered},missing)).toThrow('route_violation');
   expect(() => assertDispatchRoutingReceipt({ ...row, id: separate.task_id, payload: { ...tampered, reasoning_effort: 'medium' } }, selectionReceipt)).toThrow('route_violation');
 }
+
+export async function verifyModelPriority(pool,env,send) {
+  const modelMap=env.DIRECTOR_CODING_MODEL_BY_TYPE, effortMap=env.DIRECTOR_CODING_REASONING_BY_TYPE;
+  async function check(title,options,model,reasoning_effort) {
+    const response=await send(title,options);
+    expect(response).toMatchObject({outcome:'queued'});
+    const {rows:[row]}=await pool.query(`SELECT t.payload,r.evidence->'director_model_selection' AS bound
+      FROM tasks t JOIN work_routing_receipts r ON r.task_id=t.id AND r.id::text=t.payload->>'routing_receipt_id'
+      WHERE t.id=$1`,[response.task_id]);
+    expect(row.bound).toEqual({model,reasoning_effort,coding_task_type:options.coding_task_type??'general'});
+    expect(row.payload).toMatchObject({...row.bound,director_request_options:options});
+    expect(directorRequestOptions(row.payload)).toEqual(options);
+  }
+  const review={coding_task_type:'review'};
+  try {
+    delete env.DIRECTOR_CODING_MODEL_BY_TYPE;
+    delete env.DIRECTOR_CODING_REASONING_BY_TYPE;
+    await check('默认开发',{},'gpt-6.1-terra','medium');
+    await check('测试默认',{coding_task_type:'test'},'gpt-6.1-terra','medium');
+    await check('审查默认',review,'gpt-6.2-sol','high');
+    await check('仅指定推理',{...review,reasoning_effort:'medium'},'gpt-6.2-sol','medium');
+    env.DIRECTOR_CODING_MODEL_BY_TYPE=JSON.stringify({review:'gpt-6.1-sol'});
+    await check('仅配置模型',review,'gpt-6.1-sol','high');
+    env.DIRECTOR_CODING_REASONING_BY_TYPE=JSON.stringify({review:'xhigh'});
+    await check('指定模型优先',{...review,model:'gpt-6.1-terra'},'gpt-6.1-terra','xhigh');
+    await check('指定强度优先',{...review,reasoning_effort:'medium'},'gpt-6.1-sol','medium');
+    expect(await send('越界模型',{model:'gpt-6-astra'})).toMatchObject({error:'director_input_invalid'});
+    expect(await send('自报派工',{director_model_selection:{}})).toMatchObject({error:'director_input_invalid'});
+    for(const mapping of [{review:'gpt-6-astra'},{unknown:'gpt-6.1-sol'}]) {
+      env.DIRECTOR_CODING_MODEL_BY_TYPE=JSON.stringify(mapping);
+      expect((await send('越界配置',review)).outcome).not.toBe('queued');
+    }
+    expect((await pool.query("SELECT id FROM tasks WHERE title='越界配置'")).rowCount).toBe(0);
+  } finally {
+    for(const [key,value] of Object.entries({DIRECTOR_CODING_MODEL_BY_TYPE:modelMap,DIRECTOR_CODING_REASONING_BY_TYPE:effortMap})) {
+      if(value===undefined)delete env[key];else env[key]=value;
+    }
+  }
+}
