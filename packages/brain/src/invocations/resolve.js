@@ -102,17 +102,20 @@ export async function probeInvocationRuntime({fetchFn=globalThis.fetch,signal,de
   const live=results.find(r=>r.status==='fulfilled');
   return live?{ready:true,...live.value}:{ready:false,code:'transport_resource_unavailable'};
 }
-async function releaseFor(db,target,envelope){
-  const required=envelope.activities.map(a=>({implementation:a.implementation,sha256:a.skill_sha256}));
-  if(envelope.verifier)required.push(envelope.verifier);
+export function matchesInvocationRelease(release,envelope){
+  const {target,activities,verifier}=envelope;
+  const versions=release.payload[target.kind==='activity'?'activities':'workflows'];
+  const includesSkill=(impl,sha256)=>release.payload.components?.some(c=>c.kind==='skill'&&c.repo===impl.repo
+    &&c.path===impl.path&&c.revision===impl.revision&&c.digest===`sha256:${sha256}`);
+  return versions?.some(v=>v.id===target.definition_version_id&&v[`${target.kind}_id`]===target.id)
+    &&activities.every(a=>includesSkill(a.implementation,a.skill_sha256))
+    &&(!verifier||includesSkill(verifier.implementation,verifier.sha256));
+}
+async function releaseFor(db,envelope){
   const rows=(await db.query(`SELECT r.* FROM release_versions r
     WHERE r.payload->'verification'->>'status'='verified' ORDER BY r.created_at DESC LIMIT 100`)).rows;
   for(const r of rows){
-    const list=r.payload[target.kind==='activity'?'activities':'workflows'];
-    const matched=list?.some(v=>v.id===target.definition_version_id&&v[`${target.kind}_id`]===target.id)
-      &&required.every(({implementation:impl,sha256})=>r.payload.components?.some(c=>c.kind==='skill'&&c.repo===impl.repo
-        &&c.path===impl.path&&c.revision===impl.revision&&c.digest===`sha256:${sha256}`));
-    if(matched&&(await (await import('../lib/release-index.js')).getReleaseGate(db,r.id)).deployed)return r;
+    if(matchesInvocationRelease(r,envelope)&&(await (await import('../lib/release-index.js')).getReleaseGate(db,r.id)).deployed)return r;
   }
   return null;
 }
@@ -132,7 +135,7 @@ export async function resolveInvocation(db,body,tenantId='default',options={}){
   const runtime=await (options.probeRuntime??probeInvocationRuntime)();
   if(!runtime.ready)gaps.push({code:runtime.code??'runtime_admission_unverified'});
   if(body.mode==='released'&&envelope){
-    release=await releaseFor(db,target,envelope);
+    release=await releaseFor(db,envelope);
     if(!release)gaps.push({code:'verified_release_missing'});
     else {envelope.release_id=release.id;const {envelope_sha256:_hash,...raw}=envelope;envelope.envelope_sha256=definitionDigest(raw);}
   }

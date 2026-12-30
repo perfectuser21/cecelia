@@ -1,7 +1,7 @@
 /** 复用现有派发/回执进程；未知派发不重发，回执先核身份和结构再允许完成。 */
 import { definitionDigest, requireCondition } from '../workflow-authoring/contracts.js';
 import { assertSkillEnvelope,validateSkillReceipt,invocationPrompt,runSkillInvocation } from '../orchestrator/skill-activity-adapter.js';
-import { probeInvocationRuntime } from './resolve.js';
+import { matchesInvocationRelease, probeInvocationRuntime } from './resolve.js';
 import { startRun } from '../lib/task-run.js';
 import { normalizeCallbackStatus } from '../lib/callback-utils.js';
 import {normalizeSpan,writeSpans} from '../lib/span-ingestion.js';
@@ -27,7 +27,12 @@ export async function assertInvocationAuthority(db,inv,{probeRuntime=probeInvoca
       requireCondition(definitionDigest(selected)===definitionDigest(e.candidate_trace),'候选冻结owner已变化',409);
     }
   }else{
-    requireCondition(e.release_id&&(await (await import('../lib/release-index.js')).getReleaseGate(db,e.release_id)).deployed,'发布资格已失效',409);
+    const {getRelease,getReleaseGate}=await import('../lib/release-index.js');
+    requireCondition(e.release_id&&(await getReleaseGate(db,e.release_id)).deployed,'发布资格已失效',409);
+    if(e.verifier){
+      const release=await getRelease(db,e.release_id);
+      requireCondition(matchesInvocationRelease(release,e),'调用定义或技能与原发布清单不符',409);
+    }
   }
   const ids=e.activities.map(a=>a.implementation.skill_id).filter(Boolean);
   const active=ids.length?(await db.query("SELECT id FROM skill_registry WHERE id=ANY($1::uuid[]) AND status='active'",[ids])).rows:[];
