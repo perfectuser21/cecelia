@@ -84,9 +84,10 @@ stage_candidate() (
     phase=database-start
     candidate_docker network create --internal --label cecelia.staging=admission-v1 --label "cecelia.staging.request=$request_id" "$network" >/dev/null
     # 内部网络不发布数据库端口，trust 仅在本次独立容器内；不创建/改动生产角色。
+    # 一次性快照库不提供复制，减少恢复索引时的 WAL 写入，保留同步提交和刷盘。
     candidate_docker run -d --name "$db" --label cecelia.staging=admission-v1 --label "cecelia.staging.request=$request_id" --log-opt max-size=10m --log-opt max-file=2 --network "$network" --network-alias stage-db \
         -e POSTGRES_USER=cecelia -e POSTGRES_DB=cecelia_staging -e POSTGRES_HOST_AUTH_METHOD=trust \
-        "$postgres_image" >/dev/null
+        "$postgres_image" postgres -c wal_level=minimal -c max_wal_senders=0 >/dev/null
     local ready=false n
     for n in $(seq 1 60); do
         if candidate_docker exec "$db" pg_isready -h 127.0.0.1 -U cecelia -d cecelia_staging >/dev/null 2>&1; then ready=true; break; fi
