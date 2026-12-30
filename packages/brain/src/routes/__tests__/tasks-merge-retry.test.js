@@ -209,3 +209,13 @@ it.each(['/tasks/', '/'])('%s 终态写入失败时没有交接副本或后续�
   expect(readdirSync(directory).filter(file => file.endsWith('.md'))).toEqual([]);
   expect(fx.relay).not.toHaveBeenCalled();
 });
+
+it.each(['/tasks/', '/'])('%s 原单已明确失败时先续修，避免因上游不可读误转阻塞', async prefix => {
+  nativeTask();
+  task.result.verdict = 'FAIL';
+  vi.stubEnv('TEST_PR','');
+  const response = await request(app).patch(prefix+id).send({status:'completed'});
+  expect(response.body.code).toBe('NATIVE_DELIVERY_INCOMPLETE');
+  expect(writes).toEqual([]);
+  expect(fx.relay).not.toHaveBeenCalled();
+});
