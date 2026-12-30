@@ -1,98 +1,104 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir, homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const script = process.env.OPC_OBJECTS_TEST_SCRIPT || fileURLToPath(new URL('../opc-objects.mjs', import.meta.url));
-const current = join(homedir(), '.openclaw/openclaw.json');
-const account = { channels: { feishu: { accounts: { main: { appId: 'fixture-app', appSecret: 'SECRET_MUST_NOT_LEAK' } } } } };
-function run(configs, override, apiFailure = false, options = {}) {
-  const items = options.items || [{record_id:'fixture-record',fields:{标题:'fixture',状态:'进行中'}}];
+const credentials = { FEISHU_APP_ID: 'fixture-app', FEISHU_APP_SECRET: 'fixture-secret' };
+
+function run({ args = ['list', '--inspection-summary'], env = credentials, failure, items = [
+  { record_id: 'fixture-record', fields: { 标题: 'fixture', 状态: '进行中' } },
+] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'opc-config-test-'));
   const preload = join(dir, 'fake-io.mjs');
   writeFileSync(preload, `import fs from 'node:fs';
-const configs = ${JSON.stringify(configs)};
 const read = fs.readFileSync;
-fs.existsSync = p => Object.hasOwn(configs, String(p));
-fs.readFileSync = (p, ...args) => {
-  if (!Object.hasOwn(configs, String(p))) {
-    if (String(p).endsWith('.json')) throw Object.assign(new Error('missing fixture config'), {code:'ENOENT'});
-    return read(p, ...args);
-  }
-  const value = configs[String(p)];
-  if (value?.error) throw Object.assign(new Error('fixture secret SECRET_MUST_NOT_LEAK'), {code: value.error});
-  return typeof value === 'string' ? value : JSON.stringify(value);
+fs.readFileSync = (path, ...args) => {
+  if (String(path).endsWith('.json')) process.exit(90);
+  return read(path, ...args);
 };
+const failure = ${JSON.stringify(failure)};
 globalThis.fetch = async (url, options) => {
-  if (${apiFailure}) throw new Error('network unavailable');
-  if (String(url).includes('/auth/')) {
+  if (failure === 'no-network') process.exit(91);
+  if (failure === 'network') throw new Error('fixture-secret');
+  const reply = data => ({ ok: true, json: async () => data });
+  if (url.includes('/auth/')) {
     const body = JSON.parse(options.body);
-    if (body.app_id !== 'fixture-app' || body.app_secret !== 'SECRET_MUST_NOT_LEAK') throw new Error('wrong account selected');
-    return {ok:true, json:async()=>({code:0,tenant_access_token:'fixture-token'})};
+    if (options.method !== 'POST' || body.app_id !== 'fixture-app' || body.app_secret !== 'fixture-secret') process.exit(92);
+    if (failure === 'auth') return reply({code: 1, msg: 'fixture-secret'});
+    if (failure === 'missing-token') return reply({code: 0});
+    return reply({code: 0, tenant_access_token: 'fixture-token'});
   }
-  return {ok:true, json:async()=>({code:0,data:{has_more:false,items:${JSON.stringify(items)}}})};
+  if (options.headers.Authorization !== 'Bearer fixture-token') process.exit(93);
+  if (failure === 'table') return reply({code: 1, msg: 'fixture-token'});
+  if ((options.method ?? 'GET') === 'GET') {
+    return reply({code: 0, data: {has_more: false, items: ${JSON.stringify(items)}}});
+  }
+  const fields = JSON.parse(options.body).fields;
+  if (options.method === 'PUT' && url.endsWith('/records/rec1') && fields.状态 === '进行中') return reply({code: 0});
+  if (options.method === 'POST' && url.endsWith('/records') && fields.标题 === '对象' && fields.下次检查时间 === 42) {
+    return reply({code: 0, data: {record: {record_id: 'rec2'}}});
+  }
+  process.exit(94);
 };`);
-  const env = { ...process.env };
-  delete env.OPENCLAW_CONFIG_PATH;
-  if (override !== undefined) env.OPENCLAW_CONFIG_PATH = override;
   try {
-    const r = spawnSync(process.execPath, ['--import', preload, script, ...(options.args || ['list', '--inspection-summary'])], { env, encoding: 'utf8' });
-    assert.doesNotMatch(r.stdout + r.stderr, /SECRET_MUST_NOT_LEAK/);
+    const r = spawnSync(process.execPath, ['--import', preload, script, ...args], {
+      env: { HOME: dir, OPENCLAW_CONFIG_PATH: join(dir, 'ignored.json'), ...env }, encoding: 'utf8',
+    });
+    assert.doesNotMatch(r.stdout + r.stderr, /fixture-secret|fixture-token/);
+    assert.ok([0, 1].includes(r.status), 'unexpected I/O, mock exit ' + r.status);
     return { status: r.status, body: JSON.parse(r.stdout) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-test('Mac current config restores a complete readonly inspection', () => {
-  const r = run({ [current]: account });
+test('inspection uses Feishu environment credentials without reading a gateway config', () => {
+  const r = run();
   assert.equal(r.status, 0);
   assert.equal(r.body.ok, true);
   assert.equal(r.body.mode, 'inspection-summary');
   assert.equal(r.body.source_count, 1);
   assert.equal(r.body.truncated, false);
 });
-test('explicit config selects only that account before current and legacy', () => {
-  const r = run({ '/config/chosen.json': account, [current]: {}, '/root/.openclaw/clawdbot.json': {} }, '/config/chosen.json');
-  assert.equal(r.status, 0);
-  assert.equal(r.body.ok, true);
+
+for (const key of Object.keys(credentials)) {
+  test(key + ' must be present and nonblank before any request', () => {
+    for (const value of [undefined, '', '  ']) {
+      const r = run({ env: { ...credentials, [key]: value }, failure: 'no-network' });
+      assert.equal(r.status, 1);
+      assert.equal(r.body.ok, false);
+      assert.ok(r.body.error.includes(key));
+    }
+  });
+}
+
+test('authenticated updates and creates preserve record IDs and typed fields', () => {
+  const update = run({args: ['update', 'rec1', '状态=进行中']});
+  assert.equal(update.status, 0);
+  assert.deepEqual(update.body, {ok: true, record_id: 'rec1', updated: ['状态'], error: null});
+  const create = run({args: ['create', '标题=对象', '下次检查时间=42']});
+  assert.equal(create.status, 0);
+  assert.deepEqual(create.body, {ok: true, record_id: 'rec2', created: ['标题', '下次检查时间'], error: null});
 });
-test('missing explicit config cannot silently use current account', () => {
-  const r = run({ [current]: account }, '/config/missing.json');
-  assert.notEqual(r.status, 0);
-  assert.equal(r.body.ok, false);
-  assert.match(r.body.error, /指定.*配置.*不存在/);
-});
-test('bad explicit JSON fails without exposing JSON or trying another account', () => {
-  const r = run({ '/config/bad.json': '{SECRET_MUST_NOT_LEAK', [current]: account }, '/config/bad.json');
-  assert.notEqual(r.status, 0);
-  assert.match(r.body.error, /配置.*JSON/);
-});
-test('unreadable chosen config fails safely', () => {
-  const r = run({ '/config/denied.json': {error:'EACCES'}, [current]: account }, '/config/denied.json');
-  assert.notEqual(r.status, 0);
-  assert.match(r.body.error, /EACCES/);
-});
-test('missing main credentials are reported before making an API request', () => {
-  const r = run({ [current]: {channels:{feishu:{accounts:{main:{appId:'fixture-app'}}}}} });
-  assert.notEqual(r.status, 0);
-  assert.match(r.body.error, /appId.*appSecret/);
-});
-test('legacy Linux config remains supported', () => {
-  const r = run({ '/opt/openclaw/state/clawdbot.json': account });
-  assert.equal(r.status, 0);
-  assert.equal(r.body.source_count, 1);
-});
-test('failed API call never reports a successful inspection', () => {
-  const r = run({ [current]: account }, undefined, true);
-  assert.notEqual(r.status, 0);
-  assert.equal(r.body.ok, false);
+
+test('failed requests return errors without leaking credentials or tokens', () => {
+  for (const failure of ['network', 'auth', 'missing-token', 'table']) {
+    const r = run({failure});
+    assert.equal(r.status, 1);
+    assert.equal(r.body.ok, false);
+  }
+  for (const args of [['update', 'rec1', '状态=待办'], ['create', '标题=对象']]) {
+    const r = run({args, failure: 'table'});
+    assert.equal(r.status, 1);
+    assert.equal(r.body.ok, false);
+  }
 });
 
 const overdue = Array.from({ length: 185 }, (_, i) => ({ record_id: `overdue-${i}`, fields: {标题:`对象${i}`,状态:'待办',下次检查时间:1} }));
 test('batch inspection includes every matched record exactly once in batches of at most 50', () => {
-  const r = run({ [current]: account }, undefined, false, { items: overdue, args:['list','--inspection-batches'] });
+  const r = run({ items: overdue, args:['list','--inspection-batches'] });
   assert.equal(r.status, 0);
   assert.equal(r.body.ok, true);
   assert.equal(r.body.mode, 'inspection-batches');
@@ -106,13 +112,13 @@ test('batch inspection includes every matched record exactly once in batches of 
   assert.equal(new Set(records.map(r => r.record_id)).size, 185);
 });
 test('legacy summary still fails instead of truncating over 50 matches', () => {
-  const r = run({ [current]: account }, undefined, false, { items: overdue });
+  const r = run({ items: overdue });
   assert.notEqual(r.status, 0);
   assert.equal(r.body.ok, false);
   assert.match(r.body.error, /185.*50/);
 });
 test('empty batch inspection explicitly reports zero complete batches', () => {
-  const r = run({ [current]: account }, undefined, false, { items: [], args:['list','--inspection-batches'] });
+  const r = run({ items: [], args:['list','--inspection-batches'] });
   assert.equal(r.status, 0);
   assert.equal(r.body.count, 0);
   assert.equal(r.body.batch_count, 0);

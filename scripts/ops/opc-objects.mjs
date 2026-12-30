@@ -1,20 +1,9 @@
 #!/usr/bin/env node
 // OPC 经营对象表读写 CLI（飞书多维表格）。心跳专用。
-//
-// 历史坑：心跳曾用 dws（钉钉 Workspace CLI）读这张飞书表，认证域不同，
-// 无论是否 auth login 都读不到，导致连续 83 轮空转。此脚本走飞书
-// tenant token，凭据从网关配置直读，无需交互登录。
-//
-// 真身：cecelia/scripts/ops/opc-objects.mjs；部署副本：~/.openclaw/opc-objects.mjs。
-// 用法（在当前 Gateway 主机执行；OPENCLAW_CONFIG_PATH 可显式选择配置）：
-//   node /root/.openclaw/opc-objects.mjs list [--due]
-//   node ~/.openclaw/opc-objects.mjs list --inspection-summary
-//   node ~/.openclaw/opc-objects.mjs list --inspection-batches
-//   node /root/.openclaw/opc-objects.mjs update <record_id> 状态=进行中 结果记录=...
-//   node /root/.openclaw/opc-objects.mjs create 标题=维修：xxx 状态=待办 负责Agent=infra
-import fs from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+// 运行前注入 FEISHU_APP_ID 和 FEISHU_APP_SECRET，与 opc-objects-sync.py 一致。
+//   node scripts/ops/opc-objects.mjs list [--due|--inspection-summary|--inspection-batches]
+//   node scripts/ops/opc-objects.mjs update <record_id> 状态=进行中 结果记录=...
+//   node scripts/ops/opc-objects.mjs create 标题=维修：xxx 状态=待办 负责Agent=infra
 
 const APP = "Z1oobsDYbaUpcFsTjwWcx8Bmnge";
 const TABLE = "tbliqtUekfBVWrjw";
@@ -22,59 +11,29 @@ const DUE_STATES = new Set(["待办", "进行中", "阻塞", "等审批"]);
 const NUM_FIELDS = new Set(["下次检查时间", "审批截止时间", "阶段更新时间"]);
 const INSPECTION_LIMIT = 50;
 const HOUR_MS = 60 * 60 * 1000;
-const LEGACY_CONFIG_PATHS = [
-  "/root/.openclaw/clawdbot.json",
-  "/opt/openclaw/state/clawdbot.json",
-];
 
 function die(msg) {
   console.log(JSON.stringify({ ok: false, error: msg }, null, 1));
   process.exit(1);
 }
 
-function loadCfg() {
-  const explicit = process.env.OPENCLAW_CONFIG_PATH?.trim();
-  const candidates = explicit ? [explicit] : [
-    join(homedir(), ".openclaw", "openclaw.json"),
-    ...LEGACY_CONFIG_PATHS,
-  ];
-  for (const p of candidates) {
-    let raw;
-    try {
-      raw = fs.readFileSync(p, "utf8");
-    } catch (err) {
-      if (err?.code === "ENOENT") {
-        if (explicit) die("指定网关配置不存在: " + p);
-        continue;
-      }
-      die(`无法读取网关配置 (${err?.code || "READ_ERROR"}): ${p}`);
-    }
-    try {
-      return JSON.parse(raw);
-    } catch {
-      // JSON.parse 的异常可能包含配置原文；不能让 appSecret 出现在错误输出。
-      die("网关配置不是有效 JSON: " + p);
-    }
-  }
-  die("找不到网关配置: " + candidates.join(", "));
-}
-
 async function token() {
-  const acc = loadCfg()?.channels?.feishu?.accounts?.main;
-  if (typeof acc?.appId !== "string" || !acc.appId.trim() ||
-      typeof acc?.appSecret !== "string" || !acc.appSecret.trim()) {
-    die("配置缺少 channels.feishu.accounts.main 的 appId/appSecret");
-  }
+  const appId = process.env.FEISHU_APP_ID?.trim();
+  const appSecret = process.env.FEISHU_APP_SECRET?.trim();
+  if (!appId) die("FEISHU_APP_ID 未设置");
+  if (!appSecret) die("FEISHU_APP_SECRET 未设置");
   const r = await fetch(
     "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
     {
       method: "POST",
       headers: { "Content-Type": "application/json; charset=utf-8" },
-      body: JSON.stringify({ app_id: acc.appId, app_secret: acc.appSecret }),
+      body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
     },
   );
   const d = await r.json();
-  if (d.code !== 0) die("取 token 失败: " + (d.msg || JSON.stringify(d)));
+  if (!r.ok || d.code !== 0 || typeof d.tenant_access_token !== "string" || !d.tenant_access_token.trim()) {
+    die("飞书认证失败");
+  }
   return d.tenant_access_token;
 }
 
@@ -121,7 +80,7 @@ async function fetchAll(T) {
     if (pt) u += "&page_token=" + pt;
     const r = await fetch(u, { headers: { Authorization: "Bearer " + T } });
     const d = await r.json();
-    if (d.code !== 0) die("读表失败: " + (d.msg || JSON.stringify(d)));
+    if (!r.ok || d.code !== 0) die("飞书读表失败");
     if (!d.data || !Array.isArray(d.data.items)) die("读表响应无法解析: data.items 不是数组");
     items.push(...d.data.items);
     if (typeof d.data.has_more !== "boolean") die("读表响应无法解析: data.has_more 不是布尔值");
@@ -251,8 +210,8 @@ async function cmdUpdate(rid, pairs) {
     },
   );
   const d = await r.json();
-  const ok = d.code === 0;
-  console.log(JSON.stringify({ ok, record_id: rid, updated: Object.keys(fields), error: ok ? null : d.msg }, null, 1));
+  const ok = r.ok && d.code === 0;
+  console.log(JSON.stringify({ ok, record_id: rid, updated: Object.keys(fields), error: ok ? null : "飞书更新失败" }, null, 1));
   if (!ok) process.exit(1);
 }
 
@@ -269,12 +228,12 @@ async function cmdCreate(pairs) {
     },
   );
   const d = await r.json();
-  const ok = d.code === 0;
+  const ok = r.ok && d.code === 0;
   console.log(JSON.stringify({
     ok,
     record_id: ok ? d.data.record.record_id : null,
     created: Object.keys(fields),
-    error: ok ? null : d.msg,
+    error: ok ? null : "飞书创建失败",
   }, null, 1));
   if (!ok) process.exit(1);
 }
@@ -292,6 +251,6 @@ async function main() {
 
 try {
   await main();
-} catch (err) {
-  die("执行失败: " + (err instanceof Error ? err.message : String(err)));
+} catch {
+  die("飞书请求失败或响应无法解析");
 }
