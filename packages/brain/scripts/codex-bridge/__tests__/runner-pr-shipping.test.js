@@ -15,7 +15,7 @@ async function fixture(change=()=>{}) {
  const watcher=path.join(root,'.managed-skills/.claude/skills/dev/scripts/watch-pr');fs.mkdirSync(path.dirname(watcher),{recursive:true});fs.writeFileSync(watcher,`#!/bin/sh\n${ctx.stubbornWatcher?"trap '' TERM\nsleep 5\n":ctx.slowWatcher?'sleep 2\n':''}case " $* " in *' --status-only '*) printf '%s\\n' '${JSON.stringify({kind:'STATUS',rows:[{kind:'merged',context:{owner:'perfectuser21',repo:'cecelia',number:42},facts:{headRefOid:head,baseRefName:'main'}}]})}';; *) printf '%s\\n' '${JSON.stringify({kind:ctx.badWatcher?'BLOCKER':'READY',scope:{kind:'single',pr:{kind:'ready-pr',context:{owner:'perfectuser21',repo:'cecelia',number:42},proof:{mergeability:'clear',threads:[],ci:{kind:'ci-clean'},gate:{state:'OPEN',draft:'not-draft'}}}}})}';; esac\n`);fs.chmodSync(watcher,0o755);
  let capabilityReads=0,readinessReads=0,taskReads=0;const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');const checked=Date.now();if(req.url===`/api/brain/tasks/${taskId}`)return res.end(JSON.stringify({id:taskId,status:'in_progress',
    managed_delivery:{execution_authority:{state:ctx.temporary&&++taskReads===1?'unconfirmed':'observed_running',claimer:'worker',claim_epoch:ctx.changeEpoch?'other':epoch,run_id:runId}},
-   claimed_by:ctx.loseDuring?'other':'worker',claimed_at:'2026-12-27T12:34:56.123Z',payload:{current_run_id:runId,...(ctx.stopDuring?{stop_requested:true}:{})},result:{ship_candidate:candidateFull}}));if(req.url.includes('shipping-readiness')){
+   claimed_by:ctx.loseDuring?'other':'worker',claimed_at:'2026-12-27T12:34:56.123Z',payload:{current_run_id:runId,...ctx.selection,...(ctx.stopDuring?{stop_requested:true}:{})},result:{ship_candidate:candidateFull}}));if(req.url.includes('shipping-readiness')){
    readinessReads++;
    if(readinessReads===1&&ctx.pending){res.writeHead(409);return res.end('{}');}
    if(readinessReads===1&&ctx.drop)return req.socket.destroy();
@@ -25,7 +25,7 @@ async function fixture(change=()=>{}) {
    if(ctx.interrupt&&capabilityReads===2)return req.socket.destroy();
    if(ctx.capLost&&capabilityReads>2){res.writeHead(409);return res.end('{}');}res.end(JSON.stringify({schema_version:'managed-candidate-patch/v1',task_id:taskId,run_id:runId,claimed_by:'worker',claim_epoch:epoch,candidate}));});await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const previous=process.env.PATH;process.env.PATH=bin+':'+previous;let result,error;const timers=[],controller=new AbortController();if(ctx.interruptSignal)timers.push(setTimeout(()=>controller.abort('signal'),300));if(ctx.operatorMerge)timers.push(setTimeout(()=>fs.writeFileSync(merged,'operator'),500));if(ctx.stopAfter)timers.push(setTimeout(()=>{ctx.stopDuring=true;},300));if(ctx.loseAfter)timers.push(setTimeout(()=>{ctx.loseDuring=true;},300));
- try{const args={output,root,controller,api:`http://127.0.0.1:${server.address().port}`,taskId,runId,owner:'worker',trusted,waitBudgetMs:ctx.budget??2000,taskPollMs:50,remotePollMs:150};result=await shipManagedPr(args);if(ctx.repeat)result=await shipManagedPr(args);}catch(e){error=e.message;}
+ try{const args={output,root,controller,api:`http://127.0.0.1:${server.address().port}`,taskId,runId,owner:'worker',trusted,expectedSelection:ctx.expectedSelection,waitBudgetMs:ctx.budget??2000,taskPollMs:50,remotePollMs:150};result=await shipManagedPr(args);if(ctx.repeat)result=await shipManagedPr(args);}catch(e){error=e.message;}
  finally{for(const timer of timers)clearTimeout(timer);process.env.PATH=previous;server.close();}
  const count=fs.existsSync(calls)?fs.readFileSync(calls,'utf8').trim().split('\n').length:0,files=fs.readdirSync(runDirectory).filter(x=>x.startsWith('.managed-pr-intent-')),intent=files.length?JSON.parse(fs.readFileSync(path.join(runDirectory,files[0]),'utf8')):null;fs.rmSync(root,{recursive:true,force:true});return {result,error,count,intent,readinessReads,capabilityReads};
 }
@@ -66,4 +66,12 @@ test('身份纪元变化拒绝记录意图',async()=>{
 });
 test('外部终止时仅输出可追溯的终止原因',async()=>{
  const r=await fixture(c=>{c.interruptSignal=true;});expect(r.result).toMatchObject({status:'unconfirmed',reason:'interrupted'});expect(r.count).toBe(0);
+});
+
+test('独验后同档位换型号也不能生成交付意图',async()=>{
+ const r=await fixture(c=>{
+   c.expectedSelection={model:'gpt-6.2-sol',effort:'high'};
+   c.selection={model:'gpt-6.1-sol',reasoning_effort:'high'};
+ });
+ expect(r.intent).toBeNull();expect(r.count).toBe(0);
 });
