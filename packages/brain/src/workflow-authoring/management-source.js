@@ -33,14 +33,16 @@ export async function verifyManagementSkill(activity,source,read){
   return bindings;
 }
 
-// 正式整调补活动版本引用，隔离候选单调去掉上游映射。对照原件时只允许这些变化。
-export async function checkManagementPlan(plan,target,read){
+export async function checkManagementPlan({plan,target,mode,compose_sha256,candidateWorkflowIds},read){
   const {source,activities}=plan;
   const document=JSON.parse(await read({repo:source.repo,path:source.ref,revision:source.revision}));
   if(Object.hasOwn(document,'source'))fail('中央定义文件不得自带来源');
   checkManagementDefinition({...document,source});
+  if(candidateWorkflowIds?.some(id=>id!==document.workflow_id))fail('管理任务与中央工作流身份不符');
   const single=target.kind==='activity';
-  if(!single){
+  if(single&&mode!=='released'){
+    if(definitionDigest({...document,source})!==compose_sha256)fail('单活动所属候选与固定工作流不符');
+  }else if(!single){
     const slots=document.activities.map((slot,i)=>activities[i]?.activity_id
       ? {...slot,reuse_activity_id:activities[i].activity_id,reuse_activity_definition_version_id:activities[i].definition_version_id}
       : slot);

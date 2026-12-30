@@ -73,7 +73,7 @@ async function validate(dependency, ...args) {
 }
 
 async function completedTask(client, id, tenantId) {
-  const { rows } = await client.query("SELECT id, status, result FROM tasks WHERE id = $1 AND COALESCE(tenant_id,payload->>'tenant_id','default')=$2 AND (tenant_id IS NULL OR payload->>'tenant_id' IS NULL OR tenant_id=payload->>'tenant_id') FOR SHARE", [id,tenantId]);
+  const { rows } = await client.query("SELECT id, status, result, claimed_by FROM tasks WHERE id = $1 AND COALESCE(tenant_id,payload->>'tenant_id','default')=$2 AND (tenant_id IS NULL OR payload->>'tenant_id' IS NULL OR tenant_id=payload->>'tenant_id') FOR SHARE", [id,tenantId]);
   requireCondition(rows[0]?.status === 'completed', `证据任务 ${id} 尚未完成`);
   return rows[0];
 }
@@ -97,6 +97,10 @@ async function processStage(client, taskId, state, body, deps) {
   } else if (stage === 'compose') {
     await validate(deps.validateDefinition, output.definition);
     requireCondition(output.definition.capability_id === state.outputs.intake.capability_id, '定义能力与 intake 不一致');
+    if (state.request.registration_protocol === FREEZE_PROTOCOL && output.definition.source?.repo === CENTRAL_REPO && state.request.operation === 'update') {
+      const target = state.outputs.intake.workflow_id ?? state.request.workflow_id;
+      requireCondition(target && output.definition.workflow_id === target, '固定原件不属于本次更新目标', 409);
+    }
     await validate(deps.validateReferences, client, output.definition, { requireActive: false });
     return { ...output, definition_sha256: definitionDigest(output.definition) };
   } else if (stage === 'build') {
@@ -124,6 +128,9 @@ async function processStage(client, taskId, state, body, deps) {
     requireCondition(result.definition_sha256 === state.outputs.compose.definition_sha256, '验证定义指纹不匹配');
     if (state.request.registration_protocol === FREEZE_PROTOCOL && state.outputs.compose.definition.source?.repo === CENTRAL_REPO) {
       requireCondition(result.authoring_task_id === taskId, '验收原单不匹配', 409);
+      requireCondition(result.actor !== state.request.actor && row.claimed_by !== deps.authoringOwner
+        && !state.outputs.build.implementation_task_ids.includes(output.validation_task_id),
+        '验收须独立于本次编写与实施', 409);
     }
     text(result.actor, 'validation.actor', 128);
     stringArray(result.evidence_refs, 'validation.evidence_refs');
@@ -200,7 +207,7 @@ export async function submitAuthoring(pool, taskId, body, deps = {}) {
     }else requireWritable(row);
     requireCondition(body.stage === state.stage, `当前阶段是 ${state.stage}`, 409);
     requireCondition(body.revision === state.revision, 'revision 已过期', 409);
-    const output = await processStage(client, taskId, state, body, {...deps,tenantId:row.payload?.tenant_id??'default'});
+    const output = await processStage(client, taskId, state, body, {...deps,authoringOwner:row.claimed_by,tenantId:row.payload?.tenant_id??'default'});
     const receipt = {
       stage: body.stage, revision: state.revision + 1, submission_id: body.submission_id,
       input_sha256: digest, actor: state.request.actor, output,

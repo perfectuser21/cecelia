@@ -39,7 +39,11 @@ async function loadDefinition(db,body,tenantId) {
     requireCondition(definition&&definitionDigest(definition)===body.compose_sha256,'候选组装摘要已变化',409);
     const expected=`candidate:${body.compose_sha256}`;
     requireCondition(!body.target.definition_version_id||body.target.definition_version_id===expected,'候选版本身份不匹配',409);
-    const stableId=row.payload.workflow_authoring_request?.workflow_id??row.result?.workflow_authoring?.request?.workflow_id;
+    const authoring=row.result.workflow_authoring;
+    const declaredId=row.payload.workflow_authoring_request?.workflow_id;
+    const stableId=declaredId??authoring.request?.workflow_id;
+    const candidateWorkflowIds=[declaredId,authoring.request?.workflow_id,authoring.outputs.intake?.workflow_id]
+      .filter(id=>id!==undefined);
     let candidateTrace;
     if(row.result?.workflow_authoring?.request?.execution_protocol===EXECUTION_PROTOCOL){
       await requireCandidateEnvironment(db);
@@ -56,9 +60,10 @@ async function loadDefinition(db,body,tenantId) {
       requireCondition(selected,'候选定义未包含该活动',404);
       return {definition:{...definition,key:'single-activity',input_schema:selected.input_schema,output_schema:selected.output_schema,
         activities:[{...selected,key:selected.key??'single',input_mapping:undefined}],output_mapping:undefined},target,
+        candidateWorkflowIds,
         candidateTrace:candidateTrace?{...candidateTrace,slots:candidateTrace.slots.filter(s=>s.slot_key===selected.key)}:undefined};
     }
-    return {definition,target:canonical??{...body.target,definition_version_id:expected},candidateTrace};
+    return {definition,target:canonical??{...body.target,definition_version_id:expected},candidateTrace,candidateWorkflowIds};
   }
   const kind=body.target.kind,args=[body.target.definition_version_id,body.target.id];
   const row=(kind==='activity'
@@ -117,7 +122,8 @@ export async function resolveInvocation(db,body,tenantId='default',options={}){
   let envelope=null,release=null;
   const gaps=[...plan.gaps];
   if(!gaps.some(g=>g.code!=='input_schema_invalid')){
-    try {envelope=await createSkillEnvelope({tenant_id:tenantId,target,input:body.input,input_sha256:definitionDigest(body.input),plan,mode:body.mode,authoring_task_id:body.authoring_task_id,compose_sha256:body.compose_sha256,candidateTrace:loaded.candidateTrace},options);}
+    try {envelope=await createSkillEnvelope({tenant_id:tenantId,target,input:body.input,input_sha256:definitionDigest(body.input),plan,mode:body.mode,authoring_task_id:body.authoring_task_id,compose_sha256:body.compose_sha256,
+      candidateWorkflowIds:loaded.candidateWorkflowIds,candidateTrace:loaded.candidateTrace},options);}
     catch {gaps.push({code:'implementation_source_unverified'});}
   }
   const runtime=await (options.probeRuntime??probeInvocationRuntime)();

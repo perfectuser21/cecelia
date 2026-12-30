@@ -197,7 +197,6 @@ export async function readFixedGitFile(source, options={}) {
   return bytes===null?null:bytes.toString('utf8');
 }
 
-/** 仅用于中央工作流及其技能。普通固定 Git 读取与手机发布包仍用各自的入口。 */
 export async function readManagementFile(source,options={}){
   if(source.repo!==CENTRAL_REPO||!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/(?:workflow\.json|SKILL\.md)$/.test(source.path))
     fail('中央管理文件路径无效');

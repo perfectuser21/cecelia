@@ -15,7 +15,7 @@ export async function createSkillEnvelope(identity,options={}) {
   const source=identity.plan.source,management=source?.repo===CENTRAL_REPO;
   const gitSession=options.gitSession??createFixedGitReadSession({reuseBlobs:true});
   const readFile=options.readFile??(file=>readInvocationFile(file,{...options,gitSession}));
-  if(management)await checkManagementPlan(identity.plan,identity.target,readFile);
+  if(management)await checkManagementPlan(identity,readFile);
   const activities=[];let size=0;
   for(const activity of identity.plan.activities){
     const impl=activity.implementation;
