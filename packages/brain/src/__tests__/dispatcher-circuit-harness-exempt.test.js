@@ -282,7 +282,7 @@ describe('正式只读管理调用的原生派发', () => {
     envelope.envelope_sha256=definitionDigest(envelope);
     const invocation={protocol:'invocation-request-v1',mode:'released',tenant_id:'default',target,request_key:'readonly-002',
       operator:'operator',runner:'shared-activity-runner',input_sha256:envelope.input_sha256,envelope};
-    const task={id:randomUUID(),task_type:'research',status:'queued',title:'管理调用',parent_task_id:null,trigger_source:'api',
+    const task={id:randomUUID(),task_type:'research',status:'queued',title:'管理调用',studio_invocation_selected:nativeOnly,parent_task_id:null,trigger_source:'api',
       coding_investigation_selected:false,payload:{invocation,tenant_id:'default',routing_receipt_id:randomUUID(),work_kind:'research'}};
     const release={id:envelope.release_id,environment:'production',target:'us-mac-m4/management',
       payload:{management_verification:{source:{head_revision:revision},registrations:[{workflow_definition_version_id:target.definition_version_id}]},
@@ -345,7 +345,7 @@ describe('正式只读管理调用的原生派发', () => {
     ['其他租户',({task})=>{task.payload.tenant_id='customer';}],
     ['子调用',({task})=>{task.payload.invocation_activity={};}],
     ['候选',({envelope})=>{envelope.mode='candidate';}],
-    ['普通研究',({task})=>{delete task.payload.invocation;}],
+    ['选中后丢失管理调用身份',({task})=>{delete task.payload.invocation;}],
     ['已有派发',({invocation})=>{invocation.dispatch={run_id:'existing'};}],
     ['领取后任务租户变更而请求仍为默认租户',({full})=>{full.tenant_id='customer';}],
     ['领取后调换请求',({full})=>{full.payload.invocation.request_key='changed';}],

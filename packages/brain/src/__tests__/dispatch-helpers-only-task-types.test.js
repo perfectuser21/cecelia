@@ -94,6 +94,7 @@ it('无活跃目标时仅显式加入服务端正式管理父单，不能放开�
   await selectNextDispatchableTask(null,[],{onlyTaskTypes:['qiumi_task'],includeCodingInvestigations:true,includeStudioInvocations:true});
   const [sql,params]=mockQuery.mock.calls[0];
   expect(params).toContainEqual(['qiumi_task']);
+  expect(sql).toContain('AS studio_invocation_selected');
   expect(sql).toContain("t.payload#>>'{invocation,envelope,mode}'='released'");
   expect(sql).toContain("t.payload#>>'{invocation,envelope,tenant_id}'='default'");
   expect(sql).toContain('t.parent_task_id IS NULL');
