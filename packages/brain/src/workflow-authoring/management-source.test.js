@@ -259,8 +259,11 @@ it('发布核对拒绝遗漏或更换冻结的独立核验原件',async()=>{
   const docs={...files(d),[path]:skill('run-verify')};
   const components=d.activities.map(a=>a.implementation.path).map(p=>({kind:'skill',path:p,repo,revision,digest:'sha256:'+digest(docs[p])}));
   const target={kind:'workflow',id:workflow.workflow_id,definition_version_id:workflow.id};
-  const reader={query:(sql,args)=>sql.includes('FROM release_versions')?
-    {rows:[{id:skillId,payload:{workflows:[workflow],components}}]}:db.query(sql,args)};
+  const registration={workflow_definition_version_id:workflow.id};
+  const proof={source:{head_revision:revision},registrations:[registration]};
+  const release={id:skillId,environment:'production',target:'us-mac-m4/management',
+    payload:{workflows:[workflow],components,management_verification:proof}};
+  const reader={query:(sql,args)=>sql.includes('FROM release_versions')?{rows:[release]}:db.query(sql,args)};
   const gate=vi.spyOn(await import('../lib/release-index.js'),'getReleaseGate').mockResolvedValue({deployed:true});
   try{
     const run=()=>resolveInvocation(reader,{target,input:{text:'原件'},mode:'released'},'default',
@@ -269,6 +272,13 @@ it('发布核对拒绝遗漏或更换冻结的独立核验原件',async()=>{
     components.push({kind:'skill',path,repo,revision,digest:'sha256:'+digest('wrong')});
     expect((await run()).gaps).toEqual([{code:'verified_release_missing'}]);
     components.at(-1).digest='sha256:'+digest(docs[path]);
-    expect((await run()).readiness).toBe('ready');
+    expect(await run()).toMatchObject({readiness:'ready',transport:'native-agent'});
+    proof.source.head_revision='0'.repeat(40);
+    expect((await run()).gaps).toEqual([{code:'verified_release_missing'}]);
+    proof.source.head_revision=revision;
+    registration.workflow_definition_version_id=skillId;
+    expect((await run()).gaps).toEqual([{code:'verified_release_missing'}]);
+    delete release.payload.management_verification;
+    expect((await run()).gaps).toEqual([{code:'verified_release_missing'}]);
   }finally{gate.mockRestore();}
 });

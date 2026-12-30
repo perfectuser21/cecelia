@@ -294,13 +294,22 @@ test('受管只读调查仅接受权威产品工作树的规范追加记账，�
  assert.throws(()=>profileFor(realNonservice,r),/native_agent_codex_config_mismatch/);
 });
 
-function managementFixture(t,management=true){
+function managementFixture(t,management=true,node){
  const f=fixture(t,{copyBundle:true,management}),p=f.config.profiles[0];
  const owner={tenant:'default',department:'main',role:'agent',account_ref:'brain-default'};
  Object.assign(p,owner,{auth_mode:'subscription',auth_identity_sha256:hash('subscription:fixture-subscription-a'),
   thinking:['medium'],skill_roots:[],skills:{}});
  fs.writeFileSync(path.join(p.codex_home,'auth.json'),JSON.stringify({auth_mode:'chatgpt',tokens:{access_token:'offline-fixture',account_id:'fixture-subscription-a'}}),{mode:0o600});
  f.save();
+ const runtime=path.join(p.home,'.local/share/cecelia/commander-toolchain/node-v22.22.2/node');
+ if(management){
+  fs.mkdirSync(path.dirname(runtime),{recursive:true,mode:0o700});
+  fs.copyFileSync(node??p.command,runtime,fs.constants.COPYFILE_FICLONE);
+  const host=path.join(path.dirname(p.command),'codex-code-mode-host');
+  fs.copyFileSync(p.command,host);
+  f.config.management_host_sha256=hash(fs.readFileSync(host));
+  f.config.management_node={path:runtime,sha256:hash(fs.readFileSync(runtime))};f.save();
+ }
  const releases=path.join(p.home,'.local/share/zenithjoy-skills/management-releases');
  const revision='a'.repeat(40),release=path.join(releases,revision);
  const skills=['activity-authoring','run-verify'].map(name=>{
@@ -316,7 +325,7 @@ function managementFixture(t,management=true){
  const ready={protocol:'native-agent/v1',action:'management_ready',...manifest};
  const start=()=>({...f.request('完整只读管理活动\n固定全文 activity-authoring'),...owner,...manifest,
   access:'management-read-only/v1',skill_ids:[],thinking:'medium',input_set});
- return {...f,p,release,releases,ready,start,inputs};
+ return {...f,p,release,releases,ready,start,inputs,runtime};
 }
 
 test('管理探活仅确认当前实际安装和只读模型，既不启动也不落运行目录',async t=>{
@@ -350,7 +359,10 @@ test('管理活动用原 CLI 和独立空目录，仅开放限定只读 shell，
  assert.equal(JSON.parse(done.result.stdout).account,'subscription-a');
  const argv=actual.argv;
  assert.ok(argv.includes('--ignore-user-config')&&argv.includes('--ignore-rules')&&argv.includes('--ephemeral'));
- for(const feature of ['code_mode','code_mode_host','hooks','apps','plugins','multi_agent']){
+ for(const feature of ['unified_exec','code_mode_host']){
+  assert.ok(argv.some((arg,i)=>arg==='--enable'&&argv[i+1]===feature),feature);
+ }
+ for(const feature of ['hooks','apps','plugins','multi_agent']){
   assert.ok(argv.some((arg,i)=>arg==='--disable'&&argv[i+1]===feature),feature);
  }
  assert.ok(!argv.includes('shell_tool')&&!argv.some(arg=>arg.startsWith('mcp_servers.')));
@@ -358,11 +370,14 @@ test('管理活动用原 CLI 和独立空目录，仅开放限定只读 shell，
  assert.match(policy,/":minimal"="read"/);assert.match(policy,/"network"=\{"enabled"=false\}/);
  assert.ok(argv.includes('default_permissions="management"'));
  assert.ok(!policy.includes('write')&&!policy.includes(':workspace')&&!policy.includes(':read-only'));
- for(const dir of [path.join(f.release,'activity-authoring'),path.join(f.release,'run-verify'),f.inputs,process.execPath]){
+ for(const dir of [path.join(f.release,'activity-authoring'),path.join(f.release,'run-verify'),f.inputs,f.runtime]){
   assert.ok(policy.includes(JSON.stringify(dir)+'="read"'),dir);
  }
  assert.ok(!policy.includes(JSON.stringify(f.release))&&!policy.includes(JSON.stringify(f.config.state_dir)));
  assert.ok(argv.includes('web_search="disabled"'));
+ const shell=argv.find(arg=>arg.startsWith('shell_environment_policy.set='));
+ for(const [key,value] of Object.entries({CECELIA_MANAGEMENT_NODE:f.runtime,CECELIA_MANAGEMENT_ROOT:f.release,CECELIA_MANAGEMENT_INPUTS:f.inputs}))
+  assert.ok(shell.includes(JSON.stringify(key)+'='+JSON.stringify(value)));
  assert.deepEqual(fs.readdirSync(path.join(f.config.state_dir,r.run_id,'empty-workspace')),[]);
  assert.notEqual((await f.call({...r,revision:'e'.repeat(40)})).code,0);
  assert.equal(f.launches().length,1);
@@ -393,7 +408,8 @@ test('管理探活与开工分别核对入口，拒绝漂移、越界链接和�
 
 test('管理专用包与普通包隔离，输入批次必须绑定本机目录，拒绝越界',async t=>{
  const f=managementFixture(t),other=managementFixture(t,false);
- const {access,input_set,skills,revision,...ordinary}=f.start();
+ const ordinary=f.start();
+ for(const key of ['access','input_set','skills','revision'])delete ordinary[key];
  assert.notEqual((await f.call(ordinary)).code,0);
  assert.equal((await other.call(other.ready)).value.ready,false);
  assert.notEqual((await other.call(other.start())).code,0);
@@ -406,8 +422,19 @@ test('管理专用包与普通包隔离，输入批次必须绑定本机目录�
  assert.deepEqual(f.launches(),[]);assert.deepEqual(other.launches(),[]);
 });
 
+test('管理脚本解释器单独绑定，实体或摘要改变后拒绝探活和执行',async t=>{
+ const f=managementFixture(t);
+ assert.equal((await f.call(f.ready)).value.ready,true);
+ fs.appendFileSync(f.runtime,'\n');
+ assert.equal((await f.call(f.ready)).value.ready,false);
+ assert.notEqual((await f.call(f.start())).code,0);
+ fs.unlinkSync(f.runtime);fs.symlinkSync(f.p.command,f.runtime);
+ assert.equal((await f.call(f.ready)).value.ready,false);
+ assert.deepEqual(f.launches(),[]);
+});
+
 if(process.platform==='darwin'&&process.env.NATIVE_AGENT_CODEX_SANDBOX)test('管理活动真实 Codex 沙盒仅可读本次脚本和输入，拒绝写入、相邻目录和网络',async t=>{
- const f=managementFixture(t),r=f.start();
+ const f=managementFixture(t,true,process.env.NATIVE_AGENT_NODE),r=f.start();
  const script=path.join(f.release,'activity-authoring/check.mjs');
  fs.writeFileSync(script,'export const value = 42;\n',{mode:0o600});
  const original=path.join(f.inputs,'original.json'),other=path.join(f.config.state_dir,'other.json');
@@ -425,8 +452,15 @@ if(process.platform==='darwin'&&process.env.NATIVE_AGENT_CODEX_SANDBOX)test('管
  const server=net.createServer();
  server.on('error',err=>assert.match(err.code,/EPERM|EACCES/)).listen(0,'127.0.0.1',()=>{server.close();assert.fail('network enabled');});
  `;
- const result=spawnSync(process.env.NATIVE_AGENT_CODEX_SANDBOX,['sandbox','-c',policy,'-P','management','--',process.execPath,'--input-type=module','-e',probe,script,original,other],
-   {cwd:home,env:{HOME:home,CODEX_HOME:home,PATH:path.dirname(process.execPath)+':/usr/bin:/bin'},encoding:'utf8',timeout:10000});
+ const result=spawnSync(process.env.NATIVE_AGENT_CODEX_SANDBOX,['sandbox','-c',policy,'-P','management','--','/bin/zsh','-c','exec node "$@"','probe','--input-type=module','-e',probe,script,original,other],
+   {cwd:path.join(f.config.state_dir,r.run_id,'empty-workspace'),env:{HOME:home,CODEX_HOME:home,PATH:path.dirname(f.runtime)+':/usr/bin:/bin'},encoding:'utf8',timeout:10000});
  assert.equal(result.status,0,result.stderr);
  assert.equal(fs.readFileSync(original,'utf8'),'42');
+});
+
+test('管理执行仅使用固定版本自带的 Code Mode 主机',async t=>{
+ const f=managementFixture(t);
+ fs.appendFileSync(path.join(path.dirname(f.p.command),'codex-code-mode-host'),'drift');
+ assert.notEqual((await f.call(f.ready)).code,0);
+ assert.equal(f.launches().length,0);
 });
