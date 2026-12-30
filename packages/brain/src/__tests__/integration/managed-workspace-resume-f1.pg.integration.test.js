@@ -89,10 +89,11 @@ it('真实 F1 权威与真实项目闸在预留事务中通过，权威撤销则
   // V3 must still use the real F1 authorization and project gate after the empty failed run.
   await pool.query("UPDATE tasks SET status='failed' WHERE id=$1",[f.input.task_id]);
   const empty=await fixture(),emptyTask=(await pool.query('SELECT * FROM tasks WHERE id=$1',[empty.input.task_id])).rows[0];
-  const emptyRequest={kind:'coding',area_id:area,project_id:project,request_id:emptyTask.payload.director_request_id,title:'修复 CI 脚本',goal:'修复 CI 脚本问题',depends_on:[]};
+  const explicit={model:'gpt-6.3-astra',service_tier:'fast'};
+  const emptyRequest={...explicit,kind:'coding',area_id:area,project_id:project,request_id:emptyTask.payload.director_request_id,title:'修复 CI 脚本',goal:'修复 CI 脚本问题',depends_on:[]};
   const emptyScope=await resolveF1Scope(pool,emptyRequest,grant),emptyBranch=f1ScopedBranch(emptyRequest,emptyScope);
-  const modelSelection={model:'gpt-6.2-sol',reasoning_effort:'high',coding_task_type:'general'};
-  const emptyPayload={...emptyTask.payload,...modelSelection,director_request_options:{},base_ref:'refs/heads/main',map_scope:['F1'],change_kind:'code',branch:emptyBranch,
+  const modelSelection={...explicit,reasoning_effort:'high',coding_task_type:'general'};
+  const emptyPayload={...emptyTask.payload,...modelSelection,director_request_options:explicit,base_ref:'refs/heads/main',map_scope:['F1'],change_kind:'code',branch:emptyBranch,
    director_coding_scope:emptyScope,director_request_hash:digest(emptyRequest)};
   const {seedMachineResult}=await import('./managed-machine-result-cases.js');
   const emptyRoute={director_model_selection:modelSelection,branch:emptyBranch,base_sha:emptyPayload.base_sha,base_repo:emptyPayload.base_repo,base_ref:emptyPayload.base_ref,director_coding_scope:emptyScope,

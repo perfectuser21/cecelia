@@ -16,7 +16,10 @@ export async function readReviewRoute(db,taskId) {
 
 const uuid=v=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v??'');
 export function validOperatorReview(review,input,identity) {
- return Boolean(review&&Object.keys(review).sort().join(',')==='agent_path,base_sha,cwd_verified,depth,effort,head_sha,model,operator_verified,parent_thread_id,pr_number,repo,report_sha256,run_id,task_id,thread_id,turn_context_sha256,verdict,verifier'
+ const tier=review?.service_tier==='fast'?',service_tier':'';
+ const settings=tier?',thread_settings_sha256':'';
+ return Boolean(review&&Object.keys(review).sort().join(',')===`agent_path,base_sha,cwd_verified,depth,effort,head_sha,model,operator_verified,parent_thread_id,pr_number,repo,report_sha256,run_id${tier},task_id,thread_id${settings},turn_context_sha256,verdict,verifier`
+  &&(!tier||/^[a-f0-9]{64}$/.test(review.thread_settings_sha256??''))
   &&review.operator_verified===true&&review.cwd_verified===true&&review.task_id===input.task_id&&review.run_id===input.run_id
   &&review.repo===identity.repo&&review.pr_number===identity.pr_number&&review.head_sha===identity.head_sha&&review.base_sha===identity.main_sha
   &&uuid(review.thread_id)&&uuid(review.parent_thread_id)&&review.thread_id!==review.parent_thread_id

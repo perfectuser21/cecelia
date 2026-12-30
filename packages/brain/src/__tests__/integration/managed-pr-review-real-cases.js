@@ -21,7 +21,7 @@ export async function attachReviewedCandidate({pool,f,run,remote,candidate,crite
   const completion=()=>request(app).get(`/read/${f.input.task_id}/managed-pr-review-completion`).query({run_id:run});
   expect((await completion()).status).toBe(204);
   const review={task_id:f.input.task_id,run_id:run,repo:remote.repo,pr_number:remote.number,head_sha:remote.head,base_sha:remote.main,
-   thread_id:randomUUID(),parent_thread_id:randomUUID(),depth:1,agent_path:'/root/independent_verification',model:'gpt-6.2-sol',effort:'high',
+   thread_id:randomUUID(),parent_thread_id:randomUUID(),depth:1,agent_path:'/root/independent_verification',model:'gpt-6.3-astra',effort:'high',service_tier:'fast',thread_settings_sha256:'9'.repeat(64),
    turn_context_sha256:'7'.repeat(64),report_sha256:'8'.repeat(64),verifier:'independent-qa',verdict:'PASS',cwd_verified:true,operator_verified:true};
   const report={schema_version:'managed-pr-review-approval/v1',approval_id:randomUUID(),verdict:'APPROVED',approved_by:f.input.authority_claimer,
    old_candidate_sha256:before.candidate.candidate_sha256,independent_review:review,criteria};
@@ -33,7 +33,7 @@ export async function attachReviewedCandidate({pool,f,run,remote,candidate,crite
   expect((await patch(next)).status).toBe(409);
   expect((await request(app).post('/internal/managed-pr-review').send(input)).status).toBe(401);
   const authorize=()=>request(app).post('/internal/managed-pr-review').set('Authorization','Bearer isolated-test-internal-token').send(input);
-  for(const mismatch of [{effort:'medium'},{model:'gpt-6.1-terra'},{model:'gpt-6.1-sol'},{model:'gpt-6-astra'},{model:'unapproved'}]) {
+  for(const mismatch of [{service_tier:'priority'},{service_tier:undefined,thread_settings_sha256:undefined},{thread_settings_sha256:undefined},{effort:'medium'},{model:'gpt-6.1-terra'},{model:'gpt-6.1-sol'},{model:'gpt-6-astra'},{model:'unapproved'}]) {
    const wrong={...input,report:JSON.stringify({...report,independent_review:{...review,...mismatch}})};
    const denied=await request(app).post('/internal/managed-pr-review').set('Authorization','Bearer isolated-test-internal-token').send(wrong);
    expect(denied.status,JSON.stringify(mismatch)).toBe(409);
@@ -48,7 +48,7 @@ export async function attachReviewedCandidate({pool,f,run,remote,candidate,crite
   await pool.query('UPDATE work_routing_receipts SET evidence=$2 WHERE id=$1',[route.id,route.evidence]);
   const attempts=await Promise.all([authorize(),authorize()]);expect(attempts.some(x=>x.status===200),JSON.stringify(attempts.map(x=>x.body))).toBe(true);
   const events=await pool.query("SELECT id,payload FROM task_events WHERE task_id=$1 AND event_type='managed_pr_review_authorized' AND payload->>'run_id'=$2",[f.input.task_id,run]);expect(events.rowCount).toBe(1);
-  expect((await permit()).body).toMatchObject({schema_version:'managed-pr-review-permit/v1',run_id:run,report_sha256:review.report_sha256,verdict:'PASS',criteria});
+  expect((await permit()).body).toMatchObject({schema_version:'managed-pr-review-permit/v1',service_tier:'fast',thread_settings_sha256:review.thread_settings_sha256,run_id:run,report_sha256:review.report_sha256,verdict:'PASS',criteria});
   await changeType('test');
   expect((await permit()).status).toBe(409);expect((await patch(next)).status).toBe(409);
   await changeType('general');

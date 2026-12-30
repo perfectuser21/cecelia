@@ -22,7 +22,7 @@ function approval(input) {
  return r;
 }
 function matchesRoute(review,route) {
- return route&&review.model===route.model&&review.effort===route.reasoning_effort;
+ return route&&review.model===route.model&&review.effort===route.reasoning_effort&&review.service_tier===route.service_tier;
 }
 function eventFields(event) {
  let input;try{input=JSON.parse(event.request_json);}catch{fail();}
@@ -30,6 +30,7 @@ function eventFields(event) {
  const fields=['schema_version','permit_id','approval_id','task_id','run_id','claimed_by','claim_epoch','authority_id','authority_actor','authority_epoch',
   'repo','branch','pr_number','pr_url','head_sha','main_sha','old_candidate_sha256','report_sha256','verifier','verdict','thread_id','parent_thread_id',
   'depth','agent_path','model','effort','turn_context_sha256','criteria','issued_at','expires_at','request_json','request_sha256'];
+ if(r?.service_tier==='fast')fields.push('service_tier','thread_settings_sha256');
  if(Object.hasOwn(event,'model_route'))fields.push('model_route');
  if(Object.keys(event).sort().join(',')!==fields.sort().join(',')||event.schema_version!=='managed-pr-review-authorized/v1'||!uuid(event.permit_id)||event.task_id!==input.task_id
   ||event.run_id!==input.run_id||event.claimed_by!==input.claimer||event.claim_epoch!==input.claim_epoch
@@ -38,6 +39,7 @@ function eventFields(event) {
   ||!isDeepStrictEqual(event.criteria,report.criteria)||!validOperatorReview(r,input,event)
   ||event.report_sha256!==r.report_sha256||event.verifier!==r.verifier||event.verdict!==r.verdict
   ||event.thread_id!==r.thread_id||event.parent_thread_id!==r.parent_thread_id||event.depth!==r.depth||event.agent_path!==r.agent_path
+  ||event.service_tier!==r.service_tier||event.thread_settings_sha256!==r.thread_settings_sha256
   ||event.model!==r.model||event.effort!==r.effort||event.turn_context_sha256!==r.turn_context_sha256
   ||event.pr_url!==`https://github.com/${event.repo}/pull/${event.pr_number}`||!/^cp-[A-Za-z0-9._-]+$/.test(event.branch??'')
   ||!Number.isFinite(Date.parse(event.issued_at))||Date.parse(event.expires_at)-Date.parse(event.issued_at)!==600000)fail();
@@ -103,6 +105,7 @@ export async function authorizeManagedPrReview({pool,input},options={}) {
    repo:c.repo,branch:c.branch,pr_number:c.pr_number,pr_url:c.pr_url,head_sha:c.head_sha,main_sha:c.main_sha,old_candidate_sha256:c.candidate_sha256,
    report_sha256:review.report_sha256,verifier:review.verifier,verdict:review.verdict,thread_id:review.thread_id,parent_thread_id:review.parent_thread_id,
    depth:review.depth,agent_path:review.agent_path,model:review.model,effort:review.effort,turn_context_sha256:review.turn_context_sha256,
+   ...(review.service_tier&&{service_tier:review.service_tier,thread_settings_sha256:review.thread_settings_sha256}),
    criteria:report.criteria,issued_at:new Date(issued).toISOString(),expires_at:new Date(issued+600000).toISOString(),request_json:JSON.stringify(input),request_sha256:hash(input)};
   await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'managed_pr_review_authorized',$2)",[input.task_id,event]);
   await db.query('COMMIT');return {status:'authorized',permit_id:event.permit_id};
@@ -126,6 +129,7 @@ export async function readManagedPrReviewPermit(pool,taskId,runId,options={}) {
  await checkReviewRoute(pool,event);
  const keys=['permit_id','task_id','run_id','claimed_by','claim_epoch','repo','branch','pr_number','pr_url','head_sha','main_sha','old_candidate_sha256',
   'report_sha256','verifier','verdict','thread_id','parent_thread_id','depth','agent_path','model','effort','turn_context_sha256','criteria','expires_at'];
+ if(event.service_tier)keys.push('service_tier','thread_settings_sha256');
  return {schema_version:'managed-pr-review-permit/v1',...Object.fromEntries(keys.map(key=>[key,event[key]]))};
 }
 
