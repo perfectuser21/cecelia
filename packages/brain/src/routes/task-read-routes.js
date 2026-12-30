@@ -167,15 +167,17 @@ export function registerTaskReadRoutes(router, pool, { managedWorkspaceResumeOpt
         }
         task.director_scope_authority = { run_id: run, scope: restricted ? bound : null };
       }
-      await attachManagedDelivery(pool, [task], { inspect: true });
-      if (task.project_id && req.query?.director_project === task.project_id) {
+      // Director 在持有任务行锁的完成事务内回读结果。执行权探测会再次请求该锁。
+      if (task.project_id && req.query.director_project === task.project_id && Object.keys(req.query).length === 1) {
         const exit = await verifiedDirectorManagedExit(pool, task, task.project_id);
         if (exit) task.managed_coding_exit = exit;
-      }
-      if (task.project_id && req.query?.director_project === task.project_id && task.result?.ship_candidate) {
-        const { directorMerge } = await import('../lib/director-delivery.js');
-        const { readCompletionPr } = await import('../lib/task-completion-pr.js');
-        task.director_merge = await directorMerge(task, readCompletionPr).catch(() => null);
+        if (task.result?.ship_candidate) {
+          const { directorMerge } = await import('../lib/director-delivery.js');
+          const { readCompletionPr } = await import('../lib/task-completion-pr.js');
+          task.director_merge = await directorMerge(task, readCompletionPr).catch(() => null);
+        }
+      } else {
+        await attachManagedDelivery(pool, [task], { inspect: true });
       }
       res.json(task);
     } catch (err) {

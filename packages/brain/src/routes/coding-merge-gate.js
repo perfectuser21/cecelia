@@ -1,3 +1,4 @@
+import {machineReadReviewSchema} from '../lib/managed-machine-review.js';
 import { F1_RESOLVER } from '../workflow-foundation/director-scope.js';
 import { f1WriteSetContains } from '../workflow-foundation/director-f1-domains.js';
 import { readLatestDispatchRoutingReceipt } from '../lib/dispatch-receipt-authority.js';
@@ -28,6 +29,7 @@ const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
 const SHA = /^[a-f0-9]{40}$/;
 const recoveryRequest = z.strictObject({
   task_id: z.uuid(),
+  machine_read_review: machineReadReviewSchema.optional(),
   managed_recovery: z.strictObject({
     claimer: z.string().trim().min(1), claim_epoch: z.string().min(1),
     run_id: z.uuid(), head_sha: z.string().regex(SHA),
@@ -465,16 +467,17 @@ export function createCodingMergeGateRouter({ pool,
     }
   });
   router.post('/reconcile', limiter, (req, res, next) => {
-    const authenticate = req.body?.history === undefined && req.body?.managed_recovery === undefined
+    const authenticate = req.body?.history === undefined && req.body?.managed_recovery === undefined && req.body?.machine_read_review === undefined
       ? internalAuthOrLoopback : requireInternalService;
     return authenticate(req, res, next);
   }, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
       const explicit = req.body?.managed_recovery !== undefined;
-      if (explicit && !recoveryRequest.safeParse(req.body).success) throw new TypeError('invalid managed recovery');
+      if ((explicit || req.body?.machine_read_review !== undefined) && !recoveryRequest.safeParse(req.body).success) throw new TypeError('invalid managed recovery');
       const result = await reconcileMerge({ pool, taskId: req.body?.task_id, history: req.body?.history,
-        ...(explicit && { managedDelivery: true, managedRecovery: req.body.managed_recovery }) });
+        ...(explicit && { managedDelivery: true, managedRecovery: req.body.managed_recovery }),
+        ...(req.body?.machine_read_review && {machineReadReview:req.body.machine_read_review}) });
       return res.json({ success: true, ...result });
     } catch (error) {
       const input = error instanceof TypeError;
