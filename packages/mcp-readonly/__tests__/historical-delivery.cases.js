@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { readPrivateResult } from '../src/director-management.js';
 
-export function historicalCases({ enable, replies, parent, row, rpc, call, invoke }) {
+export function historicalCases({ enable, replies, parent, row, rpc, call, invoke, failResponse }) {
   const ref = { task_id: row.id, project_id: row.project_id };
   const director_sha = 'd'.repeat(40);
   const name = 'get_task_result';
@@ -42,6 +42,7 @@ export function historicalCases({ enable, replies, parent, row, rpc, call, invok
     expect(fetch.mock.calls[1][0]).toContain('/tasks/'+row.id+'?director_project='+row.project_id);
     expect(answer.result.historical_delivery).toEqual(proof);
     expect(answer.result.ship_candidate).toBeUndefined();
+    expect(answer.task.diagnostic).toBeUndefined();
     expect(answer.result.handoff).toBeUndefined();
     const {proof_id,proof_sha256,pr_number,head_sha,merge_sha}=proof;
     expect(answer.delivery).toEqual({mode:'historical_delivery',proof_id,proof_sha256,pr_number,head_sha,merge_sha,director_sha});
@@ -75,6 +76,14 @@ export function historicalCases({ enable, replies, parent, row, rpc, call, invok
     await deny(source,{automation:{pr_number,head_sha,merge_sha,director_sha}});
     replies(parent,{...source,status:'in_progress',director_merge:{pr_number,head_sha,merge_sha}});
     await expect(readPrivateResult({request:{name,arguments:ref},completion:{}},process.env)).rejects.toThrow();
+    expect(events).toEqual([]);
+  });
+  it('已准备且读取成功但 HTTP 响应失败时不输出历史投递日志',async()=>{
+    const events=capture();
+    failResponse();
+    replies(parent,prepared());
+    const {body}=await rpc(call(name,ref)).expect(502);
+    expect(JSON.parse(body.result.content[0].text).delivery.mode).toBe('historical_delivery');
     expect(events).toEqual([]);
   });
   it('无真实部署版本不得生成历史回执',async()=>{

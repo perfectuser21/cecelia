@@ -488,4 +488,11 @@ directorGrants({ it, expect, vi, enable, rpc, call, list, replies, invoke, areaI
   projectId, taskId, area, parent, row, create, enqueue, activeMap });
 
 import { historicalCases } from './historical-delivery.cases.js';
-historicalCases({enable,replies,parent,row,rpc,call,invoke});
+historicalCases({enable,replies,parent,row,rpc,call,invoke,failResponse(){
+  const director=app;
+  app=express().use((_req,res,next)=>{
+    const writeHead=res.writeHead;
+    res.writeHead=function(_status,...rest){return writeHead.call(this,502,...rest);};
+    next();
+  },director);
+}});

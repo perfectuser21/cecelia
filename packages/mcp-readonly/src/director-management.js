@@ -43,7 +43,8 @@ export function managementTools(env, verifiedCompletion) {
       throw new Error('任务归属不符');
     }
     if (verifiedCompletion && includeMerge) {
-      if (row.payload?.director_request !== true || !row.payload.director_request_id ||
+      if (row.historical_delivery != null || Object.hasOwn(row.result ?? {}, 'historical_delivery') ||
+          row.payload?.director_request !== true || !row.payload.director_request_id ||
           Object.hasOwn(row.payload, 'director_read_policy') || row.status !== 'in_progress' ||
           row.result?.director_delivery || !row.director_merge) throw new Error('不允许机器读取');
       for (const name of ['ship_terminal', 'handoff']) {
