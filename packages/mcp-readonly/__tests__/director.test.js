@@ -486,3 +486,6 @@ it('失败配额耗尽后不再验签，新窗口恢复', async () => {
 
 directorGrants({ it, expect, vi, enable, rpc, call, list, replies, invoke, areaId,
   projectId, taskId, area, parent, row, create, enqueue, activeMap });
+
+import { historicalCases } from './historical-delivery.cases.js';
+historicalCases({enable,replies,parent,row,rpc,call,invoke});
