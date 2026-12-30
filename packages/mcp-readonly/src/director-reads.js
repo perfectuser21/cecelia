@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
 export class DirectorReadError extends Error {
@@ -188,6 +189,50 @@ function workflowResult(row) {
   return result;
 }
 
+const proofIdentity = {
+  task_id: z.uuid(), project_id: z.uuid(), proof_id: z.uuid(), proof_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  ...mergedCandidate.shape,
+};
+const historicalReceipt = z.strictObject({
+  mode: z.literal('historical_delivery'), ...proofIdentity, director_sha: sha, receipt_id: z.uuid(),
+  delivered_at: z.iso.datetime(),
+});
+const historicalProof = z.strictObject({
+  schema_version: z.literal('historical-delivery/v1'), ...proofIdentity,
+  prepared_at: z.iso.datetime(), repo: z.literal('perfectuser21/cecelia'), pr_url: z.string(), original_sha: sha,
+  paths: z.array(z.string().max(256).refine(path =>
+    path.split('/').every(part => /^[a-z0-9_-][a-z0-9._-]*$/i.test(part)))).length(7),
+  pending_criteria: z.tuple([]), receipt: historicalReceipt.optional(),
+});
+
+function historicalResult(row) {
+  const proof = historicalProof.parse(row.historical_delivery);
+  const invalid = () => { throw new Error('历史验收凭据不匹配'); };
+  if (row.task_type !== 'codex_dev' || row.executor_kind !== 'external-worker' ||
+      row.payload?.director_request !== true || Object.hasOwn(row.payload, 'director_read_policy') ||
+      row.id !== proof.task_id || row.project_id !== proof.project_id ||
+      proof.pr_url !== 'https://github.com/' + proof.repo + '/pull/' + proof.pr_number ||
+      new Set(proof.paths).size !== 7 || new Set([proof.original_sha, proof.head_sha, proof.merge_sha]).size !== 3 ||
+      Date.parse(proof.prepared_at) > Date.now() || row.director_merge != null ||
+      ['ship_candidate','ship_terminal','director_delivery','merge'].some(key => Object.hasOwn(row.result ?? {},key))) invalid();
+
+  if (row.status === 'blocked') {
+    if (row.blocked_reason !== 'managed_coding_worker_exited' || row.managed_coding_exit?.state !== 'verified_exited' ||
+        row.managed_coding_exit.candidate_registered !== false || row.managed_coding_exit.exit_code !== 1 ||
+        row.completed_at != null || row.pr_url != null || row.pr_status != null || row.pr_merged_at != null ||
+        proof.receipt || Object.keys(row.result ?? {}).join(',') !== 'coding_pathway_selection') invalid();
+    return { historical_delivery: proof, missing: ['handoff'] };
+  }
+  const r = proof.receipt;
+  if (row.status !== 'completed' || row.blocked_reason != null || row.pr_status !== 'merged' || row.pr_url !== proof.pr_url ||
+      !r || !isDeepStrictEqual(row.result?.historical_delivery, proof) ||
+      Object.keys(proofIdentity).some(key => proof[key] !== r[key]) ||
+      Date.parse(r.delivered_at) <= Date.parse(proof.prepared_at) || Date.parse(r.delivered_at) > Date.now()) invalid();
+  const handoff = verdict.parse(row.result.handoff);
+  if (handoff.task_id !== row.id || handoff.verdict !== 'PASS') invalid();
+  return { historical_delivery: proof, handoff, missing: [] };
+}
+
 function deliveryResult(row) {
   if (isFoundationWorkflow(row)) return workflowResult(row);
   const result = row.payload?.director_request_id
@@ -265,6 +310,10 @@ export function readTools({ areaId, get, project, task }) {
       async run({ project_id, task_id, automation }) {
         const row = await task(project_id, task_id, true);
         const head = sameProject(row, project_id, task_id);
+        if (row.historical_delivery != null || Object.hasOwn(row.result ?? {}, 'historical_delivery')) {
+          if (automation) throw new DirectorReadError('AUTOMATION_POLICY_RESTRICTED');
+          return { task: { ...taskHead.parse(head), phase: head.status }, result: historicalResult(row) };
+        }
         const result = deliveryResult(row);
         if (row.director_merge) {
           const merge = mergedCandidate.parse(row.director_merge);
