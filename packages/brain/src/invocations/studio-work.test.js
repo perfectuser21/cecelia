@@ -28,7 +28,7 @@ function snapshot(){
   const a=skill('activity-authoring');
   const slot={key:'draft',implementation:a.implementation,skill_content:a.content,skill_sha256:a.sha256,
     skill_name:'activity-authoring',skill_version:'1.0.0',input_schema:schema,output_schema:schema,input_mapping:{ref:'$input.ref'},
-    activity_contract:{acceptance,validation:{kind:'independent'},mutation_intent:'none'}};
+    activity_contract:{acceptance,input_schema:schema,output_schema:schema,validation:{kind:'independent'},mutation_intent:'none'}};
   const body={protocol:SKILL_INVOCATION_PROTOCOL,mode:'released',tenant_id:'default',release_id:randomUUID(),verifier:skill('run-verify'),
     runner_policy:INVOCATION_RUNNER_POLICY,target:{kind:'activity',id:randomUUID(),definition_version_id:randomUUID()},
     input,input_sha256:definitionDigest(input),output_schema:schema,output_mapping:{ref:'$activity.draft.ref'},activities:[slot]};
@@ -36,7 +36,7 @@ function snapshot(){
 }
 
 // 仅隔离数据库、HTTP 与原生进程。复用 Runner、请求生成、原生回执检查及原文读回。
-function fixture({change=()=>{},editProof=()=>{},legacy=false}={}){
+function fixture({change=()=>{},editProof=()=>{},legacy=false,copyDrift=false}={}){
   const envelope=snapshot();
   const task={id:randomUUID(),payload:{invocation:{envelope,request_key:'studio-proof',tenant_id:'default',target:envelope.target,input_sha256:envelope.input_sha256}}};
   const runId=randomUUID();
@@ -61,7 +61,7 @@ function fixture({change=()=>{},editProof=()=>{},legacy=false}={}){
       const {review,request}=context;
       let response=review?report():work();
       // 旧模板要求照抄摘要，复现真实核验回执把 64 位抄成 86 位。错误原文不能改写。
-      if(legacy||op.prompt.includes('"protocol":"skill-activity-')){
+      if(legacy||(copyDrift&&op.prompt.includes('"protocol":"skill-activity-'))){
         if(review){
           response=JSON.parse(child.prompt.split('\n\n').at(-2));
           response.identity.envelope_sha256+='c'.repeat(22);
@@ -102,14 +102,28 @@ function fixture({change=()=>{},editProof=()=>{},legacy=false}={}){
 }
 
 it('Studio 执行及独验无需模型抄身份，复用终态仍核对原始字节和同次运行',async()=>{
-  const f=fixture();
+  const f=fixture({copyDrift:true});
   const {receipt,runtime}=await f.invoke();
-  expect(receipt?.outputs).toEqual(outputs);
   expect(f.requests).toHaveLength(2);
+  expect(f.callbacks).toHaveLength(2);
+  const copied=JSON.parse(f.texts[1]).identity?.envelope_sha256;
+  expect(receipt?.outputs,'独验回传的身份摘要长度 '+(copied?.length??0)).toEqual(outputs);
   const [exec,review]=f.requests;
   expect(exec.prompt).toContain('studio-activity-work-v1');
   expect(review.prompt).toContain('studio-review-work-v1');
   expect(review.prompt).toContain(hash(f.texts[0]));
+  const parts=review.prompt.split('\n\n');
+  const subject=JSON.parse(parts.at(-1));
+  expect(subject).toMatchObject({run_id:exec.run_id,task_id:exec.task_id,claimed_result:'success',
+    execution_observation:{run_id:exec.run_id,task_id:exec.task_id,output_sha256:hash(f.texts[0])},
+    contract:{acceptance},outputs,evidence:['ledger:fact'],side_effects:[]});
+  const scope=review.prompt.slice(review.prompt.indexOf('核对原件'));
+  expect(scope).toContain('宿主组装');
+  expect(scope).toContain('claim');
+  expect(scope).toContain('identity');
+  expect(scope).toContain('缺证必须填 unknown');
+  expect(scope).toContain('conflict');
+  expect(JSON.parse(parts.at(-2)).assertions).toEqual(acceptance.map((_,i)=>({index:i+1,result:'unknown',basis:''})));
   expect(f.callbacks).toEqual(f.texts);
   expect(f.texts.map(t=>JSON.parse(t))).toEqual([work(),report()]);
   f.requests.forEach((r,i)=>expect(f.proofs.get(r.task_id)).toMatchObject({run_id:r.run_id,input_digest:hash(r.prompt),output_sha256:hash(f.texts[i])}));
@@ -136,6 +150,7 @@ it.each([
   ['核验注入断言',{change:(r,v)=>{if(v)r.assertions[0].claim='其他要求';}}],
   ['核验无依据',{change:(r,v)=>{if(v)r.assertions[0].basis='其他材料';}}],
   ['核验状态未知',{change:(r,v)=>{if(v)r.assertions[0].result='unknown';}}],
+  ['核验伪造冲突状态',{change:(r,v)=>{if(v)r.assertions[0].conflict=true;}}],
   ['核验越权',{change:(r,v)=>{if(v)r.external_effect='unknown';}}],
   ['核验内层报错',{change:(r,v)=>{if(v)r.assertions[0].error='error';}}],
   ['核验副作用',{change:(r,v)=>{if(v)r.side_effects=['write'];}}],
@@ -143,9 +158,23 @@ it.each([
   ['执行提示串单',{editProof:(p,v)=>{if(!v)p.input_digest=hash('旧请求');}}],
   ['执行交件调换',{editProof:(p,v)=>{if(!v)p.output_sha256=hash('其他输出');}}],
   ['核验指向其他子运行',{editProof:(p,v)=>{if(v)p.run_id=randomUUID();}}],
-])('%s 不能作为成功原件',async(_,options)=>{
+])('%s 不能作为成功原件',async(label,options)=>{
   const f=fixture(options);
   const result=await f.invoke();
+  expect(f.requests).toHaveLength(label.startsWith('核验')?2:1);
   expect(result.receipt).toBeNull();
   expect(result.runtime.status).toBe('needs_review');
+});
+
+it('独验缺证与冲突保留 unknown 原件，由核验明确判 fail',async()=>{
+  const f=fixture({change:(r,review)=>{
+    if(!review)return;
+    Object.assign(r,{verdict:'fail',missing:['原件读回失败'],agrees_with_claim:false});
+    Object.assign(r.assertions[0],{result:'unknown',basis:'原件不存在'});
+    Object.assign(r.assertions[1],{result:'unknown',conflict:true,basis:'两个登记不一致'});
+  }});
+  const result=await f.invoke();
+  expect(result.receipt).toBeNull();
+  expect(f.callbacks).toEqual(f.texts);
+  expect(result.runtime.activities[0].validator_verdict).toMatchObject({verdict:'fail',reason:'independent_review_failed'});
 });
