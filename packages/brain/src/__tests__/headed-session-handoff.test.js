@@ -83,6 +83,15 @@ describe('attachHeadedSession', () => {
     expect(h.headed_sessions).toHaveLength(1);
   });
 
+  it.each([undefined, 1])('跨单交接不改绑到当前任务，版本 %s', async version => {
+    const handoff = { task_id: SID, schema_version: version, next_steps: [{ kind: 'task', title: '其他任务的接棒' }] };
+    const pool = poolWithTasks([{ id: TID, status: 'completed', result: { handoff } }]);
+    const saveHandoff = vi.fn();
+    const out = await attachHeadedSession(pool, { session: session({ linkedTaskIds: [TID] }), summary: '收尾' }, { saveHandoff });
+    expect(out.unchanged).toEqual([TID]);
+    expect(saveHandoff).not.toHaveBeenCalled();
+  });
+
   it('同一会话同一摘要已并入过 → 幂等不重写', async () => {
     const existing = {
       schema_version: 1, task_id: TID, done: [], not_done: [], next_steps: [], data_sources: [], decision_refs: [],
