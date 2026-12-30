@@ -26,7 +26,7 @@ it('启动前要求匹配且受信的失败阻断 Hook', () => {
     writeFileSync(harness, `${fn}\nrequire_managed_model_hook\n`);
     const model='gpt-6.2-sol', entry={id:model,model,hidden:false,supportedReasoningEfforts:[{reasoningEffort:'high'}]};
     const run = (trust,data=[entry],nextCursor=null) => spawnSync('/bin/bash', [harness], {
-      env: { ...process.env, CODEX_BIN: cli, CODEX_HOME: root, PROJECT_ROOT: root, TEST_TRUST: trust, CODEX_MODEL:model, CODEX_REASONING_EFFORT:"high", CATALOG:JSON.stringify({data,nextCursor}) }, encoding: 'utf8', timeout: 15000,
+      env: { ...process.env, CODEX_BIN: cli, CODEX_HOME: root, PROJECT_ROOT: root, SCRIPT_DIR:dirname(filename), TEST_TRUST: trust, CODEX_MODEL:model, CODEX_REASONING_EFFORT:"high", CATALOG:JSON.stringify({data,nextCursor}) }, encoding: 'utf8', timeout: 15000,
     });
     expect(run('trusted').status).toBe(0);
     for(const data of [[],[entry,entry],[{...entry,hidden:true}],[{...entry,id:'gpt-6-astra'}],[{...entry,model:'gpt-6.1-terra'}],[{...entry,supportedReasoningEfforts:[]}]])
@@ -61,6 +61,11 @@ it.each(['现行','旧版'])('%s启动器将 Sol 强度与型号传给真实 Run
     legacy._compile(execFileSync('git',['show','ecbcd50c:packages/brain/scripts/fleet-worker/coding-poteto.cjs'],{encoding:'utf8'}),filename);
     launcher=legacy.exports;
   }
+  await fixture(async({requestFile,options,getBinding,setBinding,modelOutput})=>{
+    setBinding({...getBinding(),director_request:true,director_request_options:{},model:'gpt-6.2-sol',reasoning_effort:'high',coding_task_type:'review'});
+    expect(await launcher.launchPoteto(requestFile,options)).toBe(1);
+    expect(()=>readFileSync(modelOutput)).toThrow();
+  });
   await fixture(async({requestFile,options,getBinding,setBinding,modelOutput})=>{
     const model='gpt-6.2-sol',effort='high';
     setBinding({...getBinding(),model,reasoning_effort:effort,coding_task_type:'review'});
