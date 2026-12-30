@@ -25,7 +25,9 @@ const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修
 // 明确把开工留到主理人确认之后时，当前消息只提供上下文。
 const awaitsApproval = /(?:(?:等(?:待)?|待)|先(?:跟|与|向|和))(?:我们?|主理人)(?:确认|批准|同意)|\b(?:wait for (?:my|our) (?:approval|confirmation)|check with (?:me|us) first)\b/iu;
 const adviceOrAnswerOnly = /(?:只|仅)(?:想|要)?(?:给出?|提供|列出)?(?:建议|意见)|(?:只|仅)在(?:这[条次]|本次)?(?:答复|回复|回答)|(?:建议|意见|回复|回答)(?:即可|就好)|\b(?:(?:only|just)\s+(?:(?:give|provide|offer|list|show|share)\s+)?(?:me\s+)?(?:some\s+)?suggestions?|(?:answer|reply|response)\s+only|only\s+in\s+(?:(?:this|the|your)\s+)?(?:answer|reply|response))\b/iu;
-const repairInquiry = /[？?]$|(?:建议|意见|方案)(?=[\s，。；！？,.!?;]|$)|(?:只|仅)(?:想|需)?(?:分析|解释|排查|调查)|(?:不要|不用|不必|别|暂不|禁止)(?:直接|实际)?(?:修复|改动|修改|实施|执行|动手)/u;
+const investigationOnly = /(?:只|仅)(?:想|需)?(?:分析|解释|排查|调查|查原因)|先给我看|先(?:调查|排查)(?:一下)?(?:原因)?(?=[\s，。；！？,.!?;]|$)(?![\s，,]*(?:再|然后)(?:修复|修改))/u;
+const noExecution = /(?:不要|不用|不必|别|暂不|禁止)(?:直接|实际)?(?:修复|改动?|修改|实施|执行|动手)/u;
+const repairInquiry = /[？?]$|(?:建议|意见|方案)(?=[\s，。；！？,.!?;]|$)/u;
 const knownRepoName = /(?:^|[^-\w/])(?:perfectuser21\/zenithjoy-toonflow|toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
 const workspaceRepo = 'zenithjoy-workspace';
 const workspaceSource = 'perfectuser21/' + workspaceRepo;
@@ -149,7 +151,8 @@ export function recognizeCodingRequest(input, classification, options = {}) {
   const hasCodingSubject = hasCodingDocumentation || codingSubject.test(text);
   const coding = hasCodingSubject || knownRepo || options.repoHint || options.mapScope;
   const writeRequested = changeRequest.test(command) || directedChangeRequest.test(command);
-  const analysisOnly = awaitsApproval.test(text) || readOnly.test(text) || adviceOrAnswerOnly.test(text) || (repair != null && repairInquiry.test(text));
+  const analysisOnly = awaitsApproval.test(text) || readOnly.test(text) || adviceOrAnswerOnly.test(text)
+    || investigationOnly.test(text) || noExecution.test(text) || (repair != null && repairInquiry.test(text));
   if (!coding || ['query_status', 'create_goal'].includes(classification.type)
     || (!writeRequested && !analysisOnly && !analysisRequest.test(command) && !(knownRepo && hasCodingSubject))) return null;
 
