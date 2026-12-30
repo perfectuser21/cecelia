@@ -34,7 +34,7 @@ export function recoveryIdentity(task) {
     run_id: task.payload?.current_run_id, head_sha: task.result?.ship_candidate?.head_sha };
 }
 
-async function checkBudget(db, taskId, runId, attempt) {
+async function checkBudget(db, taskId, runId, attempt, review) {
   const authorized=await hasAuthorizedRunBudget(db,taskId,runId);
   const scope=authorized?currentRunDeferredSql('e','t',"t.payload->>'current_run_id'"):'TRUE';
   const { rows: [row] } = await db.query(`
@@ -48,7 +48,9 @@ async function checkBudget(db, taskId, runId, attempt) {
     FROM task_events e JOIN tasks t ON t.id=e.task_id WHERE e.task_id=$1 AND e.event_type IN
       ('managed_delivery_deferred','managed_delivery_rejected','managed_delivery_recovery_attempt')`, [taskId]);
   if (row.rejected) deny('REJECTED');
-  if (row.deferred >= MANAGED_DELIVERY_RETRY_LIMIT) deny('RETRY_LIMIT');
+  if (review) {
+    if (!authorized || row.deferred !== MANAGED_DELIVERY_RETRY_LIMIT) deny('REVIEW_INELIGIBLE');
+  } else if (row.deferred >= MANAGED_DELIVERY_RETRY_LIMIT) deny('RETRY_LIMIT');
   if (row.recent || !isDeepStrictEqual(row.attempts ?? [], attempt ? [attempt] : [])) deny('RETRY_PENDING');
   return row;
 }
@@ -68,7 +70,7 @@ async function checkLease(db, taskId, expected) {
   if(same.rows[0]?.same!==true)deny('LEASE_REQUIRED');
 }
 
-export async function reserveManagedDelivery(pool, task, launch, receipt, freshExit) {
+export async function reserveManagedDelivery(pool, task, launch, receipt, freshExit, review) {
   const { transaction } = await import('../execution-directory/store.js');
   return transaction(pool, async db => {
     const locked = await db.query(`
@@ -79,7 +81,7 @@ export async function reserveManagedDelivery(pool, task, launch, receipt, freshE
         AND r.context->'coding_launch'=$6 AND r.result->'managed_coding_exit'=$7 FOR UPDATE OF t,r`,
     [task.id, task.claimed_by, task.claimed_at, task.payload, task.result, launch, receipt]);
     if (locked.rowCount !== 1) deny('IDENTITY_MISMATCH');
-    const { deferred, tried } = await checkBudget(db, task.id, task.payload?.current_run_id);
+    const { deferred, tried } = await checkBudget(db, task.id, task.payload?.current_run_id, null, review);
     const retry = !freshExit || Boolean(tried);
     const identity = binding({ ...task, coding_launch: launch, workspace_resume_inspect:locked.rows[0].workspace_resume_inspect }, { allowCandidate: true });
     const candidate = task.result.ship_candidate;
@@ -91,6 +93,12 @@ export async function reserveManagedDelivery(pool, task, launch, receipt, freshE
       await checkLease(db, task.id, recoveryIdentity(task));
     }
     const attempt = { attempt_id: randomUUID(), ...recoveryIdentity(task), deferred_count: deferred, retry };
+    if (review) {
+      const {checkMachineReview}=await import('./managed-machine-review.js');
+      const reservation=await checkMachineReview(db,task,receipt,review,MANAGED_DELIVERY_RETRY_LIMIT,attempt);
+      await db.query("INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'managed_machine_read_reserved',$2,clock_timestamp())",[task.id,reservation]);
+      return {launch,receipt,attempt,identity,reservation};
+    }
     await db.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
       VALUES($1,'managed_delivery_recovery_attempt',$2,clock_timestamp())`, [task.id, attempt]);
     return { launch, receipt, attempt, identity };
@@ -110,7 +118,15 @@ export async function confirmManagedExit(pool, snapshot, inspect) {
   }
 }
 
-export async function checkManagedReservation(db, taskId, attempt) {
+export async function checkManagedReservation(db, taskId, attempt, task, snapshot) {
+  if (snapshot?.reservation) {
+    const {reservation,receipt}=snapshot;
+    await checkLease(db,taskId,attempt);
+    await checkBudget(db,taskId,attempt.run_id,null,reservation.review);
+    const {checkMachineReview}=await import('./managed-machine-review.js');
+    await checkMachineReview(db,task,receipt,reservation.review,MANAGED_DELIVERY_RETRY_LIMIT,attempt,reservation);
+    return;
+  }
   if (attempt.retry) await checkLease(db, taskId, attempt);
   await checkBudget(db, taskId, attempt.run_id, attempt);
 }

@@ -1,7 +1,7 @@
 /** 复用现有派发/回执进程；未知派发不重发，回执先核身份和结构再允许完成。 */
 import { definitionDigest, requireCondition } from '../workflow-authoring/contracts.js';
 import { assertSkillEnvelope,validateSkillReceipt,invocationPrompt,runSkillInvocation } from '../orchestrator/skill-activity-adapter.js';
-import { probeInvocationRuntime } from './resolve.js';
+import { matchesInvocationRelease, probeInvocationRuntime } from './resolve.js';
 import { startRun } from '../lib/task-run.js';
 import { normalizeCallbackStatus } from '../lib/callback-utils.js';
 import {normalizeSpan,writeSpans} from '../lib/span-ingestion.js';
@@ -27,7 +27,12 @@ export async function assertInvocationAuthority(db,inv,{probeRuntime=probeInvoca
       requireCondition(definitionDigest(selected)===definitionDigest(e.candidate_trace),'候选冻结owner已变化',409);
     }
   }else{
-    requireCondition(e.release_id&&(await (await import('../lib/release-index.js')).getReleaseGate(db,e.release_id)).deployed,'发布资格已失效',409);
+    const {getRelease,getReleaseGate}=await import('../lib/release-index.js');
+    requireCondition(e.release_id&&(await getReleaseGate(db,e.release_id)).deployed,'发布资格已失效',409);
+    if(e.verifier){
+      const release=await getRelease(db,e.release_id);
+      requireCondition(matchesInvocationRelease(release,e),'调用定义或技能与原发布清单不符',409);
+    }
   }
   const ids=e.activities.map(a=>a.implementation.skill_id).filter(Boolean);
   const active=ids.length?(await db.query("SELECT id FROM skill_registry WHERE id=ANY($1::uuid[]) AND status='active'",[ids])).rows:[];
@@ -117,7 +122,8 @@ export async function runInvocationActivities(db,task,runId,options={}){
     await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'invocation_runner_event',$2::jsonb)",[task.id,JSON.stringify({actor:'shared-runner',request_key:inv.request_key,target:inv.target,...event})]);
     await options.onEvent?.(event);
   };
-  const result=await runSkillInvocation(inv.envelope,task.id,runId,{...options,onEvent});
+  const validator=options.executeSkill?.independentReview??options.validator;
+  const result=await runSkillInvocation(inv.envelope,task.id,runId,{...options,validator,onEvent});
   await db.query("INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'invocation_runner_finalized',$2::jsonb)",[task.id,JSON.stringify({actor:'shared-runner',run_id:runId,tenant_id:inv.tenant_id,request_key:inv.request_key,target:inv.target,
     input_sha256:inv.input_sha256,envelope_sha256:inv.envelope.envelope_sha256,status:result.runtime.status,receipt_sha256:result.receipt?definitionDigest(result.receipt):null,runtime:result.runtime})]);
   return result;

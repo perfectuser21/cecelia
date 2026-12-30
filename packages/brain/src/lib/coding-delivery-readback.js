@@ -53,5 +53,33 @@ export async function checkCodingDelivery(task, pr, read = readGitHub, verifiedB
     || !Array.isArray(checks) || checks.some(check => !check?.bucket)) return 'pr_upstream_unavailable';
   if (commit.base !== verifiedBase || !['identical','ahead'].includes(comparison.status)
     || comparison.ancestor !== merge) return 'pr_identity_mismatch';
-  return checksPass(checks) ? true : 'pr_evidence_pending';
+  if (!checksPass(checks)) return 'pr_evidence_pending';
+  if (native && task.status === 'in_progress' && task.payload.delivery_scope !== 'pr_only'
+    && !await verifyActionRuns(task, native, merge, read)) return 'pr_evidence_pending';
+  return true;
+}
+
+// 原负责人交付读回若引用 Actions，核对运行原件；候选独验可能早于合并。
+async function verifyActionRuns(task, delivery, merge, read) {
+  const endpoints = new Set();
+  for (const item of task.result.evidence) {
+    if (item?.head_sha !== delivery.head_sha || item.base_sha !== delivery.base
+      || item.verifier !== delivery.actor || typeof item.path !== 'string') continue;
+    const url = URL.parse(item.path);
+    if (!url || !['github.com','www.github.com','api.github.com'].includes(url.hostname)) continue;
+    const path = url.hostname === 'api.github.com' ? url.pathname.replace(/^\/repos\//, '/') : url.pathname;
+    if (!/^\/[^/]+\/[^/]+\/actions\/runs(?:\/|$)/i.test(path)) continue;
+    const link = /^\/([^/]+\/[^/]+)\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?(?:\/job\/[1-9]\d*)?\/?$/i.exec(path);
+    if (!link || link[1].toLowerCase() !== delivery.repo.toLowerCase()) return false;
+    const [, , id, attempt] = link;
+    const endpoint = `repos/${delivery.repo}/actions/runs/${id}` + (attempt ? '/attempts/'+attempt : '');
+    if (endpoints.has(endpoint)) continue;
+    endpoints.add(endpoint);
+    const receipt = await read(['api', endpoint, '--jq',
+      '{id,repository:{full_name:.repository.full_name},head_sha,status,conclusion,run_attempt}']);
+    if (String(receipt?.id) !== id || (attempt && String(receipt.run_attempt) !== attempt)
+      || receipt.repository?.full_name !== delivery.repo || receipt.head_sha !== merge
+      || receipt.status !== 'completed' || receipt.conclusion !== 'success') return false;
+  }
+  return true;
 }

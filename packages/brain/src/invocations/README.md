@@ -8,6 +8,8 @@
 
 Runner 检查输入/输出 schema，并执行独立 Validator。只有固定合同显式声明 `validation.kind: schema` 时，结构检查足以验收；其他质量标准缺独立 Validator 时为 unknown/needs_review。执行者或 Commander 的 verdict 字段不能替代检查。Commander 来自固定中心 Skill，只观察、答复、纠偏或中止；恢复最多一次，指导进入下一回合，预算沿用公共 Runner 剩余时间。
 
+中央管理定义显式声明 `validation.kind: independent` 时，登记和调用都要从同一提交冻结 `run-verify`。正式派发时按原发布 ID 重核目标、执行和核验组件。每一项执行后，既有子任务入口再启动一个独立核验任务。核验使用单独的身份和运行记录，必须读回各项验收依据及无副作用的终态。核验不会增加 Workflow 中的 Activity 数。缺证或结果不确定时保留待核状态，不会自动发布。001 的登记写入仍走原生事务。
+
 服务端 `skill-invocation-runner-v1` 策略在建快照时固定：每 Activity 300 秒、5 秒心跳，done→next，其他状态→pause，无自动重试。缺策略、合同、schema 或验收标准的旧快照直接 needs_review。该入口仍只允许无资源绑定、无外部写入的纯 Skill；没有把账号、设备或发送授权迁入此入口。
 
-所有事件保存 tenant、request_key、目标、输入和 envelope 摘要。父任务成功回调必须匹配公共 Runner 签发的终态 receipt 摘要；schema 正确的整包 Agent 自述也不能绕过此证明。独立 Validator 未配置与现役 Bridge 无停止 RPC 是明确限制，不能作为已完成质量验收或已停止执行报告。
+所有事件保存 tenant、request_key、目标、输入和 envelope 摘要。父任务成功回调必须匹配公共 Runner 签发的终态 receipt 摘要；schema 正确的整包 Agent 自述也不能绕过此证明。现役 Bridge 无停止 RPC，未确认停止时保留未知状态。
