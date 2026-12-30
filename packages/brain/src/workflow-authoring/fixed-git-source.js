@@ -197,6 +197,18 @@ export async function readFixedGitFile(source, options={}) {
   return bytes===null?null:bytes.toString('utf8');
 }
 
+export async function readManagementFile(source,options={}){
+  if(source.repo!==CENTRAL_REPO||!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/(?:workflow\.json|SKILL\.md)$/.test(source.path))
+    fail('中央管理文件路径无效');
+  const bytes=await readGitFile(source,options,true);
+  return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+}
+
+export async function readInvocationFile(source,options={}){
+  if(source.repo===CENTRAL_REPO)return readManagementFile(source,options);
+  return (await readFixedImplementationBinding({...source,kind:'skill'},options)).content;
+}
+
 /** 声明身份留在绑定中，解析身份仅来自业务固定提交的锁和中央固定提交的目录。 */
 export async function readFixedImplementationBinding(binding, options={}) {
   if(binding.repo===CENTRAL_REPO){

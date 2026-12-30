@@ -1,11 +1,13 @@
 import { FREEZE_PROTOCOL, prepareDefinitionFreeze } from './freeze.js';
 import { definitionDigest } from './contracts.js';
 import { createFixedGitReadSession } from './fixed-git-source.js';
+import { CENTRAL_REPO } from '../lib/central-workflow-bundle.js';
+import { managementPathMatches } from './management-source.js';
 const KEYS=/^[a-z][a-z0-9_.-]{0,99}$/;
 const fail=message=>{throw Object.assign(new Error(message),{code:'IMPLEMENTATION_CI_AUTHORING_SOURCE_INVALID',status:409});};
 export function validateAuthoringAdapterConfig(config){
   return config?.definition_protocol===FREEZE_PROTOCOL
-    && ['perfectuser21/cecelia','perfectuser21/zenithjoy-workspace'].includes(config.source_repo)
+    && ['perfectuser21/cecelia','perfectuser21/zenithjoy-workspace',CENTRAL_REPO].includes(config.source_repo)
     && Object.keys(config).sort().join(',')==='definition_protocol,source_repo,workflow_keys'
     && Array.isArray(config.workflow_keys)&&config.workflow_keys.length>0&&config.workflow_keys.length<=100
     && config.workflow_keys.every(key=>KEYS.test(key))&&new Set(config.workflow_keys).size===config.workflow_keys.length;
@@ -22,7 +24,8 @@ export function checkAuthoringSnapshot(config,definitions,canonical,query,gap){
       gap('authoring_definition_missing',{key});continue;
     }
     const row=versions[0],source=row.payload.contract?.source;
-    if(row.payload.registration_protocol!==FREEZE_PROTOCOL||row.source_repo!==config.source_repo||row.source_commit!==query.revision||row.source_path!==source?.ref
+    if((config.source_repo===CENTRAL_REPO&&!managementPathMatches(key,row.source_path))
+      ||row.payload.registration_protocol!==FREEZE_PROTOCOL||row.source_repo!==config.source_repo||row.source_commit!==query.revision||row.source_path!==source?.ref
       ||source?.repo!==row.source_repo||source?.revision!==row.source_commit||owner.source_repo!==row.source_repo||owner.source_path!==row.source_path
       ||row.payload.contract?.capability_id!==owner.capability_id||row.payload.contract?.key!==key)gap('authoring_definition_source_mismatch',{key});
   }
