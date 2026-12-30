@@ -3,10 +3,14 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTask } from '../../actions.js';
 import router from '../actions.js';
+import { handleCodingChat } from '../coding-intent-auth.js';
 
 vi.mock('../../db.js', () => ({ default: { query: vi.fn(async () => ({ rows: [] })) } }));
 vi.mock('../../work-routing-store.js', () => ({
-  loadRepositoryFacts: vi.fn(async () => [{ repo: 'zenithjoy-toonflow', aliases: ['toonflow'], path: '' }]),
+  loadRepositoryFacts: vi.fn(async () => [
+    { repo: 'zenithjoy-toonflow', aliases: ['toonflow'], path: '' },
+    { repo: 'cecelia', aliases: ['perfectuser21/cecelia'], path: '' },
+  ]),
 }));
 vi.mock('../../actions.js', async (importOriginal) => ({
   ...await importOriginal(),
@@ -55,6 +59,30 @@ describe('自然语言编码任务 HTTP 鉴权', () => {
     expect(executed.body.executed.result.tasks[0].id).toBe(task.id);
     expect(legacy.body.tasksCreated[0].id).toBe(task.id);
     expect(new Set(createTask.mock.calls.map(([value]) => value.source_id)).size).toBe(1);
+  });
+
+  it.each(['只查原因', '不要执行', '先调查', '先给我看，不要直接修改', '先给我看', '不要直接修改', '先调查一下'])(
+    '已鉴权的写入口和聊天均遵守「%s」', async (limit) => {
+      const prompt = '在仓库 perfectuser21/cecelia 修复 DEFINITION.md ' + limit;
+      for (const path of endpoints) {
+        const response = await post(path, { input: prompt, options: { mapScope: ['F1'] } })
+          .set('X-Internal-Token', fixtureCredential);
+        expect(response.status).toBe(200);
+        expect(response.body.codingIntake.status).toBe('read_only');
+        expect(response.body.codingIntake.missingContext).toContain('write_authorization');
+      }
+      const chat = await handleCodingChat({ headers: { 'x-internal-token': fixtureCredential } }, input + limit);
+      expect(chat.codingIntake.status).toBe('read_only');
+      expect(createTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['', '先调查再修复', '先调查，再修复'])('明确授权修复并提供范围时允许派发 %s', async (suffix) => {
+    const prompt = '在仓库 perfectuser21/cecelia 修复 DEFINITION.md ' + suffix;
+    const response = await post('/intent/execute', { input: prompt.trim(), options: { mapScope: ['F1'] } })
+      .set('X-Internal-Token', fixtureCredential);
+    expect(response.body.codingIntake.status).toBe('accepted');
+    expect(createTask.mock.calls[0][0]).toMatchObject({ task_type: 'codex_dev', mutation_intent: 'write' });
   });
 
   it('预览、只读、缺少仓库和普通问题继续响应，无任务写入', async () => {

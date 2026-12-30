@@ -12,7 +12,8 @@ vi.mock('../../capture-inbox.js', () => ({ pushCaptureAtom: vi.fn(async () => nu
 const applyHandoffBriefDeltaMock = vi.fn(async () => null);
 vi.mock('../project-brief-apply.js', () => ({ applyHandoffBriefDelta: (...args) => applyHandoffBriefDeltaMock(...args) }));
 
-import { normalizeNextSteps, materializeNextSteps, ensureHandoffOnComplete, relayOnComplete } from '../relay-baton.js';
+import { afterTerminalTransition } from '../task-terminal.js';
+import { normalizeNextSteps, materializeNextSteps, ensureHandoffOnComplete, relayOnComplete, prepareHandoffForWrite } from '../relay-baton.js';
 
 const ROOT = '11111111-1111-4111-8111-111111111111';
 const SELF = '33333333-3333-4333-8333-333333333333';
@@ -133,6 +134,34 @@ describe('ensureHandoffOnComplete', () => {
     expect(r.handoff.synthesized).toBe(true);
     expect(r.handoff.session_id).toBe('s9');
     expect(pool.query.mock.calls.some(([sql]) => /UPDATE tasks/.test(sql) && /handoff_log/.test(sql))).toBe(true);
+  });
+});
+
+describe('终态保留原交接', () => {
+  it.each([
+    ['无版本', {}],
+    ['版本无效', { schema_version: 'unknown' }],
+    ['指向另一任务', { schema_version: 1, task_id: ROOT }],
+  ])('%s的交接只留痕，不覆盖结论或触发动作', async (_, identity) => {
+    applyHandoffBriefDeltaMock.mockClear();
+    const task = { id: SELF, status: 'completed', task_type: 'dev', executor_kind: 'headed-session' };
+    const { handoff } = prepareHandoffForWrite(task, {
+      task_id: SELF, ...identity, verdict: 'FAIL', done: ['已核对候选'], not_done: ['线上未确认'],
+      artifacts: { pr_urls: ['https://github.com/perfectuser21/cecelia/pull/7597'] },
+      next_steps: [{ kind: 'decision', title: '扩大范围' }, { kind: 'task', title: '继续执行' }],
+      brief_delta: { status: '未经核实的结论' },
+    });
+    task.result = { handoff };
+    const pool = { query: vi.fn(async (sql, params) => {
+      if (sql.includes('SELECT id, title, status')) return { rows: [task] };
+      if (sql.includes('handoff_log')) task.result.handoff = JSON.parse(params[1]);
+      return { rows: [], rowCount: 1 };
+    }) };
+    const result = await afterTerminalTransition(pool, SELF, task.status);
+    expect(task.result.handoff).toEqual(handoff);
+    expect(result.relayed).toBe(false);
+    expect(pool.query).toHaveBeenCalledTimes(1);
+    expect(applyHandoffBriefDeltaMock).not.toHaveBeenCalled();
   });
 });
 
