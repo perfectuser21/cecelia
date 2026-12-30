@@ -227,7 +227,6 @@ async function codingRequest(db, request, grant, context) {
 
 export function directorCodingRoutingRequest(request, grant, context, directorScope = null) {
   const depends_on = [...new Set(request.depends_on ?? [])];
-  const review = request.coding_task_type === 'review';
   const resolved = directorScope ?? {
     status: 'serial', gap: 'request_binding_missing', map_node: grant.coding.map_node,
     resolver: 'director-exact-scope-v1',
@@ -238,8 +237,8 @@ export function directorCodingRoutingRequest(request, grant, context, directorSc
     requested_task_type: 'codex_dev', declared_change_kind: 'capability_change', mutation_intent: 'write',
     repo_hint: 'https://github.com/perfectuser21/cecelia', map_scope_hint: [resolved.map_node],
     metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on,
-      model: request.model ?? context.defaultModel ?? (review ? 'gpt-6.2-sol' : 'gpt-6.1-terra'),
-      reasoning_effort: request.reasoning_effort ?? context.defaultEffort ?? (review ? 'high' : 'medium'),
+      model: request.model ?? context.defaultModel ?? 'gpt-6.1-terra',
+      reasoning_effort: request.reasoning_effort ?? context.defaultEffort ?? 'medium',
       coding_task_type: request.coding_task_type ?? 'general',
       director_request_options: Object.fromEntries(['model', 'reasoning_effort', 'coding_task_type']
         .filter(key => request[key] !== undefined).map(key => [key, request[key]])),
