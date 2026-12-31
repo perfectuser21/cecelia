@@ -34,14 +34,26 @@ function checkArgs(args,mode){
  need(args&&Object.keys(args).length===required.length&&required.every(k=>Object.hasOwn(args,k)&&typeof args[k]==='string'
   &&args[k].length<=2048&&args[k].trim()===args[k]&&(k==='review'||args[k])));
 }
+// 只允许本次调用经过的固定阶段进入提示，不转发内部异常、参数或原件。
+const diagnostics=new Map([
+ ['ownership','执行权或运行版本未确认'],['instance','实例顺序或请求不符'],
+ ['delivery','主线程交件未确认'],['binding','独立读回线程绑定未确认'],
+ ['reread','独立重读交件未确认'],['query','未确认有效的独立查询'],
+ ['report','独立核验报告缺失或不符'],['completion','独立读回线程未完成'],
+ ['originals','原件变化或无法读取'],['source','受管来源读回未确认'],
+ ['host','宿主核验未确认'],['ledger','动作账回执未确认']
+]);
 export async function toolResponse(verification,threadId,params){
+ let stage;
  try{
   need(threadId&&threadId===params?.threadId&&params.tool===name&&params.namespace==null);
   checkArgs(params.arguments,verification.mode);
-  const receipt=await verification.call(params.arguments);
+  const receipt=await verification.call(params.arguments,key=>{stage=key;});
   return {success:true,contentItems:[{type:'inputText',text:JSON.stringify(receipt)}]};
  }catch{
-  return {success:false,contentItems:[{type:'inputText',text:'核验未通过。请核实当前实例及独立原件，停止依赖动作。'}]};
+  const reason=verification?.mode==='managed'&&diagnostics.get(stage);
+  const text=reason?'核验未通过。'+reason+'，停止依赖动作。':'核验未通过。请核实当前实例及独立原件，停止依赖动作。';
+  return {success:false,contentItems:[{type:'inputText',text}]};
  }
 }
 
@@ -109,13 +121,15 @@ export async function verificationSession({plan,run,store,verify,agentRoot,chann
   for(const h of receipt.refs){need(!restoredRefs.has(h));restoredRefs.add(h);}
   receipts.set(key,receipt);
  }
- async function call(args){
+ async function call(args,stage=()=>{}){
   checkArgs(args,mode);
   args={...args};
   need(!busy&&Date.now()<run.deadline_ms);
   busy=true;
   try{
+   stage('ownership');
    await verify();
+   stage('instance');
    const key=args.instance_key,request_sha256=digest(args);
    const previous=receipts.get(key);
    if(previous){
@@ -123,22 +137,29 @@ export async function verificationSession({plan,run,store,verify,agentRoot,chann
     return {instance_key:key,verdict:'PASS',evidence_sha256:previous.evidence_sha256};
    }
    need(instances[receipts.size]?.key===key);
-   const observations=managed?observer.take(key):null;
+   stage('delivery');
+   const observations=managed?observer.take(key,stage):null;
    const source=digest(observations);
    if(!pending){
     const prior=[...receipts.values()].map(r=>r.refs);
+    stage('source');
     const packet=managed?await agentRoot.phaseReadback(key,run.deadline_ms,{...observations,definition_sha256:run.definition_sha256}):undefined;
     const pointers=managed?packet.object.refs:args;
     const refs=fields.slice(1).map(k=>pointers[k]).filter(Boolean).map(ref=>digest(ref));
+    stage('ownership');
     if(managed)await verify();
+    stage('host');
     const evidence_sha256=await requestVerification(args,prior,run.deadline_ms,channel,packet);
     // 宿主已推进实例。此处只缓存本次摘要，动作账确认之前不能推进主线程。
     pending={source,result:{instance_key:key,verdict:'PASS',evidence_sha256,request_sha256,refs}};
    }
+   stage('originals');
    const {result}=pending;
    need(result.instance_key===key&&result.request_sha256===request_sha256&&pending.source===source);
+   stage('ownership');
    await verify();
    need(Date.now()<run.deadline_ms);
+   stage('ledger');
    const id=identity(key);
    const row=await store.lookup(id);
    if(row){

@@ -140,9 +140,16 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
     else for(const phase of phases.values())phase.delivery=undefined;
    }
   },
-  take(key){
+  take(key,stage=()=>{}){
    const phase=phases.get(key),child=phase?.child;
+   if(!phase?.delivery)stage('delivery');
+   else if(!child)stage('binding');
+   else if(!child.report){
+    if(!phase.files.every((f,i)=>child.reads.get(f)===phase.delivery.checks[i]))stage('reread');
+    else stage(child.queries.size?'report':'query');
+   }else if(!child.finished)stage('completion');
    need(phase?.delivery&&child?.finished&&child.report);
+   stage('originals');
    const {row,file}=child.report;
    need(phase.files.every((f,i)=>original(workspace,f).hash===row.checks[i])&&original(workspace,file).hash===row.proof);
    return {delivery:phase.delivery,readback:row};

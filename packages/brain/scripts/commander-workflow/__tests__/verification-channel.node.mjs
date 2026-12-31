@@ -31,6 +31,7 @@ async function scenario(t,agentRoot,verify=async()=>{}){
    assert.equal(++count,1);
    if(${!!agentRoot}){
     assert.equal(refs,undefined);
+    if(packet.readback.source==='invalid')return {verdict:'FAIL',reason:'/private/evidence/secret.json'};
     assert.equal(packet.readback.source,'private-upstream');
     assert.deepEqual({instance_key:key,...packet.object.refs},${JSON.stringify(args)});
    }else assert.deepEqual({instance_key:key,...refs},${JSON.stringify(args)});
@@ -93,8 +94,8 @@ function phaseMessages(launch,variant=''){
  }
  const facts={phase:'final',files,verdict:'PASS'};
  cmd(threadId,'read1','/bin/cat '+files[0],data);
- event(threadId,{type:'agentMessage',id:'parent',text:'PHASE_FACTS '+JSON.stringify(facts)});
- event(threadId,{type:'subAgentActivity',id:'bind',kind:'started',agentPath:'/root/final_readback',agentThreadId:child});
+ if(variant!=='missing-parent')event(threadId,{type:'agentMessage',id:'parent',text:'PHASE_FACTS '+JSON.stringify(facts)});
+ if(variant!=='unbound')event(threadId,{type:'subAgentActivity',id:'bind',kind:'started',agentPath:'/root/final_readback',agentThreadId:child});
  if(variant!=='missing-read')cmd(child,'read2','/bin/cat '+files[0],data);
  cmd(child,'query',variant==='print'?'echo sample':'psql -X -A -t -q -c "SELECT value FROM facts WHERE id=42"','sample');
  fs.writeFileSync(proof,JSON.stringify({task_id:'${launch.taskId}',run_id:'${launch.runId}',phase:'final',verdict:'PASS',
@@ -144,13 +145,45 @@ test('受管宿主未授权或缺少读回时不允许结单',async t=>{
  assert.equal(saved.size,0);
 });
 
-test('打印假查询、查询摘要不符、未重读交件或未完成的子线程均不能取证',async t=>{
- for(const variant of ['print','different','missing-read','unfinished']){
-  let calls=0;
-  const {launch}=await scenario(t,{async phaseReadback(){calls++;}});
-  await assert.rejects(runCodexWorkflowParent(launch,nativeFixture(phaseMessages(launch,variant)+request({instance_key:'final'}))),/verification_required/);
-  assert.equal(calls,0);
- }
+async function rejectedStage(launch,native,expected){
+ await assert.rejects(runCodexWorkflowParent(launch,native),/verification_required/);
+ const {result}=JSON.parse(fs.readFileSync(path.join(native.invocations[0].options.cwd,'tool-response.json')));
+ assert.equal(result.success,false);
+ assert.match(result.contentItems[0].text,expected);
+ assert.match(result.contentItems[0].text,/停止依赖动作/);
+ assert.doesNotMatch(JSON.stringify(result),/evidence|private|order-ref|SELECT|\/|Error|[a-f0-9]{64}/);
+}
+
+for(const [variant,expected] of [
+ ['missing-parent',/主线程交件/],['unbound',/独立读回线程绑定/],['missing-read',/独立重读交件/],
+ ['print',/独立查询/],['different',/独立核验报告/],['unfinished',/独立读回线程未完成/],
+ ['changed',/原件变化或无法读取/],['removed',/原件变化或无法读取/]
+])test('受管核验不放行且仅提示失败阶段 '+variant,async t=>{
+ let calls=0;
+ const {launch,saved}=await scenario(t,{async phaseReadback(){calls++;}},()=>{
+  // 核验调用已到达，确保改动发生在独立报告完成之后。
+  const cwd=native.invocations[0].options.cwd;
+  if(variant==='changed')fs.appendFileSync(path.join(cwd,'evidence/one.json'),' ');
+  if(variant==='removed')fs.unlinkSync(path.join(cwd,'evidence/proof.json'));
+ });
+ const native=nativeFixture(phaseMessages(launch,variant)+request({instance_key:'final'}));
+ await rejectedStage(launch,native,expected);
+ assert.equal(calls,0);
+ assert.equal(saved.size,0);
+});
+
+for(const [failure,expected] of [
+ ['source',/受管来源/],['host',/宿主核验/],['ledger',/动作账/],['ownership',/执行权/]
+])test('受管核验不暴露内部异常 '+failure,async t=>{
+ const fail=()=>{throw Error('/private/evidence/secret.json');};
+ const {instance_key,...refs}=args;
+ const {launch,saved,store}=await scenario(t,{async phaseReadback(){
+  if(failure==='source')fail();
+  return {object:{refs},readback:{source:failure==='host'?'invalid':'private-upstream'}};
+ }},failure==='ownership'?fail:undefined);
+ if(failure==='ledger')store.settle=fail;
+ await rejectedStage(launch,nativeFixture(phaseMessages(launch)+request({instance_key:'final'})),expected);
+ assert.equal(saved.size,0);
 });
 
 test('核验后校验瞬时失败，仅同一请求可以接续落账，未落账不能完成',async t=>{
