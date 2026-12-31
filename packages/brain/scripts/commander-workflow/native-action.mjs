@@ -33,7 +33,7 @@ function startsWithUnboundRequire(file,bytes) {
   try {
     if(ext==='.js'){
       const pkg=findPackageJSON(pathToFileURL(file));
-      if(!pkg||JSON.parse(readBytes(pkg,1024*1024,false)).type!=='module')return false;
+      if(!pkg||JSON.parse(new TextDecoder().decode(readBytes(pkg,1024*1024,false))).type!=='module')return false;
     }
     const {body}=parse(bytes.toString(),{ecmaVersion:'latest',sourceType:'module'});
     if(body.some(n=>n.type==='ImportDeclaration'||n.type.startsWith('Export')||
