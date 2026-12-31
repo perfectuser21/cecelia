@@ -23,18 +23,16 @@ const taskPrefix = /^(?:帮我)?(?:创建|记录|记一个|记个|新建|添加)
 const analysisRequest = /^(?:(?:请|帮我|我想)\s*)?(?:先|只|只想|仅)?(?:看|查|分析|了解|调研|评估|解释|如何|怎么|为什么|investigate\b|analyze\b|review\b|how\b|why\b)/iu;
 const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修?改|动|提交|写|派)|别(?:修?改|动|提交|写|派)|不(?:修改|改代码|写代码)|read.only|do not (?:change|modify|write)|don.t (?:change|modify|write))/iu;
 // 仅豁免独立、明确的免等待陈述。疑问、双重否定和其他分句中的限制仍须保留。
-const approvalRequest = /(?:等(?:待)?|待|先(?:跟|与|向|和))(?:我们?|主理人)的?(?:确认|批准|同意|拍板)|先问过?(?:我们?|主理人)/u;
-const approvalCondition = /(?:未经|必须经)(?:我们?|主理人)的?(?:确认|批准|同意|拍板)|先让(?:我们?|主理人)(?:看|过目|审核|确认)/u;
+const waivedWait = /^(?:不用|不要|无需|不需要|不必)再?(?:(?:等(?:待)?|先(?:跟|与|向|和))?(?:我们?|主理人|用户)的?(?:确认|批准|同意|拍板|许可|点头|授权)|先问过?(?:我们?|主理人|用户))$/u;
+const approvalRequest = /(?:等(?:待)?|待|先(?:跟|与|向|和)|经(?:过)?|须|需|要|不用|不必|由|得到|获得|取得|征得|没有|请|让)(?:我们?|主理人|用户)的?(?:确认|批准|同意|拍板|许可|点头|授权)/u;
+const priorReview = /先(?:问过?(?:我们?|主理人|用户)|让(?:我们?|主理人|用户)(?:看|过目|审核))|(?:确认|批准|同意|许可|授权)(?:之?后|才)(?:才能?|再|方可|能)?(?:动手|执行|修复|修改|改)/u;
 const englishApproval = /\b(?:wait for (?:my|our) (?:approval|confirmation)|check with (?:me|us) first)\b/iu;
 
 function awaitsApproval(text) {
-  if (approvalCondition.test(text) || englishApproval.test(text)) return true;
+  if (englishApproval.test(text)) return true;
   return text.split(/[，,。；;！!\n]/u).some(clause => {
-    const statement = clause.trim();
-    const request = approvalRequest.exec(statement);
-    if (!request) return false;
-    const waiver = /^(?:不用|不要|无需|不需要|不必)再?(.+)$/u.exec(statement);
-    return waiver?.[1] !== request[0];
+    const statement = clause.replace(/\s+/gu, '');
+    return !waivedWait.test(statement) && (approvalRequest.test(statement) || priorReview.test(statement));
   });
 }
 
@@ -42,7 +40,7 @@ const adviceOrAnswerOnly = /(?:只|仅)(?:想|要)?(?:给出?|提供|列出)?(?:
 const investigationOnly = /(?:只|仅)(?:想|需|要)?(?:分析|解释|排查|调查|查|看)|先给我看/u;
 const investigationFirst = /先(?:调查|排查)/u;
 const thenRepair = /(?:再|然后)\s*(?:修复|修改)/u;
-const noExecution = /(?:不要|不用|不必|别|暂不|禁止)(?:直接|实际)?(?:修复|改动?|修改|实施|执行|动手)/u;
+const noExecution = /(?:不要|不用|不必|别|暂不|禁止|不能|不得)(?:直接|实际)?(?:修复|改动?|修改|实施|执行|动手)/u;
 const repairInquiry = /[？?]$|(?:建议|意见|方案)(?=[\s，。；！？,.!?;]|$)/u;
 const knownRepoName = /(?:^|[^-\w/])(?:perfectuser21\/zenithjoy-toonflow|toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
 const workspaceRepo = 'zenithjoy-workspace';
@@ -169,7 +167,7 @@ export function recognizeCodingRequest(input, classification, options = {}) {
   const writeRequested = changeRequest.test(command) || directedChangeRequest.test(command);
   const first = investigationFirst.exec(text);
   const analysisOnly = awaitsApproval(text) || readOnly.test(text) || adviceOrAnswerOnly.test(text)
-    || investigationOnly.test(text) || noExecution.test(text) || (repair != null && repairInquiry.test(text))
+    || investigationOnly.test(text) || noExecution.test(text.replace(/\s+/gu, '')) || (repair != null && repairInquiry.test(text))
     || (first !== null && !thenRepair.test(text.slice(first.index)));
   if (!coding || ['query_status', 'create_goal'].includes(classification.type)
     || (!writeRequested && !analysisOnly && !analysisRequest.test(command) && !(knownRepo && hasCodingSubject))) return null;
