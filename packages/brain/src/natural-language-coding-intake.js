@@ -24,15 +24,22 @@ const analysisRequest = /^(?:(?:请|帮我|我想)\s*)?(?:先|只|只想|仅)?(?
 const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修?改|动|提交|写|派)|别(?:修?改|动|提交|写|派)|不(?:修改|改代码|写代码)|read.only|do not (?:change|modify|write)|don.t (?:change|modify|write))/iu;
 // 仅豁免独立、明确的免等待陈述。疑问、双重否定和其他分句中的限制仍须保留。
 const waivedWait = /^(?:不用|不要|无需|不需要|不必)再?(?:(?:等(?:待)?|先(?:跟|与|向|和))?(?:我们?|主理人|用户)的?(?:确认|批准|同意|拍板|许可|点头|授权)|先问过?(?:我们?|主理人|用户))$/u;
-const approvalRequest = /(?:等(?:待)?|待|先(?:跟|与|向|和)|经(?:过)?|须|需|要|不用|不必|由|得到|获得|取得|征得|没有|请|让)(?:我们?|主理人|用户)的?(?:确认|批准|同意|拍板|许可|点头|授权)/u;
-const priorReview = /先(?:问过?(?:我们?|主理人|用户)|让(?:我们?|主理人|用户)(?:看|过目|审核))|(?:确认|批准|同意|许可|授权)(?:之?后|才)(?:才能?|再|方可|能)?(?:动手|执行|修复|修改|改)/u;
+const approvalRequest = /(?:等待?|待|先(?:跟|与|向|和)|经(?:过)?|须|需|要|不用|不必|由|得到|获得|取得|征得|没有|请|让)(?:我们?|主理人)的?(?:确认|批准|同意|拍板|许可|点头|授权)|先(?:问过?(?:我们?|主理人)|让(?:我们?|主理人)(?:看|过目|审核))/u;
+// 第三人称的“用户授权”和“不能修改”也常出现在待修复功能的描述里。
+const instructionLead = /^(?:但是?|不过|并且?|且)?(?:请|你)?(?:仍|还|务必|暂时|现在|开工前|动手前|修改前)?/u;
+const userApproval = /^(?:必须|须|需要?|要|得|未|没有)?先?(?:等待?|待|请|让|由|问过?|经过?|征得|获得|取得)?用户的?(?:确认|批准|同意|拍板|许可|点头|授权|看过|过目|审核)(?!的)/u;
+const afterReview = /^(?:确认|批准|同意|许可|授权)(?:之?后|才)(?:才能?|再|方可|能)?(?:动手|执行|修复|修改|改)/u;
+const forbidExecution = /^(?:绝对|先)?(?:不能|不得)(?:直接|实际)?(?:修复|改动?|修改|实施|执行|动手)/u;
 const englishApproval = /\b(?:wait for (?:my|our) (?:approval|confirmation)|check with (?:me|us) first)\b/iu;
 
 function awaitsApproval(text) {
   if (englishApproval.test(text)) return true;
   return text.split(/[，,。；;！!\n]/u).some(clause => {
     const statement = clause.replace(/\s+/gu, '');
-    return !waivedWait.test(statement) && (approvalRequest.test(statement) || priorReview.test(statement));
+    const instruction = statement.replace(instructionLead, '');
+    if (waivedWait.test(instruction)) return false;
+    return approvalRequest.test(statement) || userApproval.test(instruction)
+      || afterReview.test(instruction) || forbidExecution.test(instruction);
   });
 }
 
@@ -40,7 +47,7 @@ const adviceOrAnswerOnly = /(?:只|仅)(?:想|要)?(?:给出?|提供|列出)?(?:
 const investigationOnly = /(?:只|仅)(?:想|需|要)?(?:分析|解释|排查|调查|查|看)|先给我看/u;
 const investigationFirst = /先(?:调查|排查)/u;
 const thenRepair = /(?:再|然后)\s*(?:修复|修改)/u;
-const noExecution = /(?:不要|不用|不必|别|暂不|禁止|不能|不得)(?:直接|实际)?(?:修复|改动?|修改|实施|执行|动手)/u;
+const noExecution = /(?:不要|不用|不必|别|暂不|禁止)(?:直接|实际)?(?:修复|改动?|修改|实施|执行|动手)/u;
 const repairInquiry = /[？?]$|(?:建议|意见|方案)(?=[\s，。；！？,.!?;]|$)/u;
 const knownRepoName = /(?:^|[^-\w/])(?:perfectuser21\/zenithjoy-toonflow|toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
 const workspaceRepo = 'zenithjoy-workspace';
