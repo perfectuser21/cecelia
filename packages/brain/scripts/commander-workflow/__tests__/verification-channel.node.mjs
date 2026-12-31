@@ -103,8 +103,6 @@ function phaseMessages(launch,variant=''){
  event(child,{type:'fileChange',id:'proof',status:'completed',changes:[{kind:{type:'add'},path:proof}]});
  event(child,{type:'agentMessage',id:'checker',text:'PHASE_FACTS '+JSON.stringify({...facts,proof})});
  if(variant!=='unfinished')notify('turn/completed',{threadId:child,turn:{id:turnId,status:'completed'}});
- if(variant==='changed')fs.writeFileSync(files[0],data+' ');
- if(variant==='removed')fs.unlinkSync(proof);
  `;
 }
 
@@ -147,8 +145,7 @@ test('受管宿主未授权或缺少读回时不允许结单',async t=>{
  assert.equal(saved.size,0);
 });
 
-async function rejectedStage(launch,variant,expected){
- const native=nativeFixture(phaseMessages(launch,variant)+request({instance_key:'final'}));
+async function rejectedStage(launch,native,expected){
  await assert.rejects(runCodexWorkflowParent(launch,native),/verification_required/);
  const {result}=JSON.parse(fs.readFileSync(path.join(native.invocations[0].options.cwd,'tool-response.json')));
  assert.equal(result.success,false);
@@ -163,8 +160,14 @@ for(const [variant,expected] of [
  ['changed',/原件变化或无法读取/],['removed',/原件变化或无法读取/]
 ])test('受管核验不放行且仅提示失败阶段 '+variant,async t=>{
  let calls=0;
- const {launch,saved}=await scenario(t,{async phaseReadback(){calls++;}});
- await rejectedStage(launch,variant,expected);
+ const {launch,saved}=await scenario(t,{async phaseReadback(){calls++;}},()=>{
+  // 核验调用已到达，确保改动发生在独立报告完成之后。
+  const cwd=native.invocations[0].options.cwd;
+  if(variant==='changed')fs.appendFileSync(path.join(cwd,'evidence/one.json'),' ');
+  if(variant==='removed')fs.unlinkSync(path.join(cwd,'evidence/proof.json'));
+ });
+ const native=nativeFixture(phaseMessages(launch,variant)+request({instance_key:'final'}));
+ await rejectedStage(launch,native,expected);
  assert.equal(calls,0);
  assert.equal(saved.size,0);
 });
@@ -179,7 +182,7 @@ for(const [failure,expected] of [
   return {object:{refs},readback:{source:failure==='host'?'invalid':'private-upstream'}};
  }},failure==='ownership'?fail:undefined);
  if(failure==='ledger')store.settle=fail;
- await rejectedStage(launch,'',expected);
+ await rejectedStage(launch,nativeFixture(phaseMessages(launch)+request({instance_key:'final'})),expected);
  assert.equal(saved.size,0);
 });
 
