@@ -132,9 +132,10 @@ for(const [value,diagnostic] of [
   });
 }
 
-test('上层包指定 ESM 时，首句 require 在认领前停止，修为 cjs 后原键只执行一次',async t=>{
+for(const bom of ['', '\uFEFF'])
+test(`上层包指定 ESM（${bom?'含':'不含'} UTF-8 BOM）时，首句 require 在认领前停止，修为 cjs 后原键只执行一次`,async t=>{
   const {cwd,run,read}=await session(t);
-  fs.writeFileSync(path.resolve(cwd,'../package.json'),'{"type":"module"}');
+  fs.writeFileSync(path.resolve(cwd,'../package.json'),bom+'{"type":"module"}');
   const code="#!/usr/bin/env node\n/* 注释 */ 'use strict'; const fs = require('node:fs');\n"+script;
   for(const file of ['central-acquire.js','central-acquire.mjs']){
     fs.writeFileSync(path.join(cwd,file),code);
