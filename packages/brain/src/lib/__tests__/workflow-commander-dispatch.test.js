@@ -1,11 +1,3 @@
-/**
- * Brain 主动派 workflow 给 work-commander（任务 f38e7cc2，决策 23cc0951 / 3c98fb36 / e8f872cb）。
- *
- * 新 task_type workflow_dispatch：Brain 认领 → 按 config/factory-workflows.json 的 commander 登记解析出
- * 能力/机器/profile/serial/biz → 领 Brain 设备锁 → ssh MMV 起 `openclaw agent --agent work-commander`，
- * 调度单经 stdin 作为消息 → 收割读 ~/brain-runs/<run_id>.exit + COMMANDER_RESULT 行 → 终态 + 放锁。
- * 与外部 run 镜像（workflow_run）互不干扰：tick 主派发不碰、镜像判据不收、Commander 看门狗不接。
- */
 import { describe, it, expect, vi } from 'vitest';
 import {
   WORKFLOW_DISPATCH_TASK_TYPE,

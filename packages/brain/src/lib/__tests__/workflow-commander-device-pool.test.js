@@ -1,8 +1,3 @@
-/**
- * 抖音发布 workflow（Brain→Commander 出口）从设备池选机（派发总闸 G，任务 c5f6e683）。
- * 登记了 device.pool 的 workflow：认领后从池里按 priority 试锁，选中哪台调度单就写哪台；
- * 全被占只等不接管；池空 → failed 写原因。派发成功后落 Brain 租约（超时 + 15 分钟）。
- */
 import { describe, it, expect, vi } from 'vitest';
 import { WORKFLOW_DISPATCH_TASK_TYPE, dispatchWorkflowCommanderTasks } from '../workflow-commander-dispatch.js';
 import { resolveWorkflowConfig } from '../factory-workflow-config.js';
