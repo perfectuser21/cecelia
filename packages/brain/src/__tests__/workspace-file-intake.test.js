@@ -83,3 +83,16 @@ it.each([
   });
   expect(result.created.tasks).toEqual([]);
 });
+
+it.each([
+  ['修复需要用户授权的登录页面报错', true],
+  ['修复用户不能修改头像的接口报错', true],
+  ['修复用户授权后才能修改的接口报错', true],
+  ['修复登录页面报错，但需要用户授权', false],
+  ['修复登录页面报错，未经用户同意不得修改', false],
+  ['修复登录页面报错，不能直接修改', false],
+  ['修复需要用户授权的登录页面报错，等我确认', false],
+])('区分功能描述与开工限制：%s', async (message, write) => {
+  const parsed = await parseIntent(message);
+  expect(parsed.codingRequest?.write).toBe(write);
+});
