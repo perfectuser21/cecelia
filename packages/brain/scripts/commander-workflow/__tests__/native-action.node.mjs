@@ -49,6 +49,8 @@ test('主 Agent 写两步后中断，子进程从头执行五步时复用前两�
     const instructions=fs.readFileSync(path.join(cwd,file),'utf8');
     assert.match(instructions,/CECELIA_NATIVE_ACTION_CLI/);
     assert.match(instructions,/diagnostic\.json/);
+    assert.match(instructions,/native_action_unclaimed_require_in_esm/);
+    assert.match(instructions,/同目录.*同解释器.*无副作用/);
   }
   assert.equal(fs.readFileSync(path.join(cwd,'effects'),'utf8'),'12345');
   const attempts=fs.readFileSync(path.join(cwd,'attempts'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
@@ -61,8 +63,8 @@ async function session(t){
   await runCodexWorkflowParent(launch,native);
   const {cwd,env}=native.invocations[0].options;
   fs.writeFileSync(path.join(cwd,'write.cjs'),script);
-  const run=async(key,value,scope=env)=>{
-    const {stdout}=await execute(process.execPath,[env.CECELIA_NATIVE_ACTION_CLI,key,'write.cjs',value],{cwd,env:scope});
+  const run=async(key,value,scope=env,file='write.cjs')=>{
+    const {stdout}=await execute(process.execPath,[env.CECELIA_NATIVE_ACTION_CLI,key,file,value],{cwd,env:scope});
     return JSON.parse(stdout);
   };
   const read=async()=>{
@@ -129,3 +131,58 @@ for(const [value,diagnostic] of [
     assert.equal(await read(),value);
   });
 }
+
+for(const bom of ['', '\uFEFF'])
+test(`上层包指定 ESM（${bom?'含':'不含'} UTF-8 BOM）时，首句 require 在认领前停止，修为 cjs 后原键只执行一次`,async t=>{
+  const {cwd,run,read}=await session(t);
+  fs.writeFileSync(path.resolve(cwd,'../package.json'),bom+'{"type":"module"}');
+  const code="#!/usr/bin/env node\n/* 注释 */ 'use strict'; const fs = require('node:fs');\n"+script;
+  for(const file of ['central-acquire.js','central-acquire.mjs']){
+    fs.writeFileSync(path.join(cwd,file),code);
+    await assert.rejects(run('central.acquire','private',undefined,file),{
+      code:1,stdout:'',stderr:'native_action_unclaimed_require_in_esm\n'
+    });
+    assert.equal(fs.readFileSync(path.join(cwd,file),'utf8'),code);
+    assert.equal(fs.readdirSync(cwd).some(name=>name.startsWith('.native-action-')),false);
+    assert.equal(fs.existsSync(path.join(cwd,'effects')),false);
+  }
+  fs.renameSync(path.join(cwd,'central-acquire.js'),path.join(cwd,'fixed.cjs'));
+  for(const replayed of [false,true])
+    assert.equal((await run('central.acquire','private',undefined,'fixed.cjs')).replayed,replayed);
+  await assert.rejects(run('central.acquire','private',undefined,'central-acquire.mjs'),{stderr:'native_action_conflict\n'});
+  assert.equal(await read(),'private');
+});
+
+test('模块环境变化时优先读旧成功和旧未决，不得给出未认领诊断',async t=>{
+  const {cwd,run,read}=await session(t);
+  fs.writeFileSync(path.join(cwd,'package.json'),'{"type":"commonjs"}');
+  fs.writeFileSync(path.join(cwd,'action.js'),script);
+  const call=value=>run(value,value,undefined,'action.js');
+  assert.equal((await call('a')).replayed,false);
+  await assert.rejects(call('x'),/native_action_pending/);
+  fs.writeFileSync(path.join(cwd,'package.json'),'{"type":"module"}');
+  assert.equal((await call('a')).replayed,true);
+  await assert.rejects(call('x'),{stderr:'native_action_pending\n'});
+  await assert.rejects(call('new'),{stderr:'native_action_unclaimed_require_in_esm\n'});
+  assert.equal(await read(),'ax');
+});
+
+test('模块预检查不干扰局部 require、最近包边界和其他解释器',async t=>{
+  const {cwd,run,read}=await session(t);
+  fs.writeFileSync(path.join(cwd,'package.json'),'{"type":"module"}');
+  fs.mkdirSync(path.join(cwd,'nested'));
+  fs.writeFileSync(path.join(cwd,'nested/package.json'),'{"type":"commonjs"}');
+  const scripts={
+    'nested/legacy.js':script,
+    'modern.js':"import {createRequire} from 'node:module'; const require=createRequire(import.meta.url);"+script,
+    'local.mjs':"const fs=require('fs'); function require(){return 1} if(fs!==1)throw Error()",
+    'module.mjs':"import fs from 'node:fs'; fs.appendFileSync('effects','m')",
+    'shell.sh':"printf s >> effects",
+    'simple.py':"open('effects','a').write('p')"
+  };
+  for(const [file,code] of Object.entries(scripts)){
+    fs.writeFileSync(path.join(cwd,file),code);
+    assert.equal((await run(file.replace('/','.'),'a',undefined,file)).replayed,false);
+  }
+  assert.equal(await read(),'aamsp');
+});
