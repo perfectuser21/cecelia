@@ -26,3 +26,37 @@ it.each(['等我拍板后动手', '暂不执行', '然后改登录页', '只分�
     expect(parsed.codingRequest).not.toHaveProperty('file');
   },
 );
+
+it.each([
+  ['不用等我确认', true],
+  ['不要等我批准', true],
+  ['无需等待我同意', true],
+  ['不需要等我确认', true],
+  ['等我确认', false],
+  ['请先跟我确认，再开始修改', false],
+  ['先问我再动手', false],
+  ['必须经我同意后再修改', false],
+  ['先让我看过再改', false],
+  ['未经我确认不得修改', false],
+  ['等我拍板后动手', false],
+  ['不用等我确认，但先问我再动手', false],
+  ['等我确认，不用等我批准', false],
+  ['不用等我确认，只查不改', false],
+  ['不需要等我确认，但不要修改代码', false],
+  ['不是不用等我确认', false],
+  ['不用等我确认吗？', false],
+])('编程请求附带「%s」时正确区分写入意图与等待要求', async (suffix, write) => {
+  const message = '修复登录页面的报错，' + suffix;
+  pool.query.mockResolvedValueOnce({ rows: [
+    { scope_key: repo, repo, adapter_config: { source_repo: 'perfectuser21/' + repo } },
+  ] });
+  const result = await parseAndCreate(message, {
+    repoHint: repo, mapScope: ['orders'], createTasks: false, createProject: false,
+  });
+  expect(result.codingIntake).toMatchObject({
+    status: write ? 'ready' : 'read_only',
+    missingContext: write ? [] : ['write_authorization'],
+    originalInput: message,
+  });
+  expect(result.created.tasks).toEqual([]);
+});

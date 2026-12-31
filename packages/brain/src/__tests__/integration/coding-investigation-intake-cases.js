@@ -123,12 +123,14 @@ export function checkInvestigationIntake(getClient) {
       try {
         const before = await count();
         await post('orchestrator/chat', { message: input }, false).expect(200);
+        const untrusted = await post('orchestrator/chat', { message: input + '不用等我确认。' }, false).expect(200);
+        expect(untrusted.body.codingIntake.missingContext).toContain('caller_authorization');
         await post('intent/create', { input, options: { createTasks: false } }).expect(200);
         await post('intent/execute', { input, dry_run: true }).expect(200);
         await post('intent/create', { input, options: { mapScope: [] } }).expect(200);
         await post('orchestrator/chat', { message: input + '只分析，不要修改。' }).expect(200);
         expect(await count()).toBe(before);
-        for (const consent of ['等我确认后再动手。', '请先跟我确认，再开始修改。']) {
+        for (const consent of ['等我确认后再动手。', '请先跟我确认，再开始修改。', '先问我再动手。', '未经我确认不得修改。']) {
           await post('orchestrator/chat', { message: input + consent }).expect(200);
         }
         expect(await count()).toBe(before);
