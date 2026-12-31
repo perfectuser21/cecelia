@@ -77,10 +77,9 @@ curl localhost:5221/api/brain/alertness
 
 ---
 
-## 硬规则摘要（Hard Rules Summary — 与 .claude/CLAUDE.md 同步）
+## 硬规则摘要
 
-> 这是 `.claude/CLAUDE.md` 里同名 section 的逐字同步副本，专为 Codex 等只原生读 AGENTS.md 的执行体准备。
-> 由 `scripts/check-agents-rules-sync.sh` 校验一致性，改动前必须先改 `.claude/CLAUDE.md` 再同步过来。
+> 正本为 `packages/workflows/KERNEL_CONTEXT.md`，修改后同步两份镜像，用 `bash scripts/check-agents-rules-sync.sh` 校验。
 
 <!-- HARD_RULES:BEGIN -->
 ### 语言
@@ -106,28 +105,15 @@ curl localhost:5221/api/brain/alertness
 11. 编程只用 P-Stack。原负责人通过团队 `/dev` 读取固定版本的 Poteto Mode，按适用的原版 PLAY 执行，按 Babysit 和 Shipping 跟进至授权的交付结果。
 12. 任务生命周期状态通过 Brain API（`localhost:5221`）管理，不使用临时 ad-hoc 状态记录。
 
-### 决策留痕
-13. 用户做出的实质性决策必须写入 Brain `decisions` 表，不放进 memory 或 CLAUDE.md。
-
-### 代码规范
-14. 禁止创建 `*New.tsx` / `*Old.tsx` / `*Backup.*` 等临时版本文件。
-15. 禁止在仓库根目录堆放临时脚本。
-16. 不主动创建 markdown 文档，除非用户明确要求。
-17. 单文件超过 500 行需拆分；同一段逻辑重复出现 3 次以上需提取为函数。
-18. 完成任务后必须清理调试用的 `console.log`、注释掉的死代码、未使用的 import。
-
 ### 业务回归
-19. 业务回归必须调用真实生产实现或入口，禁止复制实现自证。
-20. 缺陷回归须接入当前必需 CI。关键缺陷须证明业务断言能捕获故障，导入失败或未收集不算。功能仍在用时不得删其回归。功能退役须核实现行消费者并同步处置专属测试，保留历史数据兼容保障。
+13. 业务回归必须调用真实生产实现或入口，禁止复制实现自证。
+14. 缺陷回归须接入当前必需 CI。关键缺陷须证明业务断言能捕获故障，导入失败或未收集不算。功能仍在用时不得删其回归。功能退役须核实现行消费者并同步处置专属测试，保留历史数据兼容保障。
 
 ### 验收标准
-21. 功能验收必须验证真实产出效果（视频用 ffprobe、数据写入查记录）；明确必需门禁、告警、按需检查及尚未核验机制，不得把文件存在、模拟边界通过或一次 CI 绿灯当作真实业务验收。
+15. 功能验收必须验证真实产出效果（视频用 ffprobe、数据写入查记录）；明确必需门禁、告警、按需检查及尚未核验机制，不得把文件存在、模拟边界通过或一次 CI 绿灯当作真实业务验收。
 
 ### 凭据管理
-22. API Key / Token / 密钥等凭据一律不提交进 git；`.gitignore` 必须排除 `.env` / `*.key` / `*.pem` 等敏感文件模式。
-
-### AI 自我检测
-23. 当输出中出现"手动/您可以/暂时禁用/等待用户/绕过/临时/跳过/忽略/先不管/稍后"这类推诿性措辞时，必须停下重新分析并自动解决问题，不能把困难推给用户。
+16. API Key / Token / 密钥等凭据一律不提交进 git；`.gitignore` 必须排除 `.env` / `*.key` / `*.pem` 等敏感文件模式。
 <!-- HARD_RULES:END -->
 
 ## 技能维护源
