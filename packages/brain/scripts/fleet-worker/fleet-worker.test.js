@@ -467,6 +467,8 @@ describe('Fleet Worker health-only service', () => {
         && args.includes('--force')],
       ['docker', (args) => args[0] === 'create'
         && args.includes(DIGEST)
+        && args.slice(0, args.indexOf(DIGEST)).some((arg, i) =>
+          arg === '--network=none' || (arg === '--network' && args[i + 1] === 'none'))
         && args.some((arg) => arg.includes('type=bind'))
         && args.includes('--entrypoint')
         && args.includes('/usr/bin/test')
