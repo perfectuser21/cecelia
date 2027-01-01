@@ -109,8 +109,9 @@ function phaseMessages(launch,variant=''){
  fs.writeFileSync(proof,JSON.stringify({task_id:'${launch.taskId}',run_id:'${launch.runId}',phase:'final',verdict:'PASS',
   checks:[hash(data)],query_sha256:hash(variant==='different'?'other':'sample'),assessment:'对照独立读回核实该项。'}));
  event(child,{type:'fileChange',id:'proof',status:'completed',changes:[{kind:{type:'add'},path:proof}]});
- const reply=variant==='FAIL'||variant==='UNKNOWN'
-  ?{...facts,verdict:variant,activity:'work',field:'交件.vid'}:{...facts,proof};
+ const reply=['FAIL','UNKNOWN','wrong-activity','private-field'].includes(variant)
+  ?{...facts,verdict:variant==='UNKNOWN'?variant:'FAIL',activity:variant==='wrong-activity'?'private':'work',
+    field:variant==='private-field'?'private':'交件.vid'}:{...facts,proof};
  event(child,{type:'agentMessage',id:'checker',text:'PHASE_FACTS '+JSON.stringify(reply)});
  if(variant!=='unfinished')notify('turn/completed',{threadId:child,turn:{id:turnId,status:'completed'}});
  `;
@@ -343,5 +344,13 @@ for(const verdict of ['FAIL','UNKNOWN']){
   assert.equal(reads,0);
   assert.equal(saved.size,0);
   assert.throws(()=>launch.verification.requireComplete());
+ });
+}
+
+for(const [variant,expected] of [['wrong-activity',/报告/],['private-field',/其他项目/]]){
+ test('独立读回不能夹带任意活动或字段 '+variant,async t=>{
+  const {launch,saved}=await scenario(t,{async phaseReadback(){throw Error('unexpected');}});
+  await rejectedStage(launch,nativeFixture(phaseMessages(launch,variant)+request({instance_key:'final'})),expected);
+  assert.equal(saved.size,0);
  });
 }

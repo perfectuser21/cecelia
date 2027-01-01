@@ -58,9 +58,9 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
   if(!parent||!uuid.test(thread))return;
   const child=children.get(thread);
   if(thread!==parent&&!child)return;
-  if(method==='turn/started'&&child){child.finished=false;child.report=undefined;}
+  if(method==='turn/started'&&child){child.finished=false;child.report=undefined;child.rejection=undefined;}
   if(method==='turn/completed'&&child){
-   child.finished=params.turn?.status==='completed'&&child.report?.turn===params.turn.id;
+   child.finished=params.turn?.status==='completed'&&(child.report??child.rejection)?.turn===params.turn.id;
    return;
   }
   if(!item?.id||!params.turnId)return;
@@ -105,6 +105,15 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
   }
   const data=facts(item);
   if(!data)return;
+  if(child&&(data.verdict==='FAIL'||data.verdict==='UNKNOWN')){
+   const phase=child.phase;
+   need(phase.child===child&&data.phase===phase.key&&equal(data.files,phase.files)
+    &&equal(Object.keys(data).sort(),['activity','field','files','phase','verdict'])
+    &&phase.scope.includes(data.activity)&&typeof data.field==='string');
+   child.report=undefined;
+   child.rejection={turn:params.turnId,activity:data.activity,field:data.field,verdict:data.verdict};
+   return;
+  }
   need(equal(Object.keys(data).sort(),child?['files','phase','proof','verdict']:['files','phase','verdict']));
   const phase=phases.get(data.phase);
   need(phase&&data.verdict==='PASS'&&Array.isArray(data.files)&&data.files.length===phase.scope.length
@@ -123,7 +132,7 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
    phase.delivery=row;phase.files=data.files;phase.child=undefined;
    return;
   }
-  need(child===phase.child&&equal(data.files,phase.files)&&equal(phase.delivery.checks,checks));
+  need(!child.rejection&&child===phase.child&&equal(data.files,phase.files)&&equal(phase.delivery.checks,checks));
   const {value,hash}=original(workspace,data.proof);
   need(!checks.includes(hash)&&child.reports.get(data.proof)===hash&&value.task_id===taskId&&value.run_id===runId
    &&value.phase===phase.key&&value.verdict==='PASS'&&equal(value.checks,checks)&&child.queries.has(value.query_sha256)
@@ -142,6 +151,12 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
   },
   take(key,stage=()=>{}){
    const phase=phases.get(key),child=phase?.child;
+   if(phase?.delivery&&child?.finished&&child.rejection){
+    stage('originals');
+    need(phase.files.every((f,i)=>original(workspace,f).hash===phase.delivery.checks[i]));
+    stage('readback',child.rejection);
+    throw Error('workflow_parent_phase_evidence_invalid');
+   }
    if(!phase?.delivery)stage('delivery');
    else if(!child)stage('binding');
    else if(!child.report){
