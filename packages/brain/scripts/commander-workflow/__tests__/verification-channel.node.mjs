@@ -1,11 +1,15 @@
 import test from 'node:test';
+import {EventEmitter} from 'node:events';
+import {createHash,randomUUID} from 'node:crypto';
+import {prepareVerificationHost} from '../foundation-verification-host.mjs';
+import {digest} from '../../../src/orchestrator/commander-decision.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fixture,nativeFixture} from './app-server-fixture.mjs';
 import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
-import {verificationSession} from '../verification-channel.mjs';
+import {serveVerification,toolResponse,verificationSession} from '../verification-channel.mjs';
 
 const args={instance_key:'final',order:'order-ref',delivery:'delivery-ref',readback:'readback-ref',review:''};
 function request(params=args,thread='threadId'){
@@ -31,6 +35,9 @@ async function scenario(t,agentRoot,verify=async()=>{}){
    assert.equal(++count,1);
    if(${!!agentRoot}){
     assert.equal(refs,undefined);
+    if(packet.readback.source==='fault')throw Error('/private/evidence/secret.json');
+    if(packet.readback.source==='unknown')return {verdict:'UNKNOWN',missing:['有效时段内的读回','private','交件.secret'],differences:[]};
+    if(packet.readback.source==='mismatch')return {verdict:'FAIL',differences:['交件.vid','交件.vid','交件.private','/private/evidence/secret.json'],missing:['读回.count'],refs:['private']};
     if(packet.readback.source==='invalid')return {verdict:'FAIL',reason:'/private/evidence/secret.json'};
     assert.equal(packet.readback.source,'private-upstream');
     assert.deepEqual({instance_key:key,...packet.object.refs},${JSON.stringify(args)});
@@ -242,4 +249,67 @@ test('落账响应丢失后不能认可被替换的持久回执',async t=>{
  [...saved.values()][0].result.evidence_sha256='f'.repeat(64);
  await assert.rejects(verification.call(args),/verification_required/);
  assert.throws(verification.requireComplete,/verification_required/);
+});
+
+
+for(const [source,verdict,differences,missing,activity] of [
+ ['mismatch','FAIL',['交件.vid'],['读回.count'],'work'],
+ ['unknown','UNKNOWN',[],['有效时段内的读回'],undefined],
+ ['fault','verifier_error',[],[],undefined]
+])test('受管主线程经 IPC 获取脱敏诊断且不放行 '+verdict,async t=>{
+ const {instance_key,...refs}=args;
+ const {launch,saved}=await scenario(t,{async phaseReadback(){return {object:{refs},readback:{source}};}});
+ const native=nativeFixture(phaseMessages(launch)+request({instance_key}));
+ await rejectedStage(launch,native,/宿主核验/);
+ const {result}=JSON.parse(fs.readFileSync(path.join(native.invocations[0].options.cwd,'tool-response.json')));
+ const diagnostic=JSON.parse(result.contentItems[0].text);
+ assert.deepEqual(diagnostic,{instance_key,verdict,differences,missing,...(activity?{activity}:{}),message:'核验未通过。宿主核验未确认，停止依赖动作。'});
+ assert.equal(saved.size,0);
+ assert.throws(launch.verification.requireComplete,/verification_required/);
+});
+
+test('文件模式真实宿主拒绝后同一实例可修正，跨活动不猜测归属',async t=>{
+ const {sourceDir,taskId,runId,deadlineMs}=fixture(t);
+ const source=`export const verificationVersion='1.0.0';
+  export async function runActivity(input,fetch){
+   const {verdict}=await fetch('readback',input.readback);
+   return {verdict,missing:[],differences:verdict==='FAIL'?['交件.vid','private']:[],formal_release:false,evidence_sha256:'a'.repeat(64)};
+  }`;
+ fs.writeFileSync(path.join(sourceDir,'check.mjs'),source);
+ const sha=createHash('sha256').update(source).digest('hex'),files={'check.mjs':sha};
+ const id=randomUUID(),versionId=randomUUID(),revision='b'.repeat(40),workflow='sample',scope=['work','finish'];
+ const contract={key:'verification',entry:'check.mjs#runActivity',version:'1.0.0',revision,skill_id:randomUUID(),files};
+ const contract_sha256=digest(contract),binding={activity_id:id,version_id:versionId,...contract,contract_sha256};
+ delete binding.key;
+ const registry={id,status:'active',current_definition_version_id:versionId,activity_key:contract.key,contract,files,contract_sha256,
+  version:{id:versionId,activity_id:id,contract_sha256,payload:{activity_id:id,contract}}};
+ const {instance_key,...refs}=args;
+ const input_mapping=Object.fromEntries(Object.keys(refs).map(key=>[key,'$input.final_'+key]));
+ const plan={key:contract.key,entry:contract.entry,instances:[{key:instance_key,after:'finish',scope,activity_key:contract.key,input_mapping}]};
+ const run={task_id:taskId,run_id:runId,deadline_ms:deadlineMs,runtime_revision:'b'.repeat(64),input:{}};
+ let verdict='FAIL',saved;
+ const host={registry,binding,source_origins:{[revision+':check.mjs']:{repo:'test/shared',path:'check.mjs',revision,digest:'sha256:'+sha}},
+  expectedObject:()=>'one',resolvePointers:(_,mapped)=>mapped,
+  fetchOriginal:(_,ref)=>({ref,verdict,id:taskId,run_id:runId,object_id:'one',workflow_key:workflow,scope,revision,phase:instance_key})};
+ const server=prepareVerificationHost({host,workflow,keys:scope,job:{...run,runtime:{profile_ref:{revision}}},
+  verified:[['activity-methods.json',JSON.stringify({workflow_key:workflow,verification:plan})]],stage:()=>({directory:sourceDir,recheck(){}})});
+ const ipc=()=>Object.assign(new EventEmitter(),{connected:true});
+ const worker=ipc(),channel=ipc();
+ worker.send=message=>channel.emit('message',message);
+ channel.send=message=>worker.emit('message',message);
+ serveVerification(worker,server);
+ const session=await verificationSession({plan,run,channel,verify:async()=>{},
+  store:{lookup:()=>saved,reserve:()=>({created:true}),settle:(_,result)=>(saved=result)}});
+ const call=()=>toolResponse(session,'main',{threadId:'main',tool:'verify_workflow_instance',arguments:args});
+ const refusal=await call();
+ assert.equal(refusal.success,false);
+ const detail=JSON.parse(refusal.contentItems[0].text);
+ assert.equal(detail.verdict,'FAIL');
+ assert.deepEqual(detail.differences,['交件.vid']);
+ assert.equal(detail.activity,undefined);
+ assert.equal(saved,undefined);
+ assert.throws(session.requireComplete,/verification_required/);
+ verdict='PASS';
+ assert.equal((await call()).success,true);
+ session.requireComplete();
 });
