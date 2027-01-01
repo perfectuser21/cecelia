@@ -36,6 +36,7 @@ async function scenario(t,agentRoot,verify=async()=>{}){
    if(${!!agentRoot}){
     assert.equal(refs,undefined);
     if(packet.readback.source==='fault')throw Error('/private/evidence/secret.json');
+    if(packet.readback.source==='managed-fields')return {verdict:'FAIL',differences:['读回.matched','交件.activities'],missing:['读回.activities']};
     if(packet.readback.source==='unknown')return {verdict:'UNKNOWN',missing:['有效时段内的读回','private','交件.secret'],differences:[]};
     if(packet.readback.source==='mismatch')return {verdict:'FAIL',differences:['交件.vid','交件.vid','交件.private','/private/evidence/secret.json'],missing:['读回.count'],refs:['private']};
     if(packet.readback.source==='invalid')return {verdict:'FAIL',reason:'/private/evidence/secret.json'};
@@ -253,10 +254,11 @@ test('落账响应丢失后不能认可被替换的持久回执',async t=>{
 
 
 for(const [source,verdict,differences,missing,activity] of [
- ['mismatch','FAIL',['交件.vid'],['读回.count'],'work'],
- ['unknown','UNKNOWN',[],['有效时段内的读回'],undefined],
+ ['mismatch','FAIL',['交件.vid','其他项目'],['读回.count'],'work'],
+ ['managed-fields','FAIL',['读回.matched','交件.activities'],['读回.activities'],'work'],
+ ['unknown','UNKNOWN',[],['有效时段内的读回','其他项目'],undefined],
  ['fault','verifier_error',[],[],undefined]
-])test('受管主线程经 IPC 获取脱敏诊断且不放行 '+verdict,async t=>{
+])test('受管主线程经 IPC 获取脱敏诊断且不放行 '+source,async t=>{
  const {instance_key,...refs}=args;
  const {launch,saved}=await scenario(t,{async phaseReadback(){return {object:{refs},readback:{source}};}});
  const native=nativeFixture(phaseMessages(launch)+request({instance_key}));
@@ -305,11 +307,21 @@ test('文件模式真实宿主拒绝后同一实例可修正，跨活动不猜�
  assert.equal(refusal.success,false);
  const detail=JSON.parse(refusal.contentItems[0].text);
  assert.equal(detail.verdict,'FAIL');
- assert.deepEqual(detail.differences,['交件.vid']);
+ assert.deepEqual(detail.differences,['交件.vid','其他项目']);
  assert.equal(detail.activity,undefined);
  assert.equal(saved,undefined);
  assert.throws(session.requireComplete,/verification_required/);
  verdict='PASS';
  assert.equal((await call()).success,true);
  session.requireComplete();
+});
+
+test('未提供冻结实例时不回显请求参数或核验器异常',async()=>{
+ const response=await toolResponse({mode:'managed',async call(_,stage){
+  stage('host');
+  throw Error('private');
+ }},'main',{threadId:'main',tool:'verify_workflow_instance',arguments:{instance_key:'private'}});
+ assert.equal(response.success,false);
+ assert.equal(JSON.parse(response.contentItems[0].text).verdict,'verifier_error');
+ assert.doesNotMatch(JSON.stringify(response),/private/);
 });
