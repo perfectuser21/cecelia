@@ -71,9 +71,8 @@ curl localhost:5221/api/brain/alertness
 
 ## 禁止操作
 
-- 不要直接 push 到 `main`，所有代码变更走 `/dev`
+- 不要直接 push 到 `main`，通用程序变更走 `/dev`
 - 不要修改 `packages/brain/src/` 而不更新 `DEFINITION.md` 中的版本
-- 不要修改 Skills 文件而不通过 `/dev` 流程
 
 ---
 
@@ -102,7 +101,8 @@ curl localhost:5221/api/brain/alertness
 10. 不允许凭记忆或猜测编造架构、引用已废弃的旧路径。
 
 ### 任务追踪
-11. 编程只用 P-Stack。原负责人通过团队 `/dev` 读取固定版本的 Poteto Mode，按适用的原版 PLAY 执行，按 Babysit 和 Shipping 跟进至授权的交付结果。
+11. 编程只用 P-Stack，禁止叠加其他编程流程。原负责人通过团队 `/dev` 读取固定版本的 Poteto Mode，按适用的原版 PLAY 执行，按 Babysit 和 Shipping 跟进至授权的交付结果。
+    Skill 研发及其专用脚本走 00 系列，无需另走 `/dev`。按用途区分，混合任务中仅通用程序改动（如共享 Runner、Brain）走 P-Stack。
 12. 任务生命周期状态通过 Brain API（`localhost:5221`）管理，不使用临时 ad-hoc 状态记录。
 
 ### 业务回归
