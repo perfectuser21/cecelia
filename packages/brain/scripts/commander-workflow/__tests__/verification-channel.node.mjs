@@ -109,7 +109,9 @@ function phaseMessages(launch,variant=''){
  fs.writeFileSync(proof,JSON.stringify({task_id:'${launch.taskId}',run_id:'${launch.runId}',phase:'final',verdict:'PASS',
   checks:[hash(data)],query_sha256:hash(variant==='different'?'other':'sample'),assessment:'对照独立读回核实该项。'}));
  event(child,{type:'fileChange',id:'proof',status:'completed',changes:[{kind:{type:'add'},path:proof}]});
- event(child,{type:'agentMessage',id:'checker',text:'PHASE_FACTS '+JSON.stringify({...facts,proof})});
+ const reply=variant==='FAIL'||variant==='UNKNOWN'
+  ?{...facts,verdict:variant,activity:'work',field:'交件.vid'}:{...facts,proof};
+ event(child,{type:'agentMessage',id:'checker',text:'PHASE_FACTS '+JSON.stringify(reply)});
  if(variant!=='unfinished')notify('turn/completed',{threadId:child,turn:{id:turnId,status:'completed'}});
  `;
 }
@@ -325,3 +327,21 @@ test('未提供冻结实例时不回显请求参数或核验器异常',async()=>
  assert.equal(JSON.parse(response.contentItems[0].text).verdict,'verifier_error');
  assert.doesNotMatch(JSON.stringify(response),/private/);
 });
+
+for(const verdict of ['FAIL','UNKNOWN']){
+ test('独立读回未放行时主线程取得有归属的诊断且不能结单 '+verdict,async t=>{
+  let reads=0;
+  const {launch,saved}=await scenario(t,{async phaseReadback(){reads++;}});
+  const native=nativeFixture(phaseMessages(launch,verdict)+request({instance_key:'final'}));
+  await rejectedStage(launch,native,/独立读回/);
+  const {result}=JSON.parse(fs.readFileSync(path.join(native.invocations[0].options.cwd,'tool-response.json')));
+  const info=JSON.parse(result.contentItems[0].text);
+  assert.equal(info.verdict,verdict);
+  assert.equal(info.activity,'work');
+  assert.equal(info.source,'readback');
+  assert.deepEqual(info[verdict==='FAIL'?'differences':'missing'],['交件.vid']);
+  assert.equal(reads,0);
+  assert.equal(saved.size,0);
+  assert.throws(()=>launch.verification.requireComplete());
+ });
+}
