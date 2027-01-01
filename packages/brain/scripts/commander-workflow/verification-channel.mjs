@@ -42,12 +42,12 @@ const labels=new Set([
  '语义复核','完整语义断言'
 ]);
 for(const role of ['交件','读回']){
- for(const field of ['object_id','workflow_key','scope','revision','vid','count','ready','released','status','checks','verdict']){
+ for(const field of ['activities','matched','object_id','workflow_key','scope','revision','vid','count','ready','released','status','checks','verdict']){
   labels.add(role+'.'+field);
  }
 }
 function safeLabels(values){
- return Array.isArray(values)?[...new Set(values.filter(value=>labels.has(value)))]:[];
+ return Array.isArray(values)?[...new Set(values.map(value=>labels.has(value)?value:'其他项目'))]:[];
 }
 function diagnosticOf(result){
  const verdict=result?.verdict;
