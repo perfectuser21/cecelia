@@ -71,7 +71,7 @@ curl localhost:5221/api/brain/alertness
 
 ## 禁止操作
 
-- 不要直接 push 到 `main`，所有代码变更走 `/dev`
+- 不要直接 push 到 `main`，通用程序变更走 `/dev`
 - 不要修改 `packages/brain/src/` 而不更新 `DEFINITION.md` 中的版本
 
 ---
