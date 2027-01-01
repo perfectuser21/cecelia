@@ -27,14 +27,41 @@ export function verificationPrompt(instances,mode){
  ].join('\n'):
   '，只传 instance_key 和受信原单、交件、独立读回、语义复核的指针 order、delivery、readback、review。无语义复核时 review 传空字符串。';
  return '\n必须按顺序执行核验。'+instances.map(i=>'完成 '+i.after+' 后核验 '+i.key).join('，')+
-  '。主线程调用 '+name+instruction+'未通过不得继续依赖动作或报告完成。\n';
+  '。主线程调用 '+name+instruction+'未通过不得继续依赖动作或报告完成。宿主诊断仅列脱敏字段，FAIL 核对差异，UNKNOWN 补证，verifier_error 核实核验通道。诊断不授权重做业务动作。\n';
 }
 function checkArgs(args,mode){
  const required=requiredFields(mode);
  need(args&&Object.keys(args).length===required.length&&required.every(k=>Object.hasOwn(args,k)&&typeof args[k]==='string'
   &&args[k].length<=2048&&args[k].trim()===args[k]&&(k==='review'||args[k])));
 }
-// 只允许本次调用经过的固定阶段进入提示，不转发内部异常、参数或原件。
+// 004 的字段路径和语义复核缺项可能来自原件。只投影固定标签，不传播任意键名、值或内部异常。
+const labels=new Set([
+ '与读回全文一致的独立原件','独立原件.ref','独立原件.actor','独立原件.source','运行异常',
+ 'id','run_id','object_id','phase','指定读回来源','读回来源','有效时段内的读回','原单目标',
+ '预期副作用','交件','读回','交件副作用','读回副作用','语义要求','绑定原件的 run-verify 结论',
+ '语义复核','完整语义断言'
+]);
+for(const role of ['交件','读回']){
+ for(const field of ['object_id','workflow_key','scope','revision','vid','count','ready','released','status','checks','verdict']){
+  labels.add(role+'.'+field);
+ }
+}
+function safeLabels(values){
+ return Array.isArray(values)?[...new Set(values.filter(value=>labels.has(value)))]:[];
+}
+function diagnosticOf(result){
+ const verdict=result?.verdict;
+ return verdict==='FAIL'||verdict==='UNKNOWN'
+  ?{verdict,differences:safeLabels(result.differences),missing:safeLabels(result.missing)}
+  :{verdict:'verifier_error',differences:[],missing:[]};
+}
+export class VerificationRejection extends Error{
+ constructor(result){
+  super('foundation_worker_verification_rejected');
+  this.diagnostic=diagnosticOf(result);
+ }
+}
+
 const diagnostics=new Map([
  ['ownership','执行权或运行版本未确认'],['instance','实例顺序或请求不符'],
  ['delivery','主线程交件未确认'],['binding','独立读回线程绑定未确认'],
@@ -50,9 +77,19 @@ export async function toolResponse(verification,threadId,params){
   checkArgs(params.arguments,verification.mode);
   const receipt=await verification.call(params.arguments,key=>{stage=key;});
   return {success:true,contentItems:[{type:'inputText',text:JSON.stringify(receipt)}]};
- }catch{
+ }catch(error){
   const reason=verification?.mode==='managed'&&diagnostics.get(stage);
   const text=reason?'核验未通过。'+reason+'，停止依赖动作。':'核验未通过。请核实当前实例及独立原件，停止依赖动作。';
+  if(stage==='host'){
+   const instance=verification.instances?.find(row=>row.key===params.arguments.instance_key);
+   const detail=error instanceof VerificationRejection?error.diagnostic:diagnosticOf();
+   const diagnostic={instance_key:instance?.key,...detail,message:text};
+   // after 仅标记核验时机。多活动核验没有字段到活动的绑定，不推断归属。
+   if(instance?.scope?.length===1&&[...detail.differences,...detail.missing].some(label=>label.startsWith('交件'))){
+    diagnostic.activity=instance.scope[0];
+   }
+   return {success:false,contentItems:[{type:'inputText',text:JSON.stringify(diagnostic)}]};
+  }
   return {success:false,contentItems:[{type:'inputText',text}]};
  }
 }
@@ -62,7 +99,7 @@ export function serveVerification(child,verification){
  child.on('message',async message=>{
   if(message?.type!==protocol||!child.connected)return;
   const {id,args,prior,packet}=message;
-  let evidence;
+  let evidence,diagnostic;
   try{
    checkArgs(args,verification.mode);
    const {instance_key,...refs}=args;
@@ -71,8 +108,11 @@ export function serveVerification(child,verification){
    const result=managed?await verification.run(instance_key,undefined,prior,packet)
     :await verification.run(instance_key,refs,prior);
    if(result.verdict==='PASS')evidence=result.evidence_sha256;
-  }catch{/* 原件、内部报错和回调细节不回传给模型。 */}
-  if(child.connected)child.send({type:protocol,id,evidence},()=>{});
+   else diagnostic=diagnosticOf(result);
+  }catch(error){
+   if(error instanceof VerificationRejection)diagnostic=error.diagnostic;
+  }
+  if(child.connected)child.send({type:protocol,id,evidence,diagnostic},()=>{});
  });
 }
 
@@ -89,6 +129,9 @@ function requestVerification(args,prior,deadline,channel,packet){
   function failed(){cleanup();reject(Error('workflow_parent_verification_unavailable'));}
   function receive(response){
    if(response?.type!==protocol||response.id!==id)return;
+   if(response.diagnostic!==undefined){
+    cleanup();reject(new VerificationRejection(response.diagnostic));return;
+   }
    if(!hash.test(response.evidence))return failed();
    cleanup();resolve(response.evidence);
   }

@@ -1,3 +1,4 @@
+import {VerificationRejection} from './verification-channel.mjs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {pathToFileURL} from 'node:url';
@@ -152,7 +153,8 @@ export function prepareVerificationHost({host,verified,workflow,keys,job,stage})
    const result=await module.runActivity({...pointers},(role,ref)=>{
     if(records.has(role)&&pointers[role]===ref)return structuredClone(records.get(role));
    });
-   requireHost(result?.verdict==='PASS'&&result.formal_release===false&&result.missing?.length===0
+   if(result?.verdict!=='PASS')throw new VerificationRejection(result);
+   requireHost(result.formal_release===false&&result.missing?.length===0
     &&result.differences?.length===0&&/^[a-f0-9]{64}$/.test(result.evidence_sha256),'rejected');
    for(const ref of Object.values(pointers))if(ref)used.add(digest(ref));
    next++;
