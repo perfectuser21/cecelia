@@ -31,7 +31,14 @@ export async function attachRunInsights(db, job, subscriptions, read = loadRunIn
     } : {tenantId:job.tenant_id, machineId:job.machine_id, workflowId:workflow_id};
     const result = await read(db,scope);
     const history = result?.sample_size > 0 && boundedInsights(result);
-    if (history) job.input.__run_insights = history;
+    if (history) {
+      // 翻页锚点只属于独立复盘；普通业务仅需统计。
+      if (!subscribed) {
+        delete history.through_run_id;
+        delete history.next_before;
+      }
+      job.input.__run_insights = history;
+    }
   } catch {
     // 统计暂不可用时，普通业务照常领取。独立复盘缺少统计时由其 Skill 明确报缺。
     await db.query('ROLLBACK TO SAVEPOINT run_insights');

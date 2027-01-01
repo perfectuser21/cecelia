@@ -282,14 +282,15 @@ it('通用运行报告按租户与版本读取 100 份，锁定窗口且跨租�
       return (await claimFoundationTask(pool,{auth_routing:true,machine_id:'fixture-host',task_id:taskId})).job;
     };
     const primary=await claim(scope.tenantId);
-    const history=async (job,success,repeat=false)=>{
+    const history=async (job,success,repeat=false,legacy=false)=>{
       const runId=repeat?randomUUID():job.run_id;
       if(repeat)await startRun({taskId:job.task_id,runId,source:'commander-foundation',
         context:{workflow_key:fixture.key},definition:{...job.definition,attempt_key:runId}},{pool});
-      const result={
+      const result=legacy ? {foundation_result:{receipts:[{activity_key:'cleanup',outputs:{}}]}} : {
         run_report:{schema_version:1,status:success?'completed':'failed',workflow_id:scope.workflowId,
           workflow_key:fixture.key,workflow_definition_version_id:registration.current_definition_version_id,
-          review:{task_id:job.task_id,run_id:runId,goal_met:success,issues:[],suggestion:'不得回传历史原文'}},
+          review:{task_id:job.task_id,run_id:runId,goal_met:success,suggestion:'不得回传历史原文',
+            issues:success?[{activity_id:'digest',category:'skill',recovered:true,lesson:'已解决'}]:[]}},
         agent_sessions:[{activity_id:'digest',model:'fixture-child',status:'completed',attempt:1,
           tokens_in:8,tokens_out:3,cached_tokens:2,duration_ms:2000,outcome:success?'delivered':'fail'}],
       };
@@ -297,10 +298,17 @@ it('通用运行报告按租户与版本读取 100 份，锁定窗口且跨租�
         {pool,strict:true,emit:async()=>{}})).toEqual({updated:true});
       return runId;
     };
-    await history(primary,false);
+    const initialRun=await history(primary,false);
+    const next=await claim(scope.tenantId);
+    expect(next.input.__run_insights).toMatchObject({sample_size:1,versions:[{
+      workflow_definition_version_id:registration.current_definition_version_id,
+      followup:{trace:1,goal_unmet:1,missing_review:0},
+    }]});
+    expect(JSON.stringify(next.input.__run_insights)).not.toContain(initialRun);
+    expect(JSON.stringify(next.input.__run_insights.versions)).not.toContain('不得回传历史原文');
     let throughRunId;
     for(let n=0;n<100;n++)throughRunId=await history(primary,n>=10,true);
-    const foreign=await history(await claim(other),false);
+    const foreign=await history(await claim(other),false,false,true);
     await history(primary,true,true);
     const {loadRunInsights}=await import('../../workflow-foundation/run-insights.js');
     const insight=await loadRunInsights(pool,{...scope,throughRunId});
@@ -315,7 +323,8 @@ it('通用运行报告按租户与版本读取 100 份，锁定窗口且跨租�
     expect(await loadRunInsights(pool,{...scope,machineId:'other-host',throughRunId})).toMatchObject({sample_size:0});
     expect(await loadRunInsights(pool,{...scope,throughRunId:foreign})).toMatchObject({sample_size:0});
     expect(await loadRunInsights(pool,{...scope,tenantId:other,throughRunId})).toMatchObject({sample_size:0});
-    expect(await loadRunInsights(pool,{...scope,tenantId:other})).toMatchObject({sample_size:1,failed:1});
+    expect(await loadRunInsights(pool,{...scope,tenantId:other})).toMatchObject({sample_size:1,failed:1,
+      versions:[{followup:{cleanup:1,missing_review:1,trace:0}}]});
 
     // 下一张普通业务单领取时，冻结统计与业务参数分开，不共享前一租户的原文。
     installAppServer(fixture,'completed');
@@ -328,6 +337,10 @@ it('通用运行报告按租户与版本读取 100 份，锁定窗口且跨租�
     const frozen=JSON.parse(fs.readFileSync(file));
     expect(frozen.input).not.toHaveProperty('__run_insights');
     expect(frozen.run_insights).toMatchObject({sample_size:100,completed:91,failed:9});
+    expect(frozen.run_insights.issues).toContainEqual({activity_id:'digest',category:'skill',count:91,recovered:91});
+    expect(frozen.run_insights.recommendations).not.toContain('review_skill');
+    expect(frozen.run_insights).not.toHaveProperty('through_run_id');
+    expect(frozen.run_insights).not.toHaveProperty('next_before');
     expect(JSON.stringify(frozen.run_insights)).not.toContain('不得回传历史原文');
   } finally {await fixture.close();}
 },90000);

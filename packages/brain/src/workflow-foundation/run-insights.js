@@ -1,3 +1,4 @@
+import {categories,summarizeFollowup} from './run-followup.js';
 import {UUID} from './contracts.js';
 
 // 仅从执行账本取数。版本、归属、截止点均来自同一范围，任务输入不得自行指定租户。
@@ -28,7 +29,9 @@ const WINDOW_SQL = `
     to_char(ended_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ended_at,
     round(extract(epoch FROM ended_at - started_at)*1000)::float8 AS duration_ms,
     result->'run_report' AS report, result->'agent_sessions' AS sessions,
-    result #>> '{foundation_result,workflow_result,status}' AS legacy_status
+    result #>> '{foundation_result,workflow_result,status}' AS legacy_status,
+    jsonb_path_query_array(COALESCE(result #> '{foundation_result,workflow_result,deliveries}',
+      result #> '{foundation_result,receipts}'), '$[*].activity_key') AS legacy_keys
   FROM batch ORDER BY batch.ended_at DESC, run_id DESC`;
 
 const validId = id => typeof id === 'string' && UUID.test(id);
@@ -66,7 +69,6 @@ export async function loadRunInsights(db,options={}) {
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const round = n => Number(n.toFixed(6));
 const validKey = k => typeof k === 'string' && /^[A-Za-z0-9_.:/-]{1,128}$/.test(k);
-const categories = new Set(['platform','agent','workflow','skill','infrastructure','provider','data','unknown']);
 
 function latency(rows) {
   const values = rows.map(row=>row.duration_ms).filter(count).sort((a,b)=>a-b);
@@ -149,7 +151,7 @@ function compareVersions([latest,previous]) {
 export function summarizeRunInsights(input) {
   const rows = input.map(r=>({...r,report:r.report?.schema_version===1 ? r.report : null}));
   const versions = Array.from(groupBy(rows,r=>r.workflow_definition_version_id),([id,batch])=>({
-    workflow_definition_version_id:id,...outcomes(batch),
+    workflow_definition_version_id:id,...outcomes(batch),followup:summarizeFollowup(batch),
   }));
   const reviews = rows.map(r=>r.report?.review).filter(review=>Array.isArray(review?.issues));
   const sessionSets = rows.map(r=>Array.isArray(r.sessions)
@@ -162,7 +164,7 @@ export function summarizeRunInsights(input) {
   if (regression?.success_rate_delta<0 || regression?.p50_ms_delta>0) recommendations.add('compare_version_regression');
   if (activities.some(a=>a.retries>0)) recommendations.add('inspect_retries');
   if (reviews.length < rows.length || sessionSets.length < rows.length) recommendations.add('check_coverage');
-  for (const {category} of issues) recommendations.add('review_'+category);
+  for (const {category,count,recovered} of issues) if (count>recovered) recommendations.add('review_'+category);
   // 仅累计明确币种的账单。不用总 Token 倒推有缓存折扣的费用。
   const costs = rows.map(r=>r.report?.cost).filter(c=>validKey(c?.rate_version) &&
     typeof c.currency==='string' && /^[A-Z]{3}$/.test(c.currency) && Number.isFinite(c.amount) && c.amount>=0);

@@ -1,3 +1,4 @@
+import {followupNotes} from './run-followup.js';
 import {buildRunReport} from './run-report.js';
 import {agentRunMetrics} from './agent-sessions.js';
 import {SKILL_DELIVERIES_MODE,validNativeWorkflowVerification,validWorkflowResult} from './workflow-result.js';
@@ -91,7 +92,7 @@ export async function reconcileFoundationTask(pool,taskId,input,services={}){
   const evidence=[{ref:`dbos:commander-foundation:${job.run_id}`,run_id:job.run_id,definition_sha256:job.run.definition_sha256},...(workflowResult?.evidence??[]),
    ...(proof.status==='completed'?proof.result?.workflow_verification?.evidence??[]:[])];
   const summary=proof.reason==='foundation_workflow_verification_required'?'Workflow 已交件，待独立业务验收':workflowResult?.summary;
-  const merged={actor:workflowResult?'workflow-agent':'commander-foundation',summary:summary??(proof.status==='completed'?'固定Workflow已由DBOS与独立checker确认完成':'固定Workflow未通过，原运行保留待检查'),evidence,foundation_result:proof.result??null,handoff:buildHandoff({task_id:taskId,title:task.title,verdict:proof.status==='completed'?'PASS':'FAIL',done:['已核验原DBOS运行并保存冻结版本与结果'],not_done:proof.status==='completed'?[]:['业务未通过或执行状态未知'],next_steps:[],artifacts:{docs:evidence.map(e=>e.ref)}})};
+  const merged={actor:workflowResult?'workflow-agent':'commander-foundation',summary:summary??(proof.status==='completed'?'固定Workflow已由DBOS与独立checker确认完成':'固定Workflow未通过，原运行保留待检查'),evidence,foundation_result:proof.result??null,handoff:buildHandoff({task_id:taskId,title:task.title,verdict:proof.status==='completed'?'PASS':'FAIL',done:['已核验原DBOS运行并保存冻结版本与结果'],not_done:proof.status==='completed'?[]:['业务未通过或执行状态未知'],next_steps:followupNotes(run_report,proof.result?.receipts),artifacts:{docs:evidence.map(e=>e.ref)}})};
   const diagnostic=preflightDiagnostic(proof.result?.diagnostic);
   if(proof.status==='blocked')await db.query("UPDATE tasks SET status='blocked',blocked_at=NOW(),blocked_reason='foundation_needs_review',blocked_detail=$2::jsonb,result=result||$3::jsonb,updated_at=NOW() WHERE id=$1 AND status='in_progress'",[taskId,JSON.stringify({run_id:job.run_id,reason:proof.reason??'foundation_checker_needs_review',...(diagnostic?{diagnostic}:{}),evidence}),JSON.stringify(merged)]);
   else{
