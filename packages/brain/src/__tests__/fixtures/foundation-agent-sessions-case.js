@@ -6,7 +6,8 @@ import {reconcileFoundationTask} from '../../workflow-foundation/reconcile.js';
 import {digest} from '../../orchestrator/commander-decision.js';
 import {activityProgressOf} from '../../lib/notion-activity-progress.js';
 
-it.each(['completed','blocked'])('发布的纯 Skill 按通用回执结单，且真实数据库保留本次运行的交件及主子会话 (%s)',async status=>{
+it.each(['completed','blocked','failed','goal_unmet','unresolved'])('发布的纯 Skill 按通用回执结单，且真实数据库保留本次运行的交件及主子会话 (%s)',async scenario=>{
+ const status=['goal_unmet','unresolved'].includes(scenario)?'completed':scenario;
  const fixture=await foundationHttpFixture({nativeChallenge:true,nativeVerifier:false,
   nativeActivityKeys:['digest','review']});
  try {
@@ -39,6 +40,10 @@ it.each(['completed','blocked'])('发布的纯 Skill 按通用回执结单，且
     expect(progress.status).toBe(200);
    }
   }
+  if(status==='failed')Object.assign(workflow_result,{status:'failed',deliveries:[]});
+  const run_review={task_id:taskId,run_id:job.run_id,goal_met:scenario!=='goal_unmet',
+    issues:scenario==='unresolved'?[{activity_id:'digest',category:'skill',recovered:false,lesson:'内部教训'}]:[],
+    suggestion:'内部建议'};
   const main={thread_id:randomUUID(),activity_id:null,status:'aborted',model:'fixture-main',
    started_at:'2026-12-14T08:00:00.000Z',ended_at:'2026-12-14T08:00:31.123Z',tokens_in:100,tokens_out:10,cached_tokens:80};
   const child={thread_id:randomUUID(),activity_id:'digest',model:'fixture-child',status:'completed',
@@ -48,7 +53,7 @@ it.each(['completed','blocked'])('发布的纯 Skill 按通用回执结单，且
   const agent_sessions=[{...main,prompt:'private'},retry,child,child,null,{...child,thread_id:randomUUID(),activity_id:'foreign'},review];
   const readWorkflow=async()=>({workflowID:`commander-foundation:${job.run_id}`,applicationVersion:run.runtime_revision,
    status:'SUCCESS',input:[run,'native-parent'],output:{task_id:taskId,run_id:job.run_id,status:'agent_exited',
-    agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl',agent_sessions},workflow_result}});
+    agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl',agent_sessions,...(status==='completed'?{run_review}:{})},workflow_result}});
   const reconcile=()=>reconcileFoundationTask(fixture.pool,taskId,{machine_id,run_id:job.run_id},{readWorkflow});
   expect((await reconcile()).status).toBe(status);
   expect((await reconcile()).status).toBe(status);
@@ -56,6 +61,16 @@ it.each(['completed','blocked'])('发布的纯 Skill 按通用回执结单，且
   expect(saved).toMatchObject({status,result:{
    foundation_reconciliation:{status,dbos_status:'SUCCESS',result_sha256:digest(saved.result.foundation_result)},foundation_result:{workflow_result},
   }});
+  const steps=saved.result.handoff.next_steps;
+  if(scenario==='completed')expect(steps).toEqual([]);
+  else {
+   expect(steps).toHaveLength(1);
+   expect(steps[0]).toMatchObject({kind:'note',title:expect.stringContaining('原主')});
+   expect(steps[0].title).toContain('不重放');
+   expect(steps[0].detail).toContain(status==='completed'?'完成疑点':status==='blocked'?'非收尾':'无交件');
+   expect(steps[0].detail).toContain(status==='completed'?(scenario==='unresolved'?'活动序号 1':'目标未达'):'缺复盘');
+   expect(JSON.stringify(steps)).not.toMatch(/内部|fixture|digest|native/);
+  }
   expect(saved.result.foundation_result).not.toHaveProperty('workflow_verification');
   if(status==='completed')expect(activityProgressOf({...saved,id:taskId,
    workflow_activities:run.contract.activities.map(({key})=>({id:key,label:key})),
@@ -66,8 +81,8 @@ it.each(['completed','blocked'])('发布的纯 Skill 按通用回执结单，且
   expect(rows[0].result.agent_sessions).toEqual([
    {...main,attempt:1,duration_ms:31123,outcome:status},
    {...child,attempt:1,duration_ms:1456,outcome:'unknown'},
-   {...retry,attempt:2,duration_ms:1456,outcome:'delivered'},
-   {thread_id:review.thread_id,activity_id:'review',attempt:1,duration_ms:null,outcome:status==='completed'?'delivered':'fail',
+   {...retry,attempt:2,duration_ms:1456,outcome:status==='failed'?'unknown':'delivered'},
+   {thread_id:review.thread_id,activity_id:'review',attempt:1,duration_ms:null,outcome:status==='completed'?'delivered':status==='failed'?'unknown':'fail',
     status:'unknown',model:null,started_at:null,ended_at:null,tokens_in:null,tokens_out:null,cached_tokens:null},
   ]);
   for(const result of [saved.result,rows[0].result])expect(result.foundation_result.agent_process).not.toHaveProperty('agent_sessions');

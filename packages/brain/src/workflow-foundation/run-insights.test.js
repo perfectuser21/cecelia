@@ -70,7 +70,7 @@ describe('底座运行窗口', () => {
     expect(result.activities).toMatchObject([{activity_id:'inspect',attempts:2,retries:1,delivered:1}]);
     expect(result.models.find(m=>m.model==='sol')).toMatchObject({tokens_in:500,tokens_out:40,cached_tokens:400});
     expect(result.issues).toContainEqual({activity_id:'inspect',category:'skill',count:1,recovered:1});
-    expect(result.recommendations).toContain('review_skill');
+    expect(result.recommendations).not.toContain('review_skill');
     expect(result.p50_ms).toBe(100);
   });
 
@@ -92,4 +92,19 @@ describe('底座运行窗口', () => {
     expect(summary).toMatchObject({blocked:1,failed:0,coverage:{report_runs:0,review_runs:0},regression:null});
     expect(JSON.stringify(summary)).not.toContain('private');
   });
+});
+
+it('原单复核按冻结版本分流，未恢复活动按序号每单只计一次',()=>{
+  const issue={activity_id:'inspect',category:'skill',recovered:false,lesson:'私有说明'};
+  const report={schema_version:1,activity_keys:['inspect'],review:{goal_met:true,issues:[issue,issue]}};
+  const {versions,recommendations}=summarizeRunInsights([
+    row(1,{report}),row(2,{report:{...report,review:{goal_met:true,issues:[{...issue,recovered:true}]}}}),
+    row(3,{workflow_definition_version_id:uuid(2),status:'failed',legacy_keys:['cleanup','inspect']}),
+    row(4,{workflow_definition_version_id:uuid(2),status:'failed',report:{...report,delivered_keys:['cleanup']}}),
+  ]);
+  expect(recommendations).toContain('review_skill');
+  expect(versions.map(v=>v.followup)).toEqual([
+    {uncertain:1,trace:0,cleanup:0,effects:0,unresolved:1,missing_review:0,goal_unmet:0,activities:{1:1},open_by_activity:{1:{skill:1}}},
+    {uncertain:0,trace:0,cleanup:1,effects:1,unresolved:1,missing_review:1,goal_unmet:0,activities:{1:1},open_by_activity:{1:{skill:1}}},
+  ]);
 });
