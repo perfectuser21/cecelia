@@ -23,19 +23,48 @@ export function verificationPrompt(instances,mode){
   '然后用 fork_turns=none 和 after 对应的原 agent_type 派只读独立子线程，task_name 为 实例名_readback。向其完整转达此协议和冻结标准。子线程须逐份再次执行 /bin/cat 并依法独立查询 Skill 指定的真实来源，仅在全部标准满足时通过。',
   '原生只读查询须为独立成功的工具调用。PG 可用 psql -X -A -t -q -c "SELECT 列 FROM 表 WHERE 已授权范围条件"；受管设备可用 adb -P 已分配端口 -s 已分配串号 shell -T dumpsys 服务名 等只读观察。不得传凭据、拼接命令、用打印或本地文件代替外部读回。若授权要求与此不符或缺少可信输出，停止核验。',
   '子线程对非空查询输出去两端空白后的 UTF-8 字节计算 query_sha256，按顺序计算每份交件原始字节的 SHA-256。仅将摘要、脱敏依据和结论用 apply_patch 新建到独立的 evidence/报告.json，字段 task_id、run_id、phase、verdict、checks（交件摘要数组）、query_sha256 和 assessment（逐项判据和复核依据）。',
-  '子线程最后以相同 PHASE_FACTS 消息加 proof 字段指向报告相对路径，不能传正文。主线程等该子线程完成再调核验工具。未核实、缺证或冲突一律不得声明 PASS。'
+  '独立读回发现不符或缺证时，子线程仅发一行 PHASE_FACTS {"phase":"实例名","files":["evidence/文件.json"],"verdict":"FAIL","activity":"范围内活动键","field":"交件.vid"}。缺证用 UNKNOWN。files 与主线程相同，field 只写字段名，不写值。主线程等结束后调用同一工具取得诊断，诊断只用于核对，不是通过凭证。',
+  '仅通过时，子线程最后以相同 PHASE_FACTS 消息加 proof 字段指向报告相对路径，不能传正文。主线程等该子线程完成再调核验工具。未核实、缺证或冲突一律不得声明 PASS。'
  ].join('\n'):
   '，只传 instance_key 和受信原单、交件、独立读回、语义复核的指针 order、delivery、readback、review。无语义复核时 review 传空字符串。';
  return '\n必须按顺序执行核验。'+instances.map(i=>'完成 '+i.after+' 后核验 '+i.key).join('，')+
-  '。主线程调用 '+name+instruction+'未通过不得继续依赖动作或报告完成。\n';
+  '。主线程调用 '+name+instruction+'未通过不得继续依赖动作或报告完成。宿主诊断仅列脱敏字段，FAIL 核对差异，UNKNOWN 补证，verifier_error 核实核验通道。诊断不授权重做业务动作。\n';
 }
 function checkArgs(args,mode){
  const required=requiredFields(mode);
  need(args&&Object.keys(args).length===required.length&&required.every(k=>Object.hasOwn(args,k)&&typeof args[k]==='string'
   &&args[k].length<=2048&&args[k].trim()===args[k]&&(k==='review'||args[k])));
 }
-// 只允许本次调用经过的固定阶段进入提示，不转发内部异常、参数或原件。
+// 004 的字段路径和语义复核缺项可能来自原件。只投影固定标签，不传播任意键名、值或内部异常。
+const labels=new Set([
+ '与读回全文一致的独立原件','独立原件.ref','独立原件.actor','独立原件.source','运行异常',
+ 'id','run_id','object_id','phase','指定读回来源','读回来源','有效时段内的读回','原单目标',
+ '预期副作用','交件','读回','交件副作用','读回副作用','语义要求','绑定原件的 run-verify 结论',
+ '语义复核','完整语义断言'
+]);
+for(const role of ['交件','读回']){
+ for(const field of ['activities','matched','object_id','workflow_key','scope','revision','vid','count','ready','released','status','checks','verdict']){
+  labels.add(role+'.'+field);
+ }
+}
+function safeLabels(values){
+ return Array.isArray(values)?[...new Set(values.map(value=>labels.has(value)?value:'其他项目'))]:[];
+}
+function diagnosticOf(result){
+ const verdict=result?.verdict;
+ return verdict==='FAIL'||verdict==='UNKNOWN'
+  ?{verdict,differences:safeLabels(result.differences),missing:safeLabels(result.missing)}
+  :{verdict:'verifier_error',differences:[],missing:[]};
+}
+export class VerificationRejection extends Error{
+ constructor(result){
+  super('foundation_worker_verification_rejected');
+  this.diagnostic=diagnosticOf(result);
+ }
+}
+
 const diagnostics=new Map([
+ ['readback','独立读回未通过'],
  ['ownership','执行权或运行版本未确认'],['instance','实例顺序或请求不符'],
  ['delivery','主线程交件未确认'],['binding','独立读回线程绑定未确认'],
  ['reread','独立重读交件未确认'],['query','未确认有效的独立查询'],
@@ -44,15 +73,31 @@ const diagnostics=new Map([
  ['host','宿主核验未确认'],['ledger','动作账回执未确认']
 ]);
 export async function toolResponse(verification,threadId,params){
- let stage;
+ let stage,rejection;
  try{
   need(threadId&&threadId===params?.threadId&&params.tool===name&&params.namespace==null);
   checkArgs(params.arguments,verification.mode);
-  const receipt=await verification.call(params.arguments,key=>{stage=key;});
+  const receipt=await verification.call(params.arguments,(key,detail)=>{stage=key;rejection=detail;});
   return {success:true,contentItems:[{type:'inputText',text:JSON.stringify(receipt)}]};
- }catch{
+ }catch(error){
   const reason=verification?.mode==='managed'&&diagnostics.get(stage);
   const text=reason?'核验未通过。'+reason+'，停止依赖动作。':'核验未通过。请核实当前实例及独立原件，停止依赖动作。';
+  if(stage==='readback'&&rejection){
+   const {activity,verdict,field}=rejection;
+   const info=diagnosticOf({verdict,[verdict==='FAIL'?'differences':'missing']:[field]});
+   const diagnostic={instance_key:params.arguments.instance_key,source:'readback',activity,...info,message:text};
+   return {success:false,contentItems:[{type:'inputText',text:JSON.stringify(diagnostic)}]};
+  }
+  if(stage==='host'){
+   const instance=verification.instances?.find(row=>row.key===params.arguments.instance_key);
+   const detail=error instanceof VerificationRejection?error.diagnostic:diagnosticOf();
+   const diagnostic={instance_key:instance?.key,...detail,message:text};
+   // after 仅标记核验时机。多活动核验没有字段到活动的绑定，不推断归属。
+   if(instance?.scope?.length===1&&[...detail.differences,...detail.missing].some(label=>label.startsWith('交件'))){
+    diagnostic.activity=instance.scope[0];
+   }
+   return {success:false,contentItems:[{type:'inputText',text:JSON.stringify(diagnostic)}]};
+  }
   return {success:false,contentItems:[{type:'inputText',text}]};
  }
 }
@@ -62,7 +107,7 @@ export function serveVerification(child,verification){
  child.on('message',async message=>{
   if(message?.type!==protocol||!child.connected)return;
   const {id,args,prior,packet}=message;
-  let evidence;
+  let evidence,diagnostic;
   try{
    checkArgs(args,verification.mode);
    const {instance_key,...refs}=args;
@@ -71,8 +116,11 @@ export function serveVerification(child,verification){
    const result=managed?await verification.run(instance_key,undefined,prior,packet)
     :await verification.run(instance_key,refs,prior);
    if(result.verdict==='PASS')evidence=result.evidence_sha256;
-  }catch{/* 原件、内部报错和回调细节不回传给模型。 */}
-  if(child.connected)child.send({type:protocol,id,evidence},()=>{});
+   else diagnostic=diagnosticOf(result);
+  }catch(error){
+   if(error instanceof VerificationRejection)diagnostic=error.diagnostic;
+  }
+  if(child.connected)child.send({type:protocol,id,evidence,diagnostic},()=>{});
  });
 }
 
@@ -89,6 +137,9 @@ function requestVerification(args,prior,deadline,channel,packet){
   function failed(){cleanup();reject(Error('workflow_parent_verification_unavailable'));}
   function receive(response){
    if(response?.type!==protocol||response.id!==id)return;
+   if(response.diagnostic!==undefined){
+    cleanup();reject(new VerificationRejection(response.diagnostic));return;
+   }
    if(!hash.test(response.evidence))return failed();
    cleanup();resolve(response.evidence);
   }
