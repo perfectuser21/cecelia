@@ -299,6 +299,8 @@ async function probeDisposableResources({
           'create',
           '--name',
           containerName,
+          '--network',
+          'none',
           '--mount',
           `type=bind,src=${worktreePath},dst=/workspace,readonly`,
           '--entrypoint',
