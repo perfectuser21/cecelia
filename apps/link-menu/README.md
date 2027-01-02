@@ -31,3 +31,13 @@ cd "$HOME/Downloads/LinkMenu-build"
 LinkMenu.app/Contents/MacOS/LinkMenu --preview "$PWD/Preview.png"
 open LinkMenu.app
 ```
+
+## 验证重试与玻璃效果
+
+在构建输出目录运行以下命令。它先刷新一次，再对发现的中继设备执行和 Try Direct 按钮相同的探测，最后将结果导出为图片。
+
+```bash
+LinkMenu.app/Contents/MacOS/LinkMenu --preview-retry "$PWD/Retry.png"
+```
+
+全直连时按钮置灰，预览不会生成重试记录。有中继时，Last try 只统计本轮尝试的设备。要检查磨砂效果，请打开菜单栏的 Orbit，在不同明暗的窗口前观察弹窗。静态图片不包含桌面内容。
