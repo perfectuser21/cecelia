@@ -44,8 +44,8 @@ import SwiftUI
     }
 }
 
-private let iris = Color(red: 0.72, green: 0.72, blue: 0.98)
-private let subdued = Color(red: 0.62, green: 0.63, blue: 0.70)
+private let bright = Color(white: 0.94)
+private let subdued = Color(white: 0.65)
 
 private struct Glyph: View {
     let kind: String
@@ -126,11 +126,9 @@ private struct Glyph: View {
 private extension LinkSample {
     var direct: Bool { !isLocal && !isRelay && !isFailure && ms != nil }
 
-    var tint: Color {
-        if isFailure { return Color(red: 1, green: 0.53, blue: 0.54) }
-        if ms == nil { return subdued }
-        if isRelay { return Color(red: 0.98, green: 0.74, blue: 0.44) }
-        return Color(red: 0.46, green: 0.85, blue: 0.74)
+    var ringTone: Color {
+        if direct { return .white }
+        return Color(white: isRelay ? 0.57 : 0.28)
     }
 }
 
@@ -156,7 +154,7 @@ private struct PathOverview: View {
                     ForEach(peers.indices, id: \.self) { index in
                         let step = 1 / CGFloat(peers.count)
                         Circle().trim(from: CGFloat(index) * step, to: (CGFloat(index) + 0.88) * step)
-                            .stroke(peers[index].tint, lineWidth: 3.5).rotationEffect(.degrees(-90))
+                            .stroke(peers[index].ringTone, lineWidth: 3.5).rotationEffect(.degrees(-90))
                     }
                     Text("\(peers.count)").font(.system(size: 14, weight: .semibold, design: .rounded))
                 }.frame(width: 34, height: 34).accessibilityHidden(true)
@@ -171,14 +169,14 @@ private struct PathOverview: View {
                 } label: {
                     Text(monitor.phase == .retrying ? "Trying…" : "Try Direct")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(iris).frame(width: 82, height: 30)
-                        .background(iris.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                        .foregroundStyle(Color(white: 0.08)).frame(width: 82, height: 30)
+                        .background(bright, in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain).disabled(monitor.busy || relayed == 0)
                 .help("Ask Tailscale to try up to 12 times per relayed device. Routes may stay relayed.")
             }
             if let lastTry = monitor.lastTry, monitor.phase != .retrying {
-                Text("Last try  ·  " + lastTry).font(.caption).foregroundStyle(iris)
+                Text("Last try  ·  " + lastTry).font(.caption).foregroundStyle(bright)
                     .lineLimit(1).minimumScaleFactor(0.85)
             }
         }
@@ -199,12 +197,20 @@ struct DeviceRow: View {
         } label: {
             HStack(spacing: 0) {
                 Glyph(kind: row.icon ?? "server")
-                    .frame(width: 20, height: 20).foregroundStyle(hover ? iris : subdued)
+                    .frame(width: 20, height: 20).foregroundStyle(hover ? bright : subdued)
                     .padding(.trailing, 12)
                 Text(row.name).font(.system(size: 13, weight: .medium))
                     .frame(width: 122, alignment: .leading)
-                Circle().fill(row.tint).frame(width: 6, height: 6).padding(.trailing, 7)
-                Text(row.pathLabel).font(.system(size: 12)).foregroundStyle(row.tint)
+                Group {
+                    if row.direct {
+                        Circle().fill(.white)
+                    } else if row.isRelay {
+                        Circle().strokeBorder(Color(white: 0.78), lineWidth: 1.2)
+                    } else {
+                        Capsule().fill(subdued).frame(height: 1.5)
+                    }
+                }.frame(width: 7, height: 7).padding(.trailing, 7)
+                Text(row.pathLabel).font(.system(size: 12)).foregroundStyle(row.direct ? bright : row.isRelay ? Color(white: 0.78) : subdued)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let value = row.ms {
                     Text("\(value)").font(.system(size: 14, weight: .medium)).monospacedDigit()
@@ -214,13 +220,13 @@ struct DeviceRow: View {
                 }
                 if row.url != nil {
                     Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(iris).opacity(hover ? 1 : 0.45)
+                        .foregroundStyle(bright).opacity(hover ? 1 : 0.45)
                         .frame(width: 19, alignment: .trailing)
                 } else { Color.clear.frame(width: 19, height: 1) }
             }
             .lineLimit(1).minimumScaleFactor(0.8)
             .padding(.horizontal, 10).frame(height: 41)
-            .background(iris.opacity(hover && row.url != nil ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .background(bright.opacity(hover && row.url != nil ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).onHover { hover = $0 }
@@ -239,7 +245,7 @@ struct LinkPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Glyph(kind: "orbit").frame(width: 34, height: 34).foregroundStyle(iris)
+                Glyph(kind: "orbit").frame(width: 34, height: 34).foregroundStyle(bright)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Orbit").font(.system(size: 20, weight: .semibold, design: .rounded))
                     Text(monitor.rows.first(where: { $0.isLocal })?.name ?? "This Mac")
@@ -252,19 +258,19 @@ struct LinkPanel: View {
                 }
                 Button { Task { await monitor.refresh() } } label: {
                     Image(systemName: monitor.busy ? "ellipsis" : "arrow.clockwise")
-                        .font(.system(size: 14, weight: .medium)).foregroundStyle(iris)
-                        .frame(width: 30, height: 30).background(iris.opacity(0.10), in: Circle())
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(bright)
+                        .frame(width: 30, height: 30).background(bright.opacity(0.10), in: Circle())
                 }.buttonStyle(.plain).disabled(monitor.busy).help("Refresh paths").accessibilityLabel("Refresh paths")
             }.padding(.horizontal, 21).frame(height: 72)
             if !peers.isEmpty { PathOverview(monitor: monitor, peers: peers) }
             if let error = monitor.error {
-                Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).padding(22)
+                Text(error).foregroundStyle(bright).fixedSize(horizontal: false, vertical: true).padding(22)
             } else if peers.isEmpty {
                 Text(monitor.busy ? "Checking paths…" : "No devices").foregroundStyle(subdued).padding(22)
             }
             ForEach(groups, id: \.self) { group in
                 HStack(spacing: 12) {
-                    Text(group).tracking(1.5).font(.system(size: 10, weight: .semibold)).foregroundStyle(iris)
+                    Text(group).tracking(1.5).font(.system(size: 10, weight: .semibold)).foregroundStyle(subdued)
                     Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
                 }.padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 4)
                 ForEach(peers.filter { $0.group == group }) { row in
@@ -282,9 +288,9 @@ struct LinkPanel: View {
                 Button("Quit Orbit") { NSApp.terminate(nil) }.buttonStyle(.plain)
             }.font(.system(size: 11)).foregroundStyle(subdued).padding(.horizontal, 22).frame(height: 40)
         }.frame(width: 410).fixedSize(horizontal: false, vertical: true)
-        .background(RadialGradient(colors: [Color(red: 0.165, green: 0.16, blue: 0.235),
-                                          Color(red: 0.092, green: 0.095, blue: 0.115)],
-                                   center: .topLeading, startRadius: 4, endRadius: 290))
+        .foregroundStyle(bright)
+        .background(Color(white: 0.066))
+        .tint(.white)
         .environment(\.colorScheme, .dark)
     }
 }
