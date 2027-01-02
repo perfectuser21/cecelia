@@ -114,9 +114,32 @@ export function prepareVerificationHost({host,verified,workflow,keys,job,stage})
  const entry=registration(registry,plan,host.binding);
  verifyOrigins(host.source_origins,revision,registry.contract);
  validateInstances(plan,keys,job.input);
+ const readers=new Map();
+ if(host.readers!==undefined){
+  requireHost(managed&&host.readers!==null&&typeof host.readers==='object'&&!Array.isArray(host.readers),'reader');
+  for(const [key,reader] of Object.entries(host.readers)){
+   const index=plan.instances.findIndex(instance=>instance.key===key);
+   requireHost(index>=0&&typeof reader==='function','reader');
+   readers.set(key,{index,reader});
+  }
+ }
+ const read_keys=Object.freeze(plan.instances.map(instance=>instance.key).filter(key=>readers.has(key)));
  const used=new Set();
  const {directory,recheck}=stage(registry,checkImports);
  let next=0,busy=false;
+ async function read(instance_key){
+  const registered=readers.get(instance_key);
+  requireHost(registered,'reader');
+  // 恢复时首次 run 才收到 prior，当前实例由 verificationSession 校验。
+  requireHost(!busy&&registered.index>=next,'sequence');
+  busy=true;
+  try{
+   const {reader}=registered;
+   const rows=await reader();
+   requireHost(Array.isArray(rows)&&rows.length>0&&rows.every(row=>row&&typeof row==='object'&&!Array.isArray(row)),'reader');
+   return rows;
+  }finally{busy=false;}
+ }
  async function run(instance_key,supplied,prior,packet){
   requireHost(managed?supplied===undefined&&packet!=null:packet===undefined,'mode');
   if(!busy&&!next&&prior!==undefined){
@@ -161,5 +184,5 @@ export function prepareVerificationHost({host,verified,workflow,keys,job,stage})
    return result;
   }finally{busy=false;}
  }
- return Object.freeze({instances:structuredClone(plan.instances),binding_sha256:digest(host.binding),...(managed?{mode:'managed'}:{}),run});
+ return Object.freeze({instances:structuredClone(plan.instances),binding_sha256:digest(host.binding),...(managed?{mode:'managed',read_keys,read}:{}),run});
 }

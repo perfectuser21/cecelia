@@ -410,7 +410,7 @@ export async function runCodexWorkflowParent({
     '交接带上本步冻结 Skill 路径、主机说明、授权边界和上述读取要求，不传凭据。核对 task_id、run_id，仅复用作用域匹配且在有效期内的证据，仅传增量及原件索引（冻结输入路径、工作目录 evidence 下的文件位置）。动态页面、租约与写后结果须重新核实。',
     '派出子 Agent 后用 wait_agent 等交件，最早租约到期或任务截止前留足介入时间，避免频繁轮询，核实回执后继续。',
   ].join('\n');
-  const prompt=`${roles.prompt}分段完整读取 Workflow Skill ${path.join(frozen,workflowSkill.path)}，按需查任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${handoff}\n${verification?verificationPrompt(verification.instances,verification.mode):''}${progress}\n${reviewPolicy.join('\n')}`;
+  const prompt=`${roles.prompt}分段完整读取 Workflow Skill ${path.join(frozen,workflowSkill.path)}，按需查任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${handoff}\n${verification?verificationPrompt(verification.instances,verification.mode,verification.readKeys):''}${progress}\n${reviewPolicy.join('\n')}`;
   const transcriptPath=path.join(directory,'native.jsonl');
   let stdout,stderr;
   try{

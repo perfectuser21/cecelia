@@ -25,13 +25,15 @@ function request(params=args,thread='threadId'){
  `;
 }
 
-async function scenario(t,agentRoot,verify=async()=>{}){
+async function scenario(t,agentRoot,verify=async()=>{},readKeys){
  const launch=fixture(t);
  const channel=spawn(process.execPath,['--input-type=module','-e',`
   import {serveVerification} from '${new URL('../verification-channel.mjs',import.meta.url).href}';
   import assert from 'node:assert/strict';
   let count=0;
-  serveVerification(process,{mode:${agentRoot?"'managed'":'undefined'},async run(key,refs,prior,packet){
+  serveVerification(process,{mode:${agentRoot?"'managed'":'undefined'},async read(key){
+   assert.equal(key,'final');return [{count:1}];
+  },async run(key,refs,prior,packet){
    assert.equal(++count,1);
    if(${!!agentRoot}){
     assert.equal(refs,undefined);
@@ -61,6 +63,7 @@ async function scenario(t,agentRoot,verify=async()=>{}){
   runtime_revision:'b'.repeat(64),definition_sha256:'c'.repeat(64),input:launch.input};
  const plan={instances:[{key:'final',after:'work',scope:['work']}],binding_sha256:'a'.repeat(64)};
  if(agentRoot)plan.mode='managed';
+ if(readKeys)plan.read_keys=readKeys;
  const recover=()=>verificationSession({plan,run,store,verify,channel,agentRoot});
  launch.verification=await recover();
  return {launch,recover,saved,store};
@@ -103,17 +106,43 @@ function phaseMessages(launch,variant=''){
  const facts={phase:'final',files,verdict:'PASS'};
  cmd(threadId,'read1','/bin/cat '+files[0],data);
  if(variant!=='missing-parent')event(threadId,{type:'agentMessage',id:'parent',text:'PHASE_FACTS '+JSON.stringify(facts)});
+ function launchChild(){
  if(variant!=='unbound')event(threadId,{type:'subAgentActivity',id:'bind',kind:'started',agentPath:'/root/final_readback',agentThreadId:child});
  if(variant!=='missing-read')cmd(child,'read2','/bin/cat '+files[0],data);
+ }
+ if(variant==='managed-read'){
+  const requests=()=>fs.readFileSync('requests.jsonl','utf8').trim().split('\\n').map(x=>JSON.parse(x));
+  const tool=requests().find(x=>x.method==='thread/start').params.dynamicTools.find(t=>t.name==='read_verification_source');
+  assert.deepEqual(tool.inputSchema.properties.instance_key.enum,['final']);
+  assert(goal.objective.includes(tool.name));
+  globalThis.follow=()=>{
+   const {result}=requests().find(x=>x.id==='route');
+   assert.equal(result.success,true);
+   const file=result.contentItems[0].text;
+   launchChild();
+   const bytes=fs.readFileSync(file,'utf8');
+   cmd(child,'source','/bin/cat '+file,bytes);
+   const {rows:sourceRows,query_sha256}=JSON.parse(bytes);
+   assert.deepEqual(sourceRows,[{count:1}]);
+   prove(query_sha256);
+   ${request({instance_key:'final'})}
+  };
+  send({method:'item/tool/call',id:'route',params:{threadId,turnId,tool:tool.name,arguments:{instance_key:'final'}}});
+ }else{
+ launchChild();
  cmd(child,'query',variant==='print'?'echo sample':'psql -X -A -t -q -c "SELECT value FROM facts WHERE id=42"','sample');
+ prove(hash(variant==='different'?'other':'sample'));
+ }
+ function prove(query_sha256){
  fs.writeFileSync(proof,JSON.stringify({task_id:'${launch.taskId}',run_id:'${launch.runId}',phase:'final',verdict:'PASS',
-  checks:[hash(data)],query_sha256:hash(variant==='different'?'other':'sample'),assessment:'对照独立读回核实该项。'}));
+  checks:[hash(data)],query_sha256,assessment:'对照独立读回核实该项。'}));
  event(child,{type:'fileChange',id:'proof',status:'completed',changes:[{kind:{type:'add'},path:proof}]});
  const reply=['FAIL','UNKNOWN','wrong-activity','private-field'].includes(variant)
   ?{...facts,verdict:variant==='UNKNOWN'?variant:'FAIL',activity:variant==='wrong-activity'?'private':'work',
     field:variant==='private-field'?'private':'交件.vid'}:{...facts,proof};
  event(child,{type:'agentMessage',id:'checker',text:'PHASE_FACTS '+JSON.stringify(reply)});
  if(variant!=='unfinished')notify('turn/completed',{threadId:child,turn:{id:turnId,status:'completed'}});
+ }
  `;
 }
 
@@ -140,7 +169,7 @@ test('受管工具只接受实例名，主线程及动作账均不持有私有�
  const tool=log.trim().split('\n').map(line=>JSON.parse(line)).find(x=>x.method==='thread/start').params.dynamicTools[0];
  assert.deepEqual(Object.keys(tool.inputSchema.properties),['instance_key']);
  assert.deepEqual(tool.inputSchema.required,['instance_key']);
- assert.doesNotMatch(log+JSON.stringify([...saved.values()]),/private-upstream|order-ref/);
+ assert.doesNotMatch(log+JSON.stringify([...saved.values()]),/private-upstream|order-ref|read_verification_source/);
  assert.doesNotMatch(fs.readFileSync(path.join(launch.runDir,'workflow-agent/native.jsonl'),'utf8'),/private-test-data|SELECT value/);
  assert.equal([...saved.values()][0].result.refs.length,3);
  assert.equal((await (await recover()).call({instance_key})).verdict,'PASS');
@@ -469,7 +498,7 @@ test('受管查库不可确认后，主线程补验原交件，独立线程不�
  assert.equal(saved.size,1);
 });
 
-test('仅当前独立线程重读后可取受管来源，异步换线程丢弃，成功只记录摘要不放行',async t=>{
+test('主线程仅取路径，受管来源只能由下一独立子线程重读交件后核对，异步换绑和篡改不放行',async t=>{
  const launch=fixture(t),parent=randomUUID(),child=randomUUID(),other=randomUUID();
  const ipc=()=>Object.assign(new EventEmitter(),{connected:true});
  const worker=ipc(),channel=ipc();
@@ -486,39 +515,88 @@ test('仅当前独立线程重读后可取受管来源，异步换线程丢弃�
  const run={task_id:launch.taskId,run_id:launch.runId,deadline_ms:launch.deadlineMs,runtime_revision:'a'.repeat(64),input:{}};
  const verification=launch.verification=await verificationSession({plan,channel,run,store:{lookup(){}},
   verify:()=>assert.ok(owned),agentRoot:{phaseReadback(){throw Error('unexpected');}}});
- const {read,bind,submit,report}=phaseFixture(launch,parent);
+ const {send,cmd,read,bind,submit,report}=phaseFixture(launch,parent);
  const query=(threadId,args=request)=>toolResponse(verification,parent,{threadId,tool:'read_verification_source',arguments:args});
  const refused=async attempt=>{
   const response=await attempt;
   assert.equal(response.success,false);
   assert.doesNotMatch(JSON.stringify(response),/private|count/);
  };
- read(parent);submit(parent);bind(child,'');
+ await refused(query(parent));
+ read(parent);submit(parent);
  await refused(query(child));
- read(child);
- await refused(query(parent));await refused(query(other));
- await refused(query(child,{...request,sql:'private'}));
- await refused(query(child,{instance_key:'other'}));
- owned=false;await refused(query(child));owned=true;
+ await refused(query(parent,{...request,sql:'private'}));
+ await refused(query(parent,{instance_key:'other'}));
+ owned=false;await refused(query(parent));owned=true;
  assert.equal(calls,0);
- for(result of [[],[{}],['private'],[{private:'x'.repeat(1024*1024)}],Error('private')])await refused(query(child));
+ for(result of [[],[{}],['private'],[{private:'x'.repeat(1024*1024)}],Error('private')])await refused(query(parent));
  assert.equal(calls,5);
  const pending=Promise.withResolvers();
  result=pending.promise;
- const stale=query(child);
+ const stale=query(parent);
  await new Promise(resolve=>setImmediate(resolve));
- await refused(query(child));
- bind(other,'__retry_2');read(other);pending.resolve(rows);
+ await refused(query(parent));
+ bind(child,'');pending.resolve(rows);
  await refused(stale);
+ await refused(query(parent));
  assert.equal(calls,6);
  result=rows;
- const response=await query(other);
- assert.equal(response.success,true);
- const raw=JSON.stringify(rows);
- assert.deepEqual(JSON.parse(response.contentItems[0].text),{rows,query_sha256:createHash('sha256').update(raw).digest('hex')});
- assert.equal(verification.passed('final'),false);
- report(other,'evidence/checked.json',raw);
- await refused(query(other));
- const decision=await toolResponse(verification,parent,{threadId:parent,tool:'verify_workflow_instance',arguments:request});
- assert.match(decision.contentItems[0].text,/受管来源/);
+ const raw=JSON.stringify(rows),bytes=JSON.stringify({rows,query_sha256:createHash('sha256').update(raw).digest('hex')});
+ const source=async()=>{
+  const response=await query(parent);
+  assert.equal(response.success,true);
+  const file=response.contentItems[0].text;
+  assert.match(file,/^evidence\/source-[a-f0-9-]{36}\.json$/);
+  assert.doesNotMatch(JSON.stringify(response),/count|query_sha256/);
+  assert.equal(fs.readFileSync(path.join(launch.runDir,file),'utf8'),bytes);
+  assert.equal(fs.statSync(path.join(launch.runDir,file)).mode&0o777,0o400);
+  await refused(query(parent));
+  return file;
+ };
+ const verify=async pattern=>{
+  const decision=await toolResponse(verification,parent,{threadId:parent,tool:'verify_workflow_instance',arguments:request});
+  assert.match(decision.contentItems[0].text,pattern);
+  assert.equal(verification.passed('final'),false);
+ };
+ send(child,null,'turn/completed');
+ const previous=await source();
+ submit(parent);
+ const file=await source();
+ bind(other,'__retry_2');
+ cmd(other,'/bin/cat '+file,bytes);
+ read(other);
+ cmd(parent,'/bin/cat '+file,bytes);
+ cmd(child,'/bin/cat '+file,bytes);
+ cmd(other,'/bin/cat '+previous,bytes);
+ cmd(other,'/bin/cat '+file,bytes+' ');
+ await verify(/独立查询/);
+ fs.chmodSync(path.join(launch.runDir,file),0o600);
+ fs.writeFileSync(path.join(launch.runDir,file),bytes+' ');
+ cmd(other,'/bin/cat '+file,bytes+' ');
+ await verify(/独立查询/);
+ send(other,null,'turn/completed');
+ const third=randomUUID(),fresh=await source();
+ bind(third,'__retry_3');read(third);
+ cmd(third,'/bin/cat '+file,bytes);
+ await verify(/独立查询/);
+ cmd(third,'/bin/cat '+fresh,bytes);
+ await verify(/报告/);
+ report(third,'evidence/checked.json',raw);
+ await verify(/受管来源/);
+ fs.chmodSync(path.join(launch.runDir,fresh),0o600);
+ fs.writeFileSync(path.join(launch.runDir,fresh),bytes+' ');
+ await verify(/原件/);
+});
+
+test('app-server 仅显式启用时提供受管只读工具，独立报告和主线程核验后结单',async t=>{
+ const {instance_key,...refs}=args;
+ const {launch,saved}=await scenario(t,{async phaseReadback(key,deadline,observations){
+  assert.equal(key,instance_key);
+  assert.equal(observations.readback.query,createHash('sha256').update('[{"count":1}]').digest('hex'));
+  return {object:{refs},readback:{source:'private-upstream'}};
+ }},undefined,['final']);
+ const native=nativeFixture(phaseMessages(launch,'managed-read'));
+ assert.equal((await runCodexWorkflowParent(launch,native)).exit_code,0);
+ assert.equal(saved.size,1);
+ assert.doesNotMatch(JSON.stringify([...saved.values()]),/count/);
 });

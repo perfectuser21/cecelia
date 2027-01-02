@@ -1,3 +1,4 @@
+import {managedContext} from './managed-resource-binding.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -135,6 +136,45 @@ function originalReader(identity,read){
  };
 }
 
+// 查询模板仅来自 Worker 配置。业务输入只能提供一个对象值，不能选择连接或 SQL。
+export function managedReaders(config,job,workflow){
+ const rules=config.verification_source.reads;
+ const key=job.managed_binding?.key;
+ if(!key||!Object.hasOwn(rules??{},workflow)||!Object.hasOwn(rules[workflow],key))return;
+ const {profile,schema,scope,queries}=rules[workflow][key];
+ const context=managedContext(job,config);
+ const db=context[profile];
+ check(context.tenant_id===job.tenant_id&&db?.schema===schema&&text(schema)&&text(db.line_key)
+  &&Array.isArray(db.workflows)&&db.workflows.includes(workflow),'binding');
+ const ids=scope.reduce((v,k)=>Object.hasOwn(v??{},k)?v[k]:undefined,job.input);
+ if(!Array.isArray(ids)||ids.length!==1||!text(ids[0]))return;
+ const params=[ids[0],job.task_id,job.run_id,db.line_key];
+ return Object.fromEntries(Object.entries(queries).map(([phase,sql])=>{
+  check(/^SELECT\s/i.test(sql)&&!sql.includes(';')&&params.every((_,i)=>sql.includes('$'+(i+1))),'query');
+  return [phase,()=>readRows(db.database,sql,params)];
+ }));
+}
+
+async function readRows(file,sql,params){
+ const {default:pg}=await import('pg');
+ let client;
+ try{
+  const stat=fs.lstatSync(file);
+  check(stat.uid===process.getuid()&&!(stat.mode&0o077)&&stat.size<=65536,'profile');
+  const {DATABASE_URL}=JSON.parse(readBytes(file));
+  const url=new URL(DATABASE_URL);
+  check(['postgres:','postgresql:'].includes(url.protocol),'profile');
+  url.searchParams.set('options','-c statement_timeout=5000 -c default_transaction_read_only=on');
+  client=new pg.Client({connectionString:url.href,connectionTimeoutMillis:5000,query_timeout:6000});
+  await client.connect();
+  await client.query('BEGIN READ ONLY');
+  const {rows}=await client.query(sql,params);
+  await client.query('ROLLBACK');
+  return rows;
+ }catch{check(false,'read');}
+ finally{if(client)await client.end().catch(()=>{});}
+}
+
 export async function loadVerificationSource(config,job){
  const source=config.verification_source;
  if(source===undefined)return;
@@ -153,5 +193,5 @@ export async function loadVerificationSource(config,job){
  const {source_origins,components}=JSON.parse(bytes);
  check(object(source_origins),'origins');
  const registered=await registration(config.brain_url,source.binding);
- return {...registered,source_origins,...store,...(store.mode==='managed'?{sharedComponents:components}:{})};
+ return {...registered,source_origins,...store,...(store.mode==='managed'?{sharedComponents:components,readers:managedReaders(config,job,workflow_key)}:{})};
 }

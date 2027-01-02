@@ -216,7 +216,8 @@ export function prepareFoundationJob(job,config){
   stage:(registry,checkImports)=>stageVerification(registry,checkImports,{runDirectory,components,ref,installed,host:config.verification_host})
  });
  if(verification)manifest.profile.verification_plan={instances:verification.instances,binding_sha256:verification.binding_sha256,
-  ...(verification.mode==='managed'?{mode:'managed'}:{})};
+  ...(verification.mode==='managed'?{mode:'managed'}:{}),
+  ...(verification.read_keys?.length?{read_keys:verification.read_keys}:{})};
  if(!verification&&config.requireVerificationHost){
   for(const [file,bytes] of verified){
    if(path.basename(file)==='activity-methods.json'&&Object.hasOwn(JSON.parse(bytes.toString('utf8')),'verification'))
