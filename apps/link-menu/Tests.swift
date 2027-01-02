@@ -2,7 +2,11 @@ import Foundation
 
 @main
 enum Tests {
-    static func main() throws {
+    static func main() async throws {
+        setenv("TAILSCALE_BE_CLI", "0", 1)
+        let mode = try await Probe.run("/usr/bin/printenv", ["TAILSCALE_BE_CLI"])
+        precondition(mode == Data("1\n".utf8), "菜单栏启动的 Tailscale 子进程必须使用命令行模式")
+
         let data = Data("""
         {"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"],"Online":true},
         "Peer":{"a":{"TailscaleIPs":["100.64.0.2"],"Online":false},

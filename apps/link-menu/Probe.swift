@@ -106,7 +106,7 @@ enum Probe {
     }
 
     // 中继有有效回包时，命令仍可能以非零状态退出。
-    private static func run(_ cli: String, _ arguments: [String]) async throws -> Data {
+    static func run(_ cli: String, _ arguments: [String]) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process()
