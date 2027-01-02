@@ -103,6 +103,11 @@ jobs:
         if: matrix.component == 'scripts'
         env: {COMPONENT: '${{ matrix.component }}'}
         run: bash scripts/ci/prepare-host-tools.sh "$COMPONENT"
+      - name: 内网雷达命令行与路径回归
+        if: matrix.component == 'scripts'
+        run: |
+          swiftc -swift-version 5 -parse-as-library apps/link-menu/Probe.swift apps/link-menu/Tests.swift -o "$RUNNER_TEMP/link-menu-tests"
+          "$RUNNER_TEMP/link-menu-tests"
       - name: Install locked dependencies
         if: matrix.component != 'image'
         shell: bash --noprofile --norc scripts/ci/install-locked-dependencies.sh {0}
