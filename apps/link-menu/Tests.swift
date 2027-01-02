@@ -14,11 +14,11 @@ enum Tests {
         """.utf8)
         let status = try Probe.connectedStatus(data)
         for (input, reason) in [
-            ("", "没有返回状态"),
-            ("not json", "无法解析"),
-            (#"{"BackendState":"NeedsLogin"}"#, "登录"),
-            (#"{"BackendState":"Stopped"}"#, "已断开"),
-            (#"{"BackendState":"Starting"}"#, "尚未就绪")
+            ("", "returned no status"),
+            ("not json", "Could not read"),
+            (#"{"BackendState":"NeedsLogin"}"#, "Sign in"),
+            (#"{"BackendState":"Stopped"}"#, "disconnected"),
+            (#"{"BackendState":"Starting"}"#, "not ready")
         ] {
             do {
                 _ = try Probe.connectedStatus(Data(input.utf8))
@@ -32,22 +32,47 @@ enum Tests {
         precondition(status.inactiveRoute("100.64.0.3") == nil)
         precondition(status.inactiveRoute("100.64.0.4") == "未找到")
 
-        let results: [(String, String, Int)] = [
-            ("DERP(sfo) in 1.22s", "旧金山中继", 1220),
-            ("peer-relay(192.0.2.5:40000:vni:123) in 112ms", "杭州中继", 112),
-            ("peer-relay(192.0.2.51:40000:vni:123) in 111ms", "其他中继", 111),
-            ("[2001:db8::5]:51234 in 9ms", "IPv6 直连", 9),
-            ("172.16.0.2:1234 in 1ms", "局域网", 1),
-            ("10.0.0.5:2345 in 801µs", "局域网", 1),
-            ("203.0.113.12:1234 in 56ms", "IPv4 直连", 56)
+        let targets = try JSONDecoder().decode([Probe.Target].self, from: Data("""
+        [{"ip":"100.64.0.1","group":"Home","name":"Mac"},
+         {"ip":"100.64.0.2","group":"Office","name":"NAS","icon":"externaldrive"}]
+        """.utf8))
+        precondition(targets[0].icon == nil && targets[1].icon == "externaldrive")
+
+        func sample(_ route: String, url: String = "vnc://100.64.0.2") -> LinkSample {
+            LinkSample(id: "test", group: "Office", name: "Mac", route: route, ms: nil, url: URL(string: url))
+        }
+        for (route, label) in [("本机", "This Mac"), ("未找到", "Not Found"), ("离线", "Offline"),
+                               ("超时", "Timed Out"), ("检测失败", "Failed")] {
+            let row = sample(route)
+            precondition(row.pathLabel == label && !row.isRelay && !row.isGateway)
+            precondition(row.isLocal == (route == "本机"))
+            precondition(row.isFailure == ["超时", "检测失败"].contains(route))
+        }
+        precondition(sample("局域网", url: "vnc://100.64.0.2:5901").isGateway)
+        precondition(!sample("局域网", url: "vnc://100.64.0.2:5900").isGateway)
+        precondition(!sample("局域网", url: "smb://100.64.0.2:445").isGateway)
+
+        let results: [(String, String, Int, String)] = [
+            ("DERP(hkg) in 50ms", "HKG中继", 50, "HKG Relay"),
+            ("DERP(nyc) in 200ms", "NYC中继", 200, "NYC Relay"),
+            ("DERP(sfo) in 1.22s", "旧金山中继", 1220, "SFO Relay"),
+            ("peer-relay(192.0.2.5:40000:vni:123) in 112ms", "杭州中继", 112, "Hangzhou Relay"),
+            ("peer-relay(192.0.2.51:40000:vni:123) in 111ms", "其他中继", 111, "Peer Relay"),
+            ("[2001:db8::5]:51234 in 9ms", "IPv6 直连", 9, "IPv6 Direct"),
+            ("172.16.0.2:1234 in 1ms", "局域网", 1, "LAN"),
+            ("10.0.0.5:2345 in 801µs", "局域网", 1, "LAN"),
+            ("203.0.113.12:1234 in 56ms", "IPv4 直连", 56, "IPv4 Direct")
         ]
-        for (line, route, ms) in results {
+        for (line, route, ms, label) in results {
             let text = """
             pong from node (100.64.0.3) via DERP(sfo) in 341ms
             pong from node (100.64.0.3) via \(line)
             direct connection not established
             """
             precondition(Probe.parse(text, relayHost: "192.0.2.5") == (route, ms))
+            let row = sample(route)
+            precondition(row.pathLabel == label && row.isRelay == label.hasSuffix("Relay"))
+            precondition(!row.isFailure && !row.isLocal)
         }
         precondition(Probe.parse("ping timed out", relayHost: nil) == ("超时", nil))
         precondition(Probe.parse("invalid", relayHost: nil) == ("检测失败", nil))
