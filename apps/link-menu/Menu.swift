@@ -44,8 +44,60 @@ import SwiftUI
     }
 }
 
-private let bright = Color(white: 0.94)
-private let subdued = Color(white: 0.65)
+private let bright = Color(white: 0.97)
+private let subdued = Color(white: 0.74)
+
+private struct Frost: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let pane = NSVisualEffectView()
+        pane.blendingMode = .behindWindow
+        pane.material = .hudWindow
+        pane.state = .active
+        pane.appearance = NSAppearance(named: .darkAqua)
+        return pane
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+private struct PanelSurface: View {
+    let snapshot: Bool
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
+    var body: some View {
+        ZStack {
+            if opaque {
+                Color(white: 0.10)
+            } else {
+                if snapshot {
+                    LinearGradient(colors: [Color(white: 0.21), Color(white: 0.08), Color(white: 0.18)],
+                                   startPoint: .leading, endPoint: .bottomTrailing)
+                } else {
+                    Frost().overlay(.black.opacity(0.19))
+                }
+                RadialGradient(colors: [.white.opacity(0.13), .clear], center: .topLeading,
+                               startRadius: 0, endRadius: 290)
+                LinearGradient(stops: [.init(color: .clear, location: 0.53),
+                                       .init(color: .white.opacity(0.035), location: 0.68),
+                                       .init(color: .clear, location: 0.81)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+        }.allowsHitTesting(false)
+    }
+}
+
+private struct Glass: View {
+    let radius: CGFloat
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        shape.fill(LinearGradient(colors: [.white.opacity(0.12), .white.opacity(0.035)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.39), .white.opacity(0.07),
+                                                                .white.opacity(0.19)],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                                        lineWidth: 0.8))
+    }
+}
 
 private struct Glyph: View {
     let kind: String
@@ -55,7 +107,7 @@ private struct Glyph: View {
             context.scaleBy(x: size.width / 24, y: size.height / 24)
             func line(_ path: Path) {
                 context.stroke(path, with: .foreground,
-                    style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round))
+                    style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
             }
             func segment(_ x: CGFloat, _ y: CGFloat, _ u: CGFloat, _ v: CGFloat) {
                 var p = Path()
@@ -76,11 +128,23 @@ private struct Glyph: View {
                 context.rotate(by: .degrees(-37))
                 line(Path(ellipseIn: CGRect(x: -8, y: -8, width: 16, height: 16)))
                 line(Path(ellipseIn: CGRect(x: -12, y: -3.7, width: 24, height: 7.4)))
-                dot(0, -8, 2.2)
+                dot(0, 0, 1.5)
+                dot(10.5, -1.8, 1.5)
+            case "refresh":
+                var arc = Path()
+                arc.addArc(center: CGPoint(x: 12, y: 12), radius: 8.5,
+                           startAngle: .degrees(5), endAngle: .degrees(330), clockwise: false)
+                line(arc)
+                segment(19.5, 2.5, 19.5, 8)
+                segment(14, 8, 19.5, 8)
+            case "arrow":
+                segment(5, 19, 19, 5)
+                segment(6, 5, 19, 5)
+                segment(19, 5, 19, 18)
             case "mini":
-                rect(3, 3, 18, 18, 5)
-                dot(12, 12, 2.3)
-                dot(17, 17, 0.9)
+                rect(2, 5, 20, 14, 4)
+                segment(6, 14, 9, 14)
+                dot(18, 14, 0.9)
             case "studio":
                 rect(2, 5, 20, 13, 3)
                 segment(5, 20, 19, 20)
@@ -154,7 +218,7 @@ private struct PathOverview: View {
                     ForEach(peers.indices, id: \.self) { index in
                         let step = 1 / CGFloat(peers.count)
                         Circle().trim(from: CGFloat(index) * step, to: (CGFloat(index) + 0.88) * step)
-                            .stroke(peers[index].ringTone, lineWidth: 3.5).rotationEffect(.degrees(-90))
+                            .stroke(peers[index].ringTone, lineWidth: 2.6).rotationEffect(.degrees(-90))
                     }
                     Text("\(peers.count)").font(.system(size: 14, weight: .semibold, design: .rounded))
                 }.frame(width: 34, height: 34).accessibilityHidden(true)
@@ -169,8 +233,9 @@ private struct PathOverview: View {
                 } label: {
                     Text(monitor.phase == .retrying ? "Trying…" : "Try Direct")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color(white: 0.08)).frame(width: 82, height: 30)
-                        .background(bright, in: RoundedRectangle(cornerRadius: 8))
+                        .foregroundStyle(.white).frame(width: 84, height: 31)
+                        .background(Glass(radius: 15.5))
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain).disabled(monitor.busy || relayed == 0)
                 .help("Ask Tailscale to try up to 12 times per relayed device. Routes may stay relayed.")
@@ -181,8 +246,7 @@ private struct PathOverview: View {
             }
         }
         .padding(.horizontal, 13).padding(.vertical, 12)
-        .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.07)))
+        .background(Glass(radius: 16))
         .padding(.horizontal, 14).padding(.bottom, 3)
     }
 }
@@ -219,8 +283,8 @@ struct DeviceRow: View {
                     Text("—").foregroundStyle(subdued)
                 }
                 if row.url != nil {
-                    Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(bright).opacity(hover ? 1 : 0.45)
+                    Glyph(kind: "arrow").frame(width: 13, height: 13)
+                        .foregroundStyle(bright).opacity(hover ? 1 : 0.64)
                         .frame(width: 19, alignment: .trailing)
                 } else { Color.clear.frame(width: 19, height: 1) }
             }
@@ -237,6 +301,7 @@ struct DeviceRow: View {
 }
 
 struct LinkPanel: View {
+    var snapshot = false
     @ObservedObject var monitor: Monitor
     private var peers: [LinkSample] { monitor.rows.filter { !$0.isLocal } }
     private var groups: [String] {
@@ -245,7 +310,8 @@ struct LinkPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Glyph(kind: "orbit").frame(width: 34, height: 34).foregroundStyle(bright)
+                Glyph(kind: "orbit").frame(width: 27, height: 27).foregroundStyle(.white)
+                    .frame(width: 41, height: 41).background(Glass(radius: 13))
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Orbit").font(.system(size: 20, weight: .semibold, design: .rounded))
                     Text(monitor.rows.first(where: { $0.isLocal })?.name ?? "This Mac")
@@ -257,9 +323,15 @@ struct LinkPanel: View {
                         .monospacedDigit().font(.caption).foregroundStyle(subdued)
                 }
                 Button { Task { await monitor.refresh() } } label: {
-                    Image(systemName: monitor.busy ? "ellipsis" : "arrow.clockwise")
-                        .font(.system(size: 14, weight: .medium)).foregroundStyle(bright)
-                        .frame(width: 30, height: 30).background(bright.opacity(0.10), in: Circle())
+                    Group {
+                        if monitor.busy {
+                            Image(systemName: "ellipsis")
+                        } else {
+                            Glyph(kind: "refresh").frame(width: 18, height: 18)
+                        }
+                    }.foregroundStyle(bright)
+                        .frame(width: 31, height: 31).background(Glass(radius: 15.5))
+                        .contentShape(Circle())
                 }.buttonStyle(.plain).disabled(monitor.busy).help("Refresh paths").accessibilityLabel("Refresh paths")
             }.padding(.horizontal, 21).frame(height: 72)
             if !peers.isEmpty { PathOverview(monitor: monitor, peers: peers) }
@@ -271,7 +343,8 @@ struct LinkPanel: View {
             ForEach(groups, id: \.self) { group in
                 HStack(spacing: 12) {
                     Text(group).tracking(1.5).font(.system(size: 10, weight: .semibold)).foregroundStyle(subdued)
-                    Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
+                    Rectangle().fill(LinearGradient(colors: [.white.opacity(0.17), .white.opacity(0.045)],
+                                                    startPoint: .leading, endPoint: .trailing)).frame(height: 0.8)
                 }.padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 4)
                 ForEach(peers.filter { $0.group == group }) { row in
                     DeviceRow(row: row, history: monitor.history[row.id] ?? []).padding(.horizontal, 12)
@@ -289,7 +362,7 @@ struct LinkPanel: View {
             }.font(.system(size: 11)).foregroundStyle(subdued).padding(.horizontal, 22).frame(height: 40)
         }.frame(width: 410).fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(bright)
-        .background(Color(white: 0.066))
+        .background(PanelSurface(snapshot: snapshot))
         .tint(.white)
         .environment(\.colorScheme, .dark)
     }
@@ -314,7 +387,7 @@ struct LinkPanel: View {
                 if CommandLine.arguments[1] == "--preview-retry", monitor.error == nil {
                     await monitor.refresh(tryDirect: true)
                 }
-                let renderer = ImageRenderer(content: LinkPanel(monitor: monitor).environment(\.colorScheme, .dark))
+                let renderer = ImageRenderer(content: LinkPanel(snapshot: true, monitor: monitor).environment(\.colorScheme, .dark))
                 renderer.scale = 2
                 guard let image = renderer.cgImage,
                       let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
