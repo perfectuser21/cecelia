@@ -358,13 +358,8 @@ for(const [variant,expected] of [['wrong-activity',/报告/],['private-field',/�
  });
 }
 
-test('受管查库不可确认后，主线程补验原交件，独立线程不能沿用旧查询或报告',async t=>{
- const {instance_key,...refs}=args;
- const parent=randomUUID(),first=randomUUID(),second=randomUUID(),third=randomUUID();
- const {launch,saved,recover}=await scenario(t,{async phaseReadback(_,__,observations){
-  assert.equal(observations.readback.thread,third);
-  return {object:{refs},readback:{source:'private-upstream'}};
- }});
+function phaseFixture(launch,parent){
+ const {instance_key}=args;
  const workspace=launch.runDir,verification=launch.verification;
  const observer=verification.attach({workspace,taskId:launch.taskId,runId:launch.runId});
  const send=(threadId,item,method='item/completed')=>observer.observe(parent,{
@@ -384,15 +379,27 @@ test('受管查库不可确认后，主线程补验原交件，独立线程不�
  const submit=(id,proof)=>send(id,{id:randomUUID(),type:'agentMessage',text:'PHASE_FACTS '+JSON.stringify({
   phase:instance_key,files:[delivery],verdict:'PASS',proof
  })});
- const report=(id,file)=>{
+ const report=(id,file,query="1")=>{
   const sha=value=>createHash('sha256').update(value).digest('hex');
   const result={task_id:launch.taskId,run_id:launch.runId,phase:instance_key,verdict:'PASS',
-   checks:[sha(data)],query_sha256:sha('1'),assessment:'独立查询一致'};
+   checks:[sha(data)],query_sha256:sha(query),assessment:'独立查询一致'};
   fs.writeFileSync(path.join(workspace,file),JSON.stringify(result));
   send(id,{id:randomUUID(),type:'fileChange',status:'completed',changes:[{kind:{type:'add'},path:file}]});
   submit(id,file);
   send(id,null,'turn/completed');
  };
+ return {send,bind,cmd,read,submit,report,delivery};
+}
+
+test('受管查库不可确认后，主线程补验原交件，独立线程不能沿用旧查询或报告',async t=>{
+ const {instance_key,...refs}=args;
+ const parent=randomUUID(),first=randomUUID(),second=randomUUID(),third=randomUUID();
+ const {launch,saved,recover}=await scenario(t,{async phaseReadback(_,__,observations){
+  assert.equal(observations.readback.thread,third);
+  return {object:{refs},readback:{source:'private-upstream'}};
+ }});
+ const {send,bind,cmd,read,submit,report,delivery}=phaseFixture(launch,parent);
+ const verification=launch.verification;
  const call=()=>toolResponse(verification,parent,{threadId:parent,tool:'verify_workflow_instance',arguments:{instance_key}});
  const denied=async reason=>{
   const response=await call();
@@ -460,4 +467,58 @@ test('受管查库不可确认后，主线程补验原交件，独立线程不�
  assert.equal(verification.passed('other'),false);
  assert.equal((await recover()).passed(instance_key),true);
  assert.equal(saved.size,1);
+});
+
+test('仅当前独立线程重读后可取受管来源，异步换线程丢弃，成功只记录摘要不放行',async t=>{
+ const launch=fixture(t),parent=randomUUID(),child=randomUUID(),other=randomUUID();
+ const ipc=()=>Object.assign(new EventEmitter(),{connected:true});
+ const worker=ipc(),channel=ipc();
+ worker.send=message=>channel.emit('message',message);
+ channel.send=message=>worker.emit('message',message);
+ const rows=[{count:1}],request={instance_key:'final'};
+ const plan={mode:'managed',read_keys:['final'],instances:[{key:'final',scope:['work'],after:'work'}]};
+ let result=rows,calls=0,owned=true;
+ serveVerification(worker,{...plan,read(key){
+  assert.equal(key,'final');calls++;
+  if(result instanceof Error)throw result;
+  return result;
+ }});
+ const run={task_id:launch.taskId,run_id:launch.runId,deadline_ms:launch.deadlineMs,runtime_revision:'a'.repeat(64),input:{}};
+ const verification=launch.verification=await verificationSession({plan,channel,run,store:{lookup(){}},
+  verify:()=>assert.ok(owned),agentRoot:{phaseReadback(){throw Error('unexpected');}}});
+ const {read,bind,submit,report}=phaseFixture(launch,parent);
+ const query=(threadId,args=request)=>toolResponse(verification,parent,{threadId,tool:'read_verification_source',arguments:args});
+ const refused=async attempt=>{
+  const response=await attempt;
+  assert.equal(response.success,false);
+  assert.doesNotMatch(JSON.stringify(response),/private|count/);
+ };
+ read(parent);submit(parent);bind(child,'');
+ await refused(query(child));
+ read(child);
+ await refused(query(parent));await refused(query(other));
+ await refused(query(child,{...request,sql:'private'}));
+ await refused(query(child,{instance_key:'other'}));
+ owned=false;await refused(query(child));owned=true;
+ assert.equal(calls,0);
+ for(result of [[],[{}],['private'],[{private:'x'.repeat(1024*1024)}],Error('private')])await refused(query(child));
+ assert.equal(calls,5);
+ const pending=Promise.withResolvers();
+ result=pending.promise;
+ const stale=query(child);
+ await new Promise(resolve=>setImmediate(resolve));
+ await refused(query(child));
+ bind(other,'__retry_2');read(other);pending.resolve(rows);
+ await refused(stale);
+ assert.equal(calls,6);
+ result=rows;
+ const response=await query(other);
+ assert.equal(response.success,true);
+ const raw=JSON.stringify(rows);
+ assert.deepEqual(JSON.parse(response.contentItems[0].text),{rows,query_sha256:createHash('sha256').update(raw).digest('hex')});
+ assert.equal(verification.passed('final'),false);
+ report(other,'evidence/checked.json',raw);
+ await refused(query(other));
+ const decision=await toolResponse(verification,parent,{threadId:parent,tool:'verify_workflow_instance',arguments:request});
+ assert.match(decision.contentItems[0].text,/受管来源/);
 });

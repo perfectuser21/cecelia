@@ -477,6 +477,7 @@ test('受管核验只接受控制通道原件，跨阶段和恢复时按真实�
  const {verification,manifest}=f.prepare();
  expect(verification.mode).toBe('managed');
  expect(manifest.profile.verification_plan.mode).toBe('managed');
+ expect(manifest.profile.verification_plan).not.toHaveProperty('read_keys');
  const packet=(phase,readback)=>{
   const identity={id:job.task_id,run_id:job.run_id,tenant_id:job.tenant_id,phase,workflow_key:'sample',
    revision:job.runtime.profile_ref.revision,object_id:'item-21',scope:phase==='stage'?['work']:['work','finish']};
@@ -495,4 +496,32 @@ test('受管核验只接受控制通道原件，跨阶段和恢复时按真实�
   await expect(verify('final',undefined,prior,final)).resolves.toMatchObject({verdict:'PASS'});
  }
  await expect(verificationFixture().prepare().verification.run('final',undefined,[],final)).rejects.toThrow(/mode/);
+});
+
+test('受管读回仅公开已登记实例名，恢复前允许当前实例读取，核验完成或并发时拒绝',async()=>{
+ const {job,config,prepare}=verificationFixture(undefined,true);
+ const {registry,binding,source_origins,expectedObject,resolvePointers,fetchOriginal}=config.verification_host;
+ const host=config.verification_host={registry,binding,source_origins,mode:'managed',sharedComponents:job.release.payload.components,fromPacket:()=>({
+  expectedObject,resolvePointers,fetchOriginal:(...args)=>({...fetchOriginal(...args),scope:['work','finish']})
+ })};
+ const reader=vi.fn(async()=>[{value:'private-row'}]);
+ host.readers={unknown:reader};
+ expect(prepare).toThrow(/verification_reader/);
+ host.readers={final:reader};
+ const {manifest,verification}=prepare();
+ expect(manifest.profile.verification_plan).toEqual({mode:'managed',binding_sha256:digest(binding),
+  instances:verification.instances,read_keys:['final']});
+ expect(verification.read_keys).toEqual(['final']);
+ await expect(verification.read('stage')).rejects.toThrow(/verification_reader/);
+ await expect(verification.read('constructor')).rejects.toThrow(/verification_reader/);
+ reader.mockResolvedValueOnce([]);
+ await expect(verification.read('final')).rejects.toThrow(/verification_reader/);
+ const first=verification.read('final');
+ const concurrent=verification.read('final');
+ await expect(first).resolves.toEqual([{value:'private-row'}]);
+ await expect(concurrent).rejects.toThrow(/verification_sequence/);
+ const prior=[['old1','old2','old3'].map(v=>digest(v))];
+ await expect(verification.run('final',undefined,prior,{})).resolves.toMatchObject({verdict:'PASS'});
+ await expect(verification.read('final')).rejects.toThrow(/verification_sequence/);
+ expect(reader.mock.calls).toEqual([[],[]]);
 });
