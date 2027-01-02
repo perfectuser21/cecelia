@@ -86,7 +86,13 @@ export async function toolResponse(verification,threadId,params){
   if(stage==='readback'&&rejection){
    const {activity,verdict,field}=rejection;
    const info=diagnosticOf({verdict,[verdict==='FAIL'?'differences':'missing']:[field]});
-   const diagnostic={instance_key:params.arguments.instance_key,source:'readback',activity,...info,message:text};
+   const key=params.arguments.instance_key;
+   let message=text;
+   if(verdict==='UNKNOWN'&&rejection.missingQuery){
+    message='核验未通过。宿主尚未确认有效的独立查询，停止依赖动作。';
+    if(rejection.attempt===1)message+='在原授权和时限内，若只读通道可用，保留原交件，派 '+key+'_readback__retry_2 重新读交件并独立查询，补证一次，不重做业务动作。';
+   }
+   const diagnostic={instance_key:key,source:'readback',activity,...info,message};
    return {success:false,contentItems:[{type:'inputText',text:JSON.stringify(diagnostic)}]};
   }
   if(stage==='host'){

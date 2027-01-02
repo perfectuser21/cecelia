@@ -165,7 +165,7 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
    if(phase?.delivery&&child?.finished&&child.rejection){
     stage('originals');
     need(phase.files.every((f,i)=>original(workspace,f).hash===phase.delivery.checks[i]));
-    stage('readback',child.rejection);
+    stage('readback',{...child.rejection,missingQuery:child.queries.size===0,attempt:phase.attempt});
     throw Error('workflow_parent_phase_evidence_invalid');
    }
    if(!phase?.delivery)stage('delivery');
