@@ -1,3 +1,4 @@
+import {activityTransitions} from './activity-transitions.mjs';
 import {verificationPrompt} from './verification-channel.mjs';
 import {privateFile,pendingTools} from './native-recovery.mjs';
 import {prepareCapabilities} from './workflow-capabilities.mjs';
@@ -126,7 +127,7 @@ function restoreSession(sessions,parent,keys,children,event) {
 
 // Only the bound parent can associate a child with a frozen Activity.
 // Session completion is independent of the Workflow's delivery verdict.
-function observeSession(sessions,parent,activityKeys,{method,params}) {
+function observeSession(sessions,parent,activityKeys,{method,params},instances=[]) {
   const row=sessions.get(params?.threadId);
   if(!row)return;
   const {turn,item,tokenUsage}=params;
@@ -134,6 +135,7 @@ function observeSession(sessions,parent,activityKeys,{method,params}) {
     const name=typeof item.agentPath==='string'&&item.agentPath.startsWith('/root/')
       ?item.agentPath.slice(6):'';
     const key=activityKeys.includes(name)?name:name.replace(/__retry_(?:[2-9]|[1-9][0-9]+)$/,'');
+    if(instances.some(check=>key===check.key+'_readback'))return;
     const id=item.agentThreadId;
     if(activityKeys.includes(key)&&typeof id==='string'&&uuid.test(id)&&!sessions.has(id)){
       sessions.set(id,sessionRow(id,key,item.model));
@@ -172,6 +174,7 @@ async function execute(config) {
       const event=JSON.parse(line);
       if(event.type==='thread.started'&&event.thread_id===threadId)bound=true;
       if(event.type==='child.started'&&event.thread_id===threadId)children.add(event.child_id);
+      if(event.type==='activity.transition'&&event.thread_id===threadId)config.flow?.restore(event.input);
       if(event.type==='session.snapshot')restoreSession(sessions,threadId,progressKeys,children,event);
       tools.observe(event);
     }
@@ -206,16 +209,19 @@ async function execute(config) {
     const observer=config.verification?.mode==='managed'?config.verification.attach({
       workspace:options.cwd,taskId:config.taskId,runId:config.runId,resources:config.resources,
     }):undefined;
-    const completed=await startServer(config,{threadId,onThread,receive(message){
+    const reportProgress=progress=>{
+      record({type:'activity.progress',thread_id:threadId,...progress});
+      config.report?.(progress);
+    };
+    const completed=await startServer(config,{threadId,onThread,record,reportProgress,receive(message){
       observer?.observe(threadId,message);
-      const session=observeSession(sessions,threadId,config.activityKeys,message);
-      if(session&&session.thread_id!==message.params.threadId)
-        config.report?.({action:'start',id:session.activity_id});
-      const progress=readActivityProgress(message,progressKeys,threadId);
-      if(progress){
-        record({type:'activity.progress',thread_id:threadId,...progress});
-        config.report?.(progress);
+      const session=observeSession(sessions,threadId,config.activityKeys,message,config.verification?.instances);
+      if(session&&session.thread_id!==message.params.threadId){
+        if(!config.flow)config.report?.({action:'start',id:session.activity_id});
+        else requireCondition(config.flow.observedStart(session.activity_id),'workflow_parent_activity_order');
       }
+      const progress=!config.flow&&readActivityProgress(message,progressKeys,threadId);
+      if(progress)reportProgress(progress);
       const event=receiptEvent(message);
       if(observer&&event?.item?.type==='command_execution'){
         delete event.item.aggregated_output;
@@ -245,7 +251,7 @@ async function execute(config) {
   }
 }
 
-function startServer({verification,taskId,runId,businessDeadlineMs,spawnProcess,command,args,options,prompt,deadlineMs,signal,registerAgentRoot,registerServer},session) {
+function startServer({verification,flow,taskId,runId,businessDeadlineMs,spawnProcess,command,args,options,prompt,deadlineMs,signal,registerAgentRoot,registerServer},session) {
   return new Promise((resolve,reject)=>{
     const child=spawnProcess(command,args,{...options,detached:true,stdio:['pipe','pipe','pipe']});
     let reason,closed=false,finished=false,accept,checkpointWrite;
@@ -308,7 +314,7 @@ function startServer({verification,taskId,runId,businessDeadlineMs,spawnProcess,
     if(signal?.aborted)abort();
     registration.then(()=>{
       if(reason||closed)return;
-      accept=workflowSession({verification,
+      accept=workflowSession({verification,flow,record:session.record,reportProgress:session.reportProgress,
         send:message=>{
           if(['thread/start','thread/goal/set','thread/resume'].includes(message.method)&&Date.now()>=businessDeadlineMs)return stop('workflow_parent_deadline');
           const send=()=>{
@@ -334,7 +340,7 @@ function startServer({verification,taskId,runId,businessDeadlineMs,spawnProcess,
 
 export async function runCodexWorkflowParent({
   codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,resources,deadlineMs,cleanupDeadlineMs,signal,registerAgentRoot,
-  verification,activityKeys=[],onActivityProgress,agentSelection,checkpoint,registerServer,
+  verification,contract,activityKeys=[],onActivityProgress,agentSelection,checkpoint,registerServer,
 },{spawnProcess=spawn}={}) {
   const now=Date.now(),stopDeadline=cleanupDeadlineMs??deadlineMs;
   requireCondition(uuid.test(taskId)&&uuid.test(runId)&&Number.isSafeInteger(deadlineMs)
@@ -383,9 +389,10 @@ export async function runCodexWorkflowParent({
     requireCondition(privateFile(inputPath,4*maxFileBytes)===expectedInput,'workflow_recovery_input_drift');
   }
   if(!recovering)fs.writeFileSync(inputPath,expectedInput,{flag:'wx',mode:0o400});
-  const progress = typeof onActivityProgress==='function'&&activityKeys.length
+  const flow=contract&&verification?.mode==='managed'?activityTransitions(contract,verification,deadlineMs):undefined;
+  const progress = flow?.prompt??(typeof onActivityProgress==='function'&&activityKeys.length
     ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。若派子 Agent，首次 task_name 使用该 Activity ID；同一步新建线程时追加 __retry_2、__retry_3 等，避开所有冻结 ID 和已用名称。主 Agent 在每项实际派给子 Agent 或亲自执行前调用 ${progressServer}.report，参数为 {id:该项 ID, action:"start"}。收到该项交接后上报 "delivered"，失败上报 "fail"。此工具只上报进度，随后继续按 Skill 执行。\n`
-    : '';
+    : '');
   const capabilities=await prepareCapabilities({directory,workspace,runId,deadlineMs,recovering,skill:files[0].bytes});
   const reading=[
     '主子 Agent 在工作目录执行已授权的副作用脚本用 node "$CECELIA_NATIVE_ACTION_CLI" <稳定动作键> <工作区或冻结目录内的 js/mjs/cjs、py、sh 脚本> [参数...]。键用步骤和目标的稳定标识，限英文、数字及 ._:-，交接、恢复和重试沿用原键，仅新授权动作另取键。禁止传凭据。结果写文件，成功仅返回脚本退出回执，业务效果仍须核实。脚本失败时，首次 native_action_pending 和 .native-action-<动作键的 SHA-256>/diagnostic.json 仅提供退出码、信号、超时或启动失败诊断，不证明业务结果。未决或冲突只查证，不换键或直接重放。只读复查直接执行。',
@@ -430,19 +437,22 @@ export async function runCodexWorkflowParent({
     stderr=openLog(path.join(directory,'stderr.log'));
     // 主线程显式回执与 App Server 的真实子线程启动互补。两者都不代替交付验收。
     const started=new Set();
-    const report=progress?event=>{
+    const report=progress&&onActivityProgress?event=>{
       if(event.action==='start'){
         if(started.has(event.id))return;
         started.add(event.id);
       }
       onActivityProgress(event);
     }:undefined;
-    const agent_sessions=await execute({verification,resources:projectedResources,checkpoint,registerServer,verifyFrozen,activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
+    const agent_sessions=await execute({verification,flow,resources:projectedResources,checkpoint,registerServer,verifyFrozen,activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
       '-c','skills.include_instructions=false','-c','tool_output_token_limit=1536','--enable','multi_agent_v2',
-      ...(progress?activityProgressMcpArgs(activityKeys):[]),
+      ...(progress&&!flow?activityProgressMcpArgs(activityKeys):[]),
       'app-server','--listen','stdio://'],taskId,runId,
       options:{cwd:workspace,env},prompt,stdout,stderr,businessDeadlineMs:deadlineMs,deadlineMs:stopDeadline,signal,registerAgentRoot});
-    if(verification&&!['failed','needs_review'].includes(readWorkflowResult(root)?.status))verification.requireComplete();
+    if(verification&&!['failed','needs_review'].includes(readWorkflowResult(root)?.status)){
+      flow?.requireComplete();
+      verification.requireComplete();
+    }
     const run_review=readRunReview(root,{task_id:taskId,run_id:runId,
       contract:{activities:activityKeys.map(key=>({key}))}});
     return {exit_code:0,transcript_path:transcriptPath,agent_sessions,...(run_review?{run_review}:{})};

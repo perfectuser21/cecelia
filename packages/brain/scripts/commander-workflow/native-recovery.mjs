@@ -80,6 +80,10 @@ export function pendingTools() {
     observe(event) {
       if(event?.type==='child.started')active.add('child:'+event.child_id);
       if(event?.type==='turn.completed')active.delete('child:'+event.thread_id);
+      // 旧进度流的 fail 无法证明执行已停止。只接受受管路由确认的终态。
+      if(event?.type==='activity.transition'&&event.settled===true&&
+        event.input?.execution_stopped===true&&event.input.external_effect==='none')
+        active.delete('activity:'+event.input.id);
       if(event?.type==='activity.progress'){
         const key='activity:'+event.id;
         if(event.action==='start')active.add(key);
