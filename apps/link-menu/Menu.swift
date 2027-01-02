@@ -31,7 +31,6 @@ import SwiftUI
         defer { phase = .idle }
         if tryDirect || lastDiagnosis.timeIntervalSinceNow <= -100 {
             canReconnect = false
-            diagnosis = .unknown
         }
         let targets: Set<String> = tryDirect ? relays : []
         let before = tryDirect ? await diagnose(refresh: true) : .unknown
@@ -85,6 +84,7 @@ import SwiftUI
             } else if !needsDiagnosis(next) {
                 canReconnect = false
                 diagnosis = .unknown
+                lastDiagnosis = .distantPast
             } else if lastDiagnosis.timeIntervalSinceNow <= -300 {
                 diagnosis = await diagnose(refresh: false)
             }
@@ -105,6 +105,8 @@ import SwiftUI
 
     private func fail(_ message: String) {
         canReconnect = false
+        diagnosis = .unknown
+        lastDiagnosis = .distantPast
         updated = nil
         lastTry = nil
         rows = []
