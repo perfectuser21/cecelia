@@ -146,3 +146,42 @@ it('受管原件包按同一租户、实例、角色和独立指针核对，拒�
  packet.review={...f.expected,role:'review',ref:'语义复核'};
  expect(await check(packet)).toEqual({...f.mapped,verify_final_review:'语义复核'});
 });
+
+it('只把本单单个对象交给宿主预设只读查询，不接受订单中的查询或跨租户读取',async()=>{
+ const f=fixture();
+ f.uid.mockRestore();f.access.mockRestore();
+ const {source,job,config}=f;
+ source.mode='managed';delete source.originals_root;delete source.originals_uid;
+ const dir=path.dirname(config.bundle_root);
+ const root=fs.mkdtempSync(path.join(dir,'managed-read-'));roots.push(root);
+ config.state_root=config.bundle_root;
+ const database=path.join(root,'profile');
+ fs.writeFileSync(database,JSON.stringify({DATABASE_URL:'postgres://localhost/example'}),{mode:0o600});
+ const context={tenant_id:job.tenant_id,records:{database,schema:'example',line_key:'team',workflows:['example']}};
+ const bytes=JSON.stringify({machine_id:job.machine_id,schema:'managed-resource-bindings/v1',bindings:{one:{context}}});
+ config.managed_resource_source={path:path.join(root,'bindings'),sha256:createHash('sha256').update(bytes).digest('hex')};
+ fs.writeFileSync(config.managed_resource_source.path,bytes,{mode:0o600});
+ job.managed_binding={tenant_id:job.tenant_id,key:'one'};
+ job.input={binding_key:'one',ids:['item'],sql:'delete from records'};
+ const sql='SELECT status FROM example.records WHERE id=$1 AND task=$2 AND run=$3 AND team=$4';
+ source.reads={example:{one:{profile:'records',schema:'example',scope:['ids'],queries:{verify_final:sql}}}};
+ const {default:pg}=await import('pg');
+ vi.spyOn(pg.Client.prototype,'connect').mockResolvedValue();
+ const end=vi.spyOn(pg.Client.prototype,'end').mockResolvedValue();
+ const query=vi.spyOn(pg.Client.prototype,'query').mockResolvedValue({rows:[{status:'ok'}]});
+ const host=await f.load();
+ expect(Object.keys(host.readers)).toEqual(['verify_final']);
+ expect(await host.readers.verify_final()).toEqual([{status:'ok'}]);
+ expect(query.mock.calls).toEqual([['BEGIN READ ONLY'],[sql,['item',job.task_id,job.run_id,'team']],['ROLLBACK']]);
+ expect(end).toHaveBeenCalledOnce();
+ query.mockRejectedValueOnce(Error('private'));
+ await expect(host.readers.verify_final()).rejects.toThrow(/^foundation_worker_verification_source_read$/);
+ expect(end).toHaveBeenCalledTimes(2);
+ for(const ids of [[],['a','b'],[{}]]){
+  job.input.ids=ids;
+  expect((await f.load()).readers).toBeUndefined();
+ }
+ job.input.ids=['item'];job.managed_binding.tenant_id='other';
+ await expect(f.load()).rejects.toThrow(/invalid|binding/);
+ expect(query).toHaveBeenCalledTimes(4);
+});
