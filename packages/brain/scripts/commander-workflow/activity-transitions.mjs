@@ -105,7 +105,10 @@ export function activityTransitions(contract,verification,deadlineMs){
       if(!parent||params.threadId!==parent||params.namespace!=null||params.tool!==name)return response(false,{route:'parent_only'});
       const result=transition(params.arguments,false);
       if(!result)return response(false,decision());
-      record({type:'activity.transition',thread_id:parent,input:params.arguments});
+      const input=params.arguments;
+      const settled=input.execution_stopped===true&&input.external_effect==='none'
+        &&result.progress?.some(event=>event.id===input.id&&event.action==='fail');
+      record({type:'activity.transition',thread_id:parent,input,...(settled?{settled:true}:{})});
       result.progress?.forEach(report);
       return response(true,result.decision);
     },

@@ -42,3 +42,20 @@ test('托管主线程通过 Runner 取下一步，验证失败可补证，确认
   assert.equal(JSON.parse(replies[4].contentItems[0].text).instance_key,'check');
   assert.deepEqual(events,launch.activityKeys.flatMap(id=>[{id,action:'start'},{id,action:'delivered'}]));
 });
+
+test('恢复时只消除已确认结束的可选失败，未知或仍待重试的活动继续阻断',async()=>{
+  const {pendingTools}=await import('../native-recovery.mjs');
+  const {activityTransitions}=await import('../activity-transitions.mjs');
+  for(const [route,effect,settled] of [['next','none',true],['next','unknown',false],['retry','none',false]]){
+    const runtime={phase:'source',retry_safe:true,max_attempts:2,on_status:{failed:route,needs_review:'pause'}};
+    const activities=[{key:'optional',runtime,failure:{retryable:['timeout']}},{key:'work',runtime}];
+    const flow=activityTransitions({activities},{instances:[]},Infinity);
+    const tracker=pendingTools();
+    const send=fields=>flow.report('parent',{threadId:'parent',tool:flow.tool.name,arguments:{id:'optional',...fields}},
+      event=>tracker.observe(event),entry=>tracker.observe({type:'activity.progress',...entry}));
+    send({action:'start'});
+    send({action:'fail',reason_code:'timeout',external_effect:effect,execution_stopped:true});
+    if(settled)tracker.check();
+    else assert.throws(()=>tracker.check(),/tool_pending/);
+  }
+});
