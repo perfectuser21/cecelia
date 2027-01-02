@@ -7,6 +7,13 @@ enum Tests {
         let mode = try await Probe.run("/usr/bin/printenv", ["TAILSCALE_BE_CLI"])
         precondition(mode == Data("1\n".utf8), "菜单栏启动的 Tailscale 子进程必须使用命令行模式")
 
+        let retrying: Set<String> = ["100.64.0.3"]
+        let standard = Probe.Ping(ip: "100.64.0.4", retrying: retrying)
+        let retry = Probe.Ping(ip: "100.64.0.3", retrying: retrying)
+        precondition(standard.arguments == ["ping", "--c", "4", "--timeout=2s", "--until-direct", "100.64.0.4"])
+        precondition(retry.arguments == ["ping", "--c", "12", "--timeout=2s", "--until-direct", "100.64.0.3"])
+        precondition(standard.deadline == 14 && retry.deadline == 30)
+
         let data = Data("""
         {"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"],"Online":true},
         "Peer":{"a":{"TailscaleIPs":["100.64.0.2"],"Online":false},

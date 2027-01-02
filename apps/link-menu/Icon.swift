@@ -29,14 +29,14 @@ func drawIcon(size: Int) -> Data {
     context.setShadow(offset: .zero, blur: 0, color: nil)
     context.addPath(tile)
     context.clip()
-    context.drawLinearGradient(gradient([color(0x303440), color(0x151923), color(0x090C13)]),
+    context.drawLinearGradient(gradient([color(0x202020), color(0x121212), color(0x080808)]),
         start: CGPoint(x: -180, y: 430), end: CGPoint(x: 150, y: -420), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     context.addPath(tile)
     context.setLineWidth(7)
     context.setStrokeColor(color(0xFFFFFF, 0.19))
     context.strokePath()
     context.rotate(by: .pi / 6)
-    let orbit = gradient([color(0x8278FF), color(0x76BBFF), color(0x86FFE2)])
+    let orbit = gradient([color(0x999999), color(0xFFFFFF), color(0xE8E8E8)])
     func ring(_ rx: CGFloat, _ ry: CGFloat, width: CGFloat) {
         context.saveGState()
         context.addEllipse(in: oval(0, 0, rx, ry))
@@ -49,7 +49,7 @@ func drawIcon(size: Int) -> Data {
     let small = size <= 32
     ring(230, 230, width: small ? 50 : 32)
     ring(357, 112, width: small ? 36 : 20)
-    for (x, r, tint) in [(CGFloat(0), CGFloat(56), 0xF1FAFF), (357, 39, 0x86FFE2)] {
+    for (x, r, tint) in [(CGFloat(0), CGFloat(56), 0xFFFFFF), (357, 39, 0xE8E8E8)] {
         let center = CGPoint(x: x, y: 0)
         context.drawRadialGradient(gradient([color(tint, 0.45), color(tint, 0)]),
             startCenter: center, startRadius: 0, endCenter: center, endRadius: r * 3, options: [])
