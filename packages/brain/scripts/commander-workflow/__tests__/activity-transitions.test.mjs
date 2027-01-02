@@ -90,3 +90,14 @@ test('失败要求停止时跳过剩余业务，收尾成功也不能交付',()=
   expect(dispatch('release','delivered').route).toBe('review');
   expect(()=>flow.requireComplete()).toThrow();
 });
+
+test.each([{on_status:{failed:'next',needs_review:'pause'}},{on_failure:'continue'}])(
+  '合同允许失败继续时，只有明确已停止且无副作用才推进 %j',policy=>{
+    const activities=[{key:'optional',runtime:policy},{key:'required',runtime:{}}];
+    const flow=activityTransitions({activities},{instances:[]},Infinity);
+    const send=args=>JSON.parse(flow.report('owner',{threadId:'owner',tool:flow.tool.name,
+      arguments:{id:'optional',...args}},()=>{},()=>{}).contentItems[0].text);
+    send({action:'start'});
+    expect(send({action:'fail',external_effect:'unknown'}).route).toBe('review');
+    expect(send({action:'fail',external_effect:'none',execution_stopped:true}).next).toBe('required');
+  });

@@ -85,7 +85,9 @@ export function activityTransitions(contract,verification,deadlineMs){
       blocked=true;state='ready';index=next<0?steps.length:next;
       return {progress:[{id,action:'fail'}],decision:decision()};
     }
-    if(route==='pause'||route==='retry'||(!success&&!(status==='partial'&&route==='next'))){
+    const canContinue=route==='next'&&(status==='partial'||
+      status==='failed'&&args.execution_stopped===true&&args.external_effect==='none');
+    if(route==='pause'||route==='retry'||(!success&&!canContinue)){
       state='review';
       return {decision:decision()};
     }
