@@ -14,12 +14,38 @@ enum Tests {
         precondition(retry.arguments == ["ping", "--c", "12", "--timeout=2s", "--until-direct", "100.64.0.3"])
         precondition(standard.deadline == 14 && retry.deadline == 30)
 
+        let local: Set<String> = ["192.168.1.7", "2001:db8::1"]
+        let onlyLocal = ["192.168.1.7:62015", "[2001:db8::1]:62015"]
+        let check = try JSONDecoder().decode(Probe.Netcheck.self, from: Data("""
+        {"UDP":true,"GlobalV4":"203.0.113.10:45000"}
+        """.utf8))
+        func diagnose(_ addresses: [String]?) -> Probe.Diagnosis {
+            Probe.diagnosis(check: check, addresses: addresses, local: local)
+        }
+        precondition(diagnose(onlyLocal) == .missing)
+        precondition(diagnose(onlyLocal + ["[2001:db8::1]:59100"]) == .mapped)
+        precondition(diagnose(onlyLocal + ["203.0.113.10:47123"]) == .mapped)
+        precondition(diagnose(["[2001:db8::1]:62015"]) == .unknown)
+        precondition(diagnose(["192.168.10.2:62100"]) == .unknown)
+        precondition(diagnose(onlyLocal + ["invalid"]) == .unknown)
+        precondition(diagnose([]) == .unknown && diagnose(nil) == .unknown)
+        precondition(Probe.diagnosis(check: check, addresses: onlyLocal, local: []) == .unknown)
+        precondition(Probe.diagnosis(check: check, addresses: ["203.0.113.10:41641"],
+                                     local: ["203.0.113.10"]) == .mapped)
+        let blocked = Probe.Netcheck(UDP: false, GlobalV4: nil)
+        precondition(Probe.diagnosis(check: blocked, addresses: onlyLocal, local: local) == .blocked)
+        do {
+            _ = try await Probe.run("/usr/bin/false", [], requireSuccess: true)
+            preconditionFailure("诊断命令失败不能继续报告成功")
+        } catch is Probe.Failure {}
+
         let data = Data("""
-        {"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"],"Online":true},
+        {"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"],"Addrs":["192.168.1.7:62015"],"Online":true},
         "Peer":{"a":{"TailscaleIPs":["100.64.0.2"],"Online":false},
                 "b":{"TailscaleIPs":["100.64.0.3"],"Online":true}}}
         """.utf8)
         let status = try Probe.connectedStatus(data)
+        precondition(diagnose(status.Self?.Addrs) == .missing)
         for (input, reason) in [
             ("", "returned no status"),
             ("not json", "Could not read"),

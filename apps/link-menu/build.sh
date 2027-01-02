@@ -36,8 +36,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key><string>Orbit</string>
     <key>CFBundleIconFile</key><string>Orbit.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.2.2</string>
-    <key>CFBundleVersion</key><string>6</string>
+    <key>CFBundleShortVersionString</key><string>1.3.0</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
 </dict>
@@ -46,7 +46,7 @@ PLIST
 
 for arch in arm64 x86_64; do
     xcrun --sdk macosx swiftc -O -swift-version 5 -parse-as-library \
-        -target "$arch-apple-macosx13.0" "$src/Menu.swift" "$src/Probe.swift" \
+        -target "$arch-apple-macosx13.0" "$src/Menu.swift" "$src/Probe.swift" "$src/Tunnel.swift" \
         -o "$stage/$arch"
 done
 xcrun lipo -create "$stage/arm64" "$stage/x86_64" -output "$app/Contents/MacOS/LinkMenu"

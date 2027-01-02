@@ -4,43 +4,111 @@ import SwiftUI
 @MainActor final class Monitor: ObservableObject {
     @Published var rows: [LinkSample] = []
     @Published var updated: Date?
-    enum Phase { case idle, checking, retrying }
+    enum Phase { case idle, checking, repairing, confirming, reconnecting }
     @Published private(set) var phase = Phase.idle
+    @Published private(set) var diagnosis: Probe.Diagnosis = .unknown
     @Published private(set) var lastTry: String?
+    @Published private(set) var canReconnect = false
+    @Published var error: String?
     var busy: Bool { phase != .idle }
     var relays: Set<String> { Set(rows.filter(\.isRelay).map(\.id)) }
-    @Published var error: String?
     var history: [String: [LinkSample]] = [:]
+    private var lastDiagnosis = Date.distantPast
+
+    private func needsDiagnosis(_ samples: [LinkSample]) -> Bool {
+        samples.filter(\.isRelay).count >= 2 && !samples.contains(where: \.direct)
+    }
+
+    private func diagnose(refresh: Bool) async -> Probe.Diagnosis {
+        let result = await Probe.diagnose(refresh: refresh)
+        lastDiagnosis = Date()
+        return result
+    }
 
     func refresh(tryDirect: Bool = false) async {
-        guard !busy else { return }
-        let targets = tryDirect ? relays : []
-        guard !tryDirect || !targets.isEmpty else { return }
-        phase = tryDirect ? .retrying : .checking
+        guard !busy, !tryDirect || !relays.isEmpty else { return }
+        phase = tryDirect ? .repairing : .checking
         defer { phase = .idle }
+        if tryDirect || lastDiagnosis.timeIntervalSinceNow <= -100 {
+            canReconnect = false
+            diagnosis = .unknown
+        }
+        let targets: Set<String> = tryDirect ? relays : []
+        let before = tryDirect ? await diagnose(refresh: true) : .unknown
+        await check(targets: targets, before: before)
+    }
+
+    func requestReconnect() async {
+        guard !busy, canReconnect, diagnosis == .missing, needsDiagnosis(rows) else { return }
+        phase = .confirming
+        defer { phase = .idle }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Reconnect Tailscale on this Mac?"
+        alert.informativeText = "SSH, SMB transfers and Screen Sharing may disconnect. You may need local access if Tailscale fails to reconnect."
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Reconnect").keyEquivalent = ""
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+
+        phase = .reconnecting
+        canReconnect = false
+        diagnosis = .unknown
+        do {
+            let current = try await Probe.scan()
+            guard needsDiagnosis(current), await diagnose(refresh: false) == .missing else {
+                lastTry = "Reconnect skipped. Network conditions changed."
+                update(current)
+                return
+            }
+            let targets = Set(current.filter(\.isRelay).map(\.id))
+            try await Tunnel.reconnect()
+            await check(targets: targets, before: .unknown)
+        } catch {
+            fail("Reconnect failed. " + error.localizedDescription)
+        }
+    }
+
+    private func check(targets: Set<String>, before: Probe.Diagnosis) async {
         do {
             let next = try await Probe.scan(retrying: targets)
-            if tryDirect {
+            if !targets.isEmpty {
+                diagnosis = await diagnose(refresh: false)
+                canReconnect = before == .missing && diagnosis == .missing && needsDiagnosis(next)
                 let checked = next.filter { targets.contains($0.id) }
-                let improved = checked.filter(\.direct)
+                let improved = checked.filter(\.direct).count
                 let remaining = checked.filter(\.isRelay).count
-                let missing = targets.count - improved.count - remaining
+                let missing = targets.count - improved - remaining
                 let time = Date().formatted(date: .omitted, time: .shortened)
-                lastTry = "\(time)  ·  \(improved.count) now direct  ·  \(remaining) still relayed"
+                let action = phase == .reconnecting ? "Reconnect" : "Repair"
+                lastTry = "\(action)  ·  \(time)  ·  \(improved) now direct  ·  \(remaining) still relayed"
                     + (missing > 0 ? "  ·  \(missing) unavailable" : "")
+            } else if !needsDiagnosis(next) {
+                canReconnect = false
+                diagnosis = .unknown
+            } else if lastDiagnosis.timeIntervalSinceNow <= -300 {
+                diagnosis = await diagnose(refresh: false)
             }
-            for row in next {
-                history[row.id] = Array(((history[row.id] ?? []) + [row]).suffix(8))
-            }
-            rows = next
-            updated = Date()
-            error = nil
+            update(next)
         } catch {
-            updated = nil
-            lastTry = nil
-            rows = []
-            self.error = error.localizedDescription
+            fail(error.localizedDescription)
         }
+    }
+
+    private func update(_ next: [LinkSample]) {
+        for row in next {
+            history[row.id] = Array(((history[row.id] ?? []) + [row]).suffix(8))
+        }
+        rows = next
+        updated = Date()
+        error = nil
+    }
+
+    private func fail(_ message: String) {
+        canReconnect = false
+        updated = nil
+        lastTry = nil
+        rows = []
+        error = message
     }
 }
 
@@ -204,9 +272,15 @@ private struct PathOverview: View {
     private var unavailable: Int { peers.count - direct - relayed }
 
     private var guidance: String {
-        if monitor.phase == .retrying { return "Checking for direct paths…" }
+        if monitor.phase == .repairing { return "Refreshing UDP and retrying paths…" }
+        if monitor.phase == .reconnecting { return "Rechecking paths and Tailscale…" }
         if relayed > 0 {
-            return monitor.lastTry == nil ? "Retry devices using a relay." : "Compare on another Wi-Fi or hotspot."
+            switch monitor.diagnosis {
+            case .missing: return "UDP works. No public endpoint."
+            case .blocked: return "UDP test failed. Try another network."
+            case .mapped: return "UDP works. Check the relayed devices."
+            case .unknown: return monitor.relays.count >= 2 && direct == 0 ? "No direct paths. Run Repair." : "Check UDP and retry relayed devices."
+            }
         }
         return unavailable > 0 ? "Check unavailable devices and refresh." : "All devices are connected directly."
     }
@@ -231,17 +305,28 @@ private struct PathOverview: View {
                 Button {
                     Task { await monitor.refresh(tryDirect: true) }
                 } label: {
-                    Text(monitor.phase == .retrying ? "Trying…" : "Try Direct")
+                    Text(monitor.phase == .repairing ? "Repairing…" : "Repair")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white).frame(width: 84, height: 31)
                         .background(Glass(radius: 15.5))
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain).disabled(monitor.busy || relayed == 0)
-                .help("Ask Tailscale to try up to 12 times per relayed device. Routes may stay relayed.")
+                .help("Refresh UDP mappings and retry relayed devices. This does not restart Tailscale.")
             }
-            if let lastTry = monitor.lastTry, monitor.phase != .retrying {
-                Text("Last try  ·  " + lastTry).font(.caption).foregroundStyle(bright)
+            if monitor.canReconnect {
+                HStack {
+                    Text("No public mapping. Sessions may drop.").font(.caption)
+                    Spacer(minLength: 2)
+                    Button { Task { await monitor.requestReconnect() } } label: {
+                        Text("Reconnect…").font(.system(size: 12, weight: .semibold))
+                            .frame(width: 96, height: 29).background(Glass(radius: 14.5))
+                            .contentShape(Capsule())
+                    }.buttonStyle(.plain).disabled(monitor.busy)
+                }
+            }
+            if let lastTry = monitor.lastTry, monitor.phase != .repairing, monitor.phase != .reconnecting {
+                Text(lastTry).font(.caption).foregroundStyle(bright)
                     .lineLimit(1).minimumScaleFactor(0.85)
             }
         }
