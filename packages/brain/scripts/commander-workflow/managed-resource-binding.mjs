@@ -25,7 +25,7 @@ function identity(value) {
   if(typeof value!=='string'||!value.trim()||value.length>256||/[\x00-\x1f\/\\]/.test(value))invalid();
   return value;
 }
-export function projectManagedBinding(job,config) {
+export function managedContext(job,config) {
   const binding=job.managed_binding;
   if(binding===undefined)return;
   if(!/^[\w.-]{1,100}$/.test(binding.key??'') || binding.key!==job.input.binding_key || job.machine_id!==config.machine_id)invalid();
@@ -35,6 +35,13 @@ export function projectManagedBinding(job,config) {
   const context=source.bindings[binding.key].context;
   if(!binding.tenant_id || context?.tenant_id!==binding.tenant_id)invalid();
   if(job.input.phone_selection && job.input.phone_selection.serial!==context.serial)invalid();
+  return context;
+}
+
+export function projectManagedBinding(job,config) {
+  const context=managedContext(job,config);
+  if(!context)return;
+  const binding=job.managed_binding;
   const {endpoint}=pinned({path:context.adb_host_config,sha256:context.adb_host_config_sha256},config);
   const match=/^tcp:127\.0\.0\.1:(\d{1,5})$/.exec(endpoint);
   if(!match || Number(match[1])<1 || Number(match[1])>65535)invalid();

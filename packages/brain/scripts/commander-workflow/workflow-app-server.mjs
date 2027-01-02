@@ -1,4 +1,4 @@
-import {verificationTool,toolResponse} from './verification-channel.mjs';
+import {verificationTools,toolResponse} from './verification-channel.mjs';
 import {readWorkspaceResult} from './workflow-result.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -53,7 +53,7 @@ export function workflowSession({verification,flow,record,reportProgress,send, t
   // 0.167.1 starts a turn on activation and on resume of an active goal.
   function open(resuming){
     const params=resuming?{threadId,cwd:workspace}:{cwd:workspace,ephemeral:false};
-    if(verification&&!resuming)params.dynamicTools=[verificationTool(verification.instances,verification.mode),...(flow?[flow.tool]:[])];
+    if(verification&&!resuming)params.dynamicTools=[...verificationTools(verification),...(flow?[flow.tool]:[])];
     request(resuming?'thread/resume':'thread/start',params,({thread,model})=>{
       if(typeof thread?.id!=='string'||!thread.id||thread.ephemeral!==false||thread.cwd!==workspace
         ||resuming&&thread.id!==threadId)return stop('workflow_parent_thread_mismatch');

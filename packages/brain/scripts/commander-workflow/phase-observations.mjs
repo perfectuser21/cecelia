@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
@@ -54,22 +54,31 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
  const phases=new Map(instances.map(i=>[i.key,{...i,attempt:0}]));
  const reportPaths=new Set();
  const children=new Map(),assigned=new Set(),parentReads=new Map(),commands=new Map();
+ function reread(child){
+  const {phase}=child;
+  return phase.delivery&&phase.files.every((file,i)=>child.reads.get(file)===phase.delivery.checks[i]
+   &&original(workspace,file).hash===phase.delivery.checks[i]);
+ }
  function observe(parent,{method,params}){
   const thread=params?.threadId,item=params?.item;
   if(!parent||!uuid.test(thread))return;
   const child=children.get(thread);
   if(thread!==parent&&(!child||child.phase.child!==child))return;
   if(method==='turn/started'&&child){
+   if(child.ended)child.source=undefined;
    child.finished=false;child.report=undefined;child.rejection=undefined;
-   child.reads.clear();child.queries.clear();child.reports.clear();
+   child.ended=false;child.reads.clear();child.queries=new Set();child.reports.clear();
   }
   if(method==='turn/completed'&&child){
+   child.ended=true;
    child.finished=params.turn?.status==='completed'&&(child.report??child.rejection)?.turn===params.turn.id;
    return;
   }
   if(!item?.id||!params.turnId)return;
   const identity=JSON.stringify([thread,params.turnId,item.id]);
   if(method==='item/started'&&item.type==='commandExecution'){
+   if(child?.source&&directCommand(item.command)==='/bin/cat '+child.source.file
+    &&(child.ended||!reread(child)))return;
    commands.set(identity,item.command);
    return;
   }
@@ -84,7 +93,8 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
    const phase=phases.get(match[1]),attempt=Number(match[2]??1);
    if(!phase?.delivery||!Number.isSafeInteger(attempt)||attempt<=phase.attempt
     ||!uuid.test(item.agentThreadId)||item.agentThreadId===parent)return;
-   const state={phase,reads:new Map(),queries:new Set(),reports:new Map()};
+   const state={phase,source:phase.source,reads:new Map(),queries:new Set(),reports:new Map()};
+   phase.source=undefined;
    phase.attempt=attempt;
    phase.child=state;
    children.set(item.agentThreadId,state);
@@ -99,7 +109,12 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
    const read=/^\/bin\/cat (evidence\/[\w./-]+\.json)$/.exec(command);
    if(read){
     const {hash}=original(workspace,read[1]);
-    if(sha(item.aggregatedOutput)===hash)(child?.reads??parentReads).set(read[1],hash);
+    if(sha(item.aggregatedOutput)!==hash)return;
+    if(child?.source?.file===read[1]){
+     if(!child.ended&&!child.report&&!child.rejection&&hash===child.source.hash&&reread(child)){
+      child.queries.add(child.source.query);
+     }
+    }else (child?.reads??parentReads).set(read[1],hash);
    }else if(child&&upstream(command,resources?.device_binding)){
     child.queries.add(sha(item.aggregatedOutput.trim()));
    }
@@ -140,7 +155,7 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
   need(new Set(checks).size===checks.length);
   const row={thread,at:Date.now(),checks};
   if(!child){
-   phase.delivery=row;phase.files=data.files;phase.child=undefined;
+   phase.delivery=row;phase.files=data.files;phase.child=undefined;phase.source=undefined;
    return;
   }
   need(!child.rejection&&child===phase.child&&equal(data.files,phase.files)&&equal(phase.delivery.checks,checks));
@@ -160,12 +175,33 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
     else for(const phase of phases.values())phase.delivery=undefined;
    }
   },
+  beginRead(key,thread){
+   const phase=phases.get(key),delivery=phase?.delivery,child=phase?.child;
+   const dir=path.join(workspace,'evidence');
+   function check(){
+    need(delivery&&delivery.thread===thread&&phase.delivery===delivery&&!phase.source
+     &&phase.child===child&&(!child||child.ended)
+     &&fs.realpathSync(dir)===dir&&fs.lstatSync(dir).isDirectory()
+     &&phase.files.every((file,i)=>original(workspace,file).hash===delivery.checks[i]));
+   }
+   check();
+   return {check,record(rows,data){
+    check();
+    const query=sha(data),file='evidence/source-'+randomUUID()+'.json';
+    const bytes=JSON.stringify({rows,query_sha256:query});
+    fs.writeFileSync(path.join(workspace,file),bytes,{flag:'wx',mode:0o400});
+    const hash=sha(bytes);
+    need(original(workspace,file).hash===hash);
+    phase.source={file,hash,query};
+    return file;
+   }};
+  },
   take(key,stage=()=>{}){
    const phase=phases.get(key),child=phase?.child;
    if(phase?.delivery&&child?.finished&&child.rejection){
     stage('originals');
     need(phase.files.every((f,i)=>original(workspace,f).hash===phase.delivery.checks[i]));
-    stage('readback',child.rejection);
+    stage('readback',{...child.rejection,missingQuery:child.queries.size===0,attempt:phase.attempt});
     throw Error('workflow_parent_phase_evidence_invalid');
    }
    if(!phase?.delivery)stage('delivery');
@@ -178,6 +214,7 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
    stage('originals');
    const {row,file}=child.report;
    need(phase.files.every((f,i)=>original(workspace,f).hash===row.checks[i])&&original(workspace,file).hash===row.proof);
+   if(child.source?.query===row.query)need(original(workspace,child.source.file).hash===child.source.hash);
    return {delivery:phase.delivery,readback:row};
   }
  };
