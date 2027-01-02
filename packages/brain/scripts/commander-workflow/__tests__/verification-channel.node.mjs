@@ -343,6 +343,7 @@ for(const verdict of ['FAIL','UNKNOWN']){
   assert.equal(info.activity,'work');
   assert.equal(info.source,'readback');
   assert.deepEqual(info[verdict==='FAIL'?'differences':'missing'],['交件.vid']);
+  assert.doesNotMatch(info.message,/独立查询|补证/);
   assert.equal(reads,0);
   assert.equal(saved.size,0);
   assert.throws(()=>launch.verification.requireComplete());
@@ -399,17 +400,41 @@ test('受管查库不可确认后，主线程补验原交件，独立线程不�
   assert.match(response.contentItems[0].text,reason);
   assert.equal(saved.size,0);
  };
+ const unknown=async thread=>{
+  send(thread,{id:randomUUID(),type:'agentMessage',text:'PHASE_FACTS '+JSON.stringify({
+   phase:instance_key,files:[delivery],verdict:'UNKNOWN',activity:'work',field:'private_field'
+  })});
+  send(thread,null,'turn/completed');
+  const response=await call();
+  assert.equal(response.success,false);
+  assert.equal(saved.size,0);
+  const info=JSON.parse(response.contentItems[0].text);
+  assert.equal(info.verdict,'UNKNOWN');
+  assert.equal(info.activity,'work');
+  assert.deepEqual(info.missing,['其他项目']);
+  assert.doesNotMatch(info.message,/private_field|read\.py/);
+  return info.message;
+ };
  const query='psql -XAtq -c "SELECT count FROM records WHERE id=7"';
  read(parent);submit(parent);
  bind(first,'');read(first);cmd(first,'python3 read.py','1');
  report(first,'evidence/first.json');
  await denied(/独立查询/);
+ const firstHint=await unknown(first);
+ assert.match(firstHint,/独立查询/);
+ assert.match(firstHint,/final_readback__retry_2/);
+ assert.match(firstHint,/不重做业务/);
  submit(parent);
  bind(first,'__retry_2');
  bind(randomUUID(),'__retry_02');
  await denied(/线程绑定/);
  bind(second,'__retry_2');
  await denied(/重读交件/);
+ read(second);
+ const retryHint=await unknown(second);
+ assert.match(retryHint,/独立查询/);
+ assert.doesNotMatch(retryHint,/__retry_|再次补证/);
+ send(second,null,'turn/started');
  read(second);cmd(second,query,'1');
  submit(second,'evidence/first.json');
  await denied(/报告缺失/);
