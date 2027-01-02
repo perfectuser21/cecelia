@@ -74,7 +74,18 @@ enum Probe {
         init(_ text: String) { errorDescription = text }
     }
 
-    static func scan() async throws -> [LinkSample] {
+    struct Ping {
+        let arguments: [String]
+        let deadline: TimeInterval
+
+        init(ip: String, retrying: Set<String>) {
+            let attempts = retrying.contains(ip) ? 12 : 4
+            arguments = ["ping", "--c", String(attempts), "--timeout=2s", "--until-direct", ip]
+            deadline = TimeInterval(2 * attempts + 6)
+        }
+    }
+
+    static func scan(retrying: Set<String> = []) async throws -> [LinkSample] {
         let decoder = JSONDecoder()
         guard let file = Bundle.main.url(forResource: "Peers", withExtension: "json"),
               let targets = try? decoder.decode([Target].self, from: Data(contentsOf: file)),
@@ -93,10 +104,11 @@ enum Probe {
         return await withTaskGroup(of: (Int, LinkSample).self) { tasks in
             for (index, target) in targets.enumerated() {
                 tasks.addTask {
+                    let ping = Ping(ip: target.ip, retrying: retrying)
                     let result: (String, Int?)
                     if let reason = status.inactiveRoute(target.ip) {
                         result = (reason, nil)
-                    } else if let output = try? await run(cli, ["ping", "--c", "4", "--timeout=2s", target.ip]) {
+                    } else if let output = try? await run(cli, ping.arguments, deadline: ping.deadline) {
                         result = parse(String(decoding: output, as: UTF8.self), relayHost: relay)
                     } else {
                         result = ("检测失败", nil)
@@ -155,7 +167,7 @@ enum Probe {
     }
 
     // 中继有有效回包时，命令仍可能以非零状态退出。
-    static func run(_ cli: String, _ arguments: [String]) async throws -> Data {
+    static func run(_ cli: String, _ arguments: [String], deadline: TimeInterval = 14) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process()
@@ -174,7 +186,7 @@ enum Probe {
                 let timeout = DispatchWorkItem {
                     if process.isRunning { kill(process.processIdentifier, SIGKILL) }
                 }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 14, execute: timeout)
+                DispatchQueue.global().asyncAfter(deadline: .now() + deadline, execute: timeout)
                 let output = pipe.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
                 timeout.cancel()

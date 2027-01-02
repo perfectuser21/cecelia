@@ -4,16 +4,31 @@ import SwiftUI
 @MainActor final class Monitor: ObservableObject {
     @Published var rows: [LinkSample] = []
     @Published var updated: Date?
-    @Published var busy = false
+    enum Phase { case idle, checking, retrying }
+    @Published private(set) var phase = Phase.idle
+    @Published private(set) var lastTry: String?
+    var busy: Bool { phase != .idle }
+    var relays: Set<String> { Set(rows.filter(\.isRelay).map(\.id)) }
     @Published var error: String?
     var history: [String: [LinkSample]] = [:]
 
-    func refresh() async {
+    func refresh(tryDirect: Bool = false) async {
         guard !busy else { return }
-        busy = true
-        defer { busy = false }
+        let targets = tryDirect ? relays : []
+        guard !tryDirect || !targets.isEmpty else { return }
+        phase = tryDirect ? .retrying : .checking
+        defer { phase = .idle }
         do {
-            let next = try await Probe.scan()
+            let next = try await Probe.scan(retrying: targets)
+            if tryDirect {
+                let checked = next.filter { targets.contains($0.id) }
+                let improved = checked.filter(\.direct)
+                let remaining = checked.filter(\.isRelay).count
+                let missing = targets.count - improved.count - remaining
+                let time = Date().formatted(date: .omitted, time: .shortened)
+                lastTry = "\(time)  ·  \(improved.count) now direct  ·  \(remaining) still relayed"
+                    + (missing > 0 ? "  ·  \(missing) unavailable" : "")
+            }
             for row in next {
                 history[row.id] = Array(((history[row.id] ?? []) + [row]).suffix(8))
             }
@@ -21,6 +36,8 @@ import SwiftUI
             updated = Date()
             error = nil
         } catch {
+            updated = nil
+            lastTry = nil
             rows = []
             self.error = error.localizedDescription
         }
@@ -106,16 +123,76 @@ private struct Glyph: View {
     }
 }
 
+private extension LinkSample {
+    var direct: Bool { !isLocal && !isRelay && !isFailure && ms != nil }
+
+    var tint: Color {
+        if isFailure { return Color(red: 1, green: 0.53, blue: 0.54) }
+        if ms == nil { return subdued }
+        if isRelay { return Color(red: 0.98, green: 0.74, blue: 0.44) }
+        return Color(red: 0.46, green: 0.85, blue: 0.74)
+    }
+}
+
+private struct PathOverview: View {
+    @ObservedObject var monitor: Monitor
+    let peers: [LinkSample]
+    private var direct: Int { peers.filter(\.direct).count }
+    private var relayed: Int { monitor.relays.count }
+    private var unavailable: Int { peers.count - direct - relayed }
+
+    private var guidance: String {
+        if monitor.phase == .retrying { return "Checking for direct paths…" }
+        if relayed > 0 {
+            return monitor.lastTry == nil ? "Retry devices using a relay." : "Compare on another Wi-Fi or hotspot."
+        }
+        return unavailable > 0 ? "Check unavailable devices and refresh." : "All devices are connected directly."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                ZStack {
+                    ForEach(peers.indices, id: \.self) { index in
+                        let step = 1 / CGFloat(peers.count)
+                        Circle().trim(from: CGFloat(index) * step, to: (CGFloat(index) + 0.88) * step)
+                            .stroke(peers[index].tint, lineWidth: 3.5).rotationEffect(.degrees(-90))
+                    }
+                    Text("\(peers.count)").font(.system(size: 14, weight: .semibold, design: .rounded))
+                }.frame(width: 34, height: 34).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(direct) direct  ·  \(relayed) relayed" + (unavailable > 0 ? "  ·  \(unavailable) unavailable" : ""))
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(guidance).font(.system(size: 11)).foregroundStyle(subdued)
+                }.lineLimit(1).minimumScaleFactor(0.82)
+                Spacer(minLength: 0)
+                Button {
+                    Task { await monitor.refresh(tryDirect: true) }
+                } label: {
+                    Text(monitor.phase == .retrying ? "Trying…" : "Try Direct")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(iris).frame(width: 82, height: 30)
+                        .background(iris.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                }
+                .buttonStyle(.plain).disabled(monitor.busy || relayed == 0)
+                .help("Ask Tailscale to try up to 12 times per relayed device. Routes may stay relayed.")
+            }
+            if let lastTry = monitor.lastTry, monitor.phase != .retrying {
+                Text("Last try  ·  " + lastTry).font(.caption).foregroundStyle(iris)
+                    .lineLimit(1).minimumScaleFactor(0.85)
+            }
+        }
+        .padding(.horizontal, 13).padding(.vertical, 12)
+        .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.07)))
+        .padding(.horizontal, 14).padding(.bottom, 3)
+    }
+}
+
 struct DeviceRow: View {
     let row: LinkSample
     let history: [LinkSample]
     @State private var hover = false
-    private var tint: Color {
-        if row.isFailure { return Color(red: 1, green: 0.53, blue: 0.54) }
-        if row.ms == nil { return subdued }
-        if row.isRelay { return Color(red: 0.98, green: 0.74, blue: 0.44) }
-        return Color(red: 0.46, green: 0.85, blue: 0.74)
-    }
     var body: some View {
         Button {
             if let url = row.url { NSWorkspace.shared.open(url) }
@@ -126,8 +203,8 @@ struct DeviceRow: View {
                     .padding(.trailing, 12)
                 Text(row.name).font(.system(size: 13, weight: .medium))
                     .frame(width: 122, alignment: .leading)
-                Circle().fill(tint).frame(width: 6, height: 6).padding(.trailing, 7)
-                Text(row.pathLabel).font(.system(size: 12)).foregroundStyle(tint)
+                Circle().fill(row.tint).frame(width: 6, height: 6).padding(.trailing, 7)
+                Text(row.pathLabel).font(.system(size: 12)).foregroundStyle(row.tint)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let value = row.ms {
                     Text("\(value)").font(.system(size: 14, weight: .medium)).monospacedDigit()
@@ -142,7 +219,7 @@ struct DeviceRow: View {
                 } else { Color.clear.frame(width: 19, height: 1) }
             }
             .lineLimit(1).minimumScaleFactor(0.8)
-            .padding(.horizontal, 10).frame(height: 43)
+            .padding(.horizontal, 10).frame(height: 41)
             .background(iris.opacity(hover && row.url != nil ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
@@ -178,8 +255,8 @@ struct LinkPanel: View {
                         .font(.system(size: 14, weight: .medium)).foregroundStyle(iris)
                         .frame(width: 30, height: 30).background(iris.opacity(0.10), in: Circle())
                 }.buttonStyle(.plain).disabled(monitor.busy).help("Refresh paths").accessibilityLabel("Refresh paths")
-            }.padding(.horizontal, 21).frame(height: 78)
-            Divider()
+            }.padding(.horizontal, 21).frame(height: 72)
+            if !peers.isEmpty { PathOverview(monitor: monitor, peers: peers) }
             if let error = monitor.error {
                 Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).padding(22)
             } else if peers.isEmpty {
@@ -204,7 +281,7 @@ struct LinkPanel: View {
                 Spacer()
                 Button("Quit Orbit") { NSApp.terminate(nil) }.buttonStyle(.plain)
             }.font(.system(size: 11)).foregroundStyle(subdued).padding(.horizontal, 22).frame(height: 40)
-        }.frame(width: 404).fixedSize(horizontal: false, vertical: true)
+        }.frame(width: 410).fixedSize(horizontal: false, vertical: true)
         .background(RadialGradient(colors: [Color(red: 0.165, green: 0.16, blue: 0.235),
                                           Color(red: 0.092, green: 0.095, blue: 0.115)],
                                    center: .topLeading, startRadius: 4, endRadius: 290))
@@ -225,9 +302,12 @@ struct LinkPanel: View {
         withExtendedLifetime(delegate) { app.run() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--preview" {
+        if CommandLine.arguments.count == 3, ["--preview", "--preview-retry"].contains(CommandLine.arguments[1]) {
             Task {
                 await monitor.refresh()
+                if CommandLine.arguments[1] == "--preview-retry", monitor.error == nil {
+                    await monitor.refresh(tryDirect: true)
+                }
                 let renderer = ImageRenderer(content: LinkPanel(monitor: monitor).environment(\.colorScheme, .dark))
                 renderer.scale = 2
                 guard let image = renderer.cgImage,
