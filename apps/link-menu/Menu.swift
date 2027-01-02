@@ -27,113 +27,188 @@ import SwiftUI
     }
 }
 
+private let iris = Color(red: 0.72, green: 0.72, blue: 0.98)
+private let subdued = Color(red: 0.62, green: 0.63, blue: 0.70)
+
+private struct Glyph: View {
+    let kind: String
+
+    var body: some View {
+        Canvas { context, size in
+            context.scaleBy(x: size.width / 24, y: size.height / 24)
+            func line(_ path: Path) {
+                context.stroke(path, with: .foreground,
+                    style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round))
+            }
+            func segment(_ x: CGFloat, _ y: CGFloat, _ u: CGFloat, _ v: CGFloat) {
+                var p = Path()
+                p.move(to: CGPoint(x: x, y: y))
+                p.addLine(to: CGPoint(x: u, y: v))
+                line(p)
+            }
+            func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ radius: CGFloat) {
+                line(Path(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: radius))
+            }
+            func dot(_ x: CGFloat, _ y: CGFloat, _ radius: CGFloat = 1) {
+                context.fill(Path(ellipseIn: CGRect(x: x-radius, y: y-radius, width: radius*2, height: radius*2)),
+                             with: .foreground)
+            }
+            switch kind {
+            case "orbit":
+                context.translateBy(x: 12, y: 12)
+                context.rotate(by: .degrees(-37))
+                line(Path(ellipseIn: CGRect(x: -8, y: -8, width: 16, height: 16)))
+                line(Path(ellipseIn: CGRect(x: -12, y: -3.7, width: 24, height: 7.4)))
+                dot(0, -8, 2.2)
+            case "mini":
+                rect(3, 3, 18, 18, 5)
+                dot(12, 12, 2.3)
+                dot(17, 17, 0.9)
+            case "studio":
+                rect(2, 5, 20, 13, 3)
+                segment(5, 20, 19, 20)
+                segment(5, 13, 7, 13)
+                segment(10, 13, 12, 13)
+                dot(18, 13)
+            case "nas":
+                rect(3, 3, 18, 18, 3)
+                for x: CGFloat in [7, 12, 17] {
+                    segment(x, 7, x, 13)
+                    dot(x, 17)
+                }
+            case "laptop":
+                rect(4, 4, 16, 13, 2)
+                segment(2, 19, 22, 19)
+            case "brain":
+                rect(5, 5, 14, 14, 3)
+                rect(9, 9, 6, 6, 1)
+                for a: CGFloat in [9, 15] {
+                    segment(a, 2, a, 5)
+                    segment(a, 19, a, 22)
+                    segment(2, a, 5, a)
+                    segment(19, a, 22, a)
+                }
+            case "relay":
+                segment(3, 8, 20, 8)
+                segment(16, 4, 20, 8)
+                segment(16, 12, 20, 8)
+                segment(4, 16, 21, 16)
+                segment(4, 16, 8, 12)
+                segment(4, 16, 8, 20)
+            default:
+                for y: CGFloat in [3, 14] {
+                    rect(2, y, 20, 7, 2)
+                    dot(6, y+3.5)
+                    segment(15, y+3.5, 18, y+3.5)
+                }
+            }
+        }
+    }
+}
+
 struct DeviceRow: View {
     let row: LinkSample
     let history: [LinkSample]
     @State private var hover = false
-
-    private var tint: Color { color(for: row) }
-    private func color(for row: LinkSample) -> Color {
-        if row.route.contains("中继") { return .orange }
-        if row.route == "超时" || row.route == "检测失败" { return .red }
-        return row.ms == nil ? .secondary : Color(red: 0.02, green: 0.61, blue: 0.47)
-    }
-    private var icon: String {
-        switch row.url?.scheme {
-        case "smb": return "externaldrive"
-        case "vnc": return row.url?.port == nil ? "desktopcomputer" : "server.rack"
-        default: return "laptopcomputer"
-        }
+    private var tint: Color {
+        if row.isFailure { return Color(red: 1, green: 0.53, blue: 0.54) }
+        if row.ms == nil { return subdued }
+        if row.isRelay { return Color(red: 0.98, green: 0.74, blue: 0.44) }
+        return Color(red: 0.46, green: 0.85, blue: 0.74)
     }
     var body: some View {
         Button {
             if let url = row.url { NSWorkspace.shared.open(url) }
         } label: {
-            HStack(spacing: 7) {
-                Image(systemName: icon).frame(width: 20).foregroundStyle(.secondary)
-                Text(row.name).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
-                Spacer(minLength: 0)
-                Text(row.route).font(.system(size: 11, weight: .medium)).foregroundStyle(tint)
-                    .padding(.horizontal, 7).padding(.vertical, 3).background(tint.opacity(0.12), in: Capsule())
-                HStack(alignment: .bottom, spacing: 2) {
-                    ForEach(0..<(8 - history.count), id: \.self) { _ in
-                        Circle().fill(Color.secondary.opacity(0.22)).frame(width: 3, height: 3)
-                    }
-                    ForEach(history.indices, id: \.self) { i in
-                        let value = history[i].ms
-                        Capsule().fill(value == nil ? Color.secondary.opacity(0.4) : color(for: history[i]))
-                            .frame(width: 3, height: value.map { min(18, 3 + sqrt(CGFloat(max(0, $0)))) } ?? 2)
-                    }
-                }.frame(width: 38, height: 18, alignment: .bottomTrailing)
-                Text(row.ms.map { "\($0) ms" } ?? "—").monospacedDigit().frame(width: 59, alignment: .trailing)
-                Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.secondary)
-                    .opacity(row.url == nil ? 0 : 1)
+            HStack(spacing: 0) {
+                Glyph(kind: row.icon ?? "server")
+                    .frame(width: 20, height: 20).foregroundStyle(hover ? iris : subdued)
+                    .padding(.trailing, 12)
+                Text(row.name).font(.system(size: 13, weight: .medium))
+                    .frame(width: 122, alignment: .leading)
+                Circle().fill(tint).frame(width: 6, height: 6).padding(.trailing, 7)
+                Text(row.pathLabel).font(.system(size: 12)).foregroundStyle(tint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let value = row.ms {
+                    Text("\(value)").font(.system(size: 14, weight: .medium)).monospacedDigit()
+                    Text("ms").font(.system(size: 11)).foregroundStyle(subdued).padding(.leading, 4)
+                } else {
+                    Text("—").foregroundStyle(subdued)
+                }
+                if row.url != nil {
+                    Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(iris).opacity(hover ? 1 : 0.45)
+                        .frame(width: 19, alignment: .trailing)
+                } else { Color.clear.frame(width: 19, height: 1) }
             }
+            .lineLimit(1).minimumScaleFactor(0.8)
             .padding(.horizontal, 10).frame(height: 43)
-            .background(Color.primary.opacity(hover && row.url != nil ? 0.06 : 0)).contentShape(Rectangle())
+            .background(iris.opacity(hover && row.url != nil ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain).onHover { hover = $0 }
         .help(([row.url?.absoluteString ?? row.name] + history.map {
-            $0.route + ($0.ms.map { " \($0) ms" } ?? "")
+            $0.pathLabel + ($0.ms.map { " \($0) ms" } ?? "")
         }).joined(separator: "\n"))
     }
 }
 
 struct LinkPanel: View {
     @ObservedObject var monitor: Monitor
-
+    private var peers: [LinkSample] { monitor.rows.filter { !$0.isLocal } }
     private var groups: [String] {
-        monitor.rows.map(\.group).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+        peers.map(\.group).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.title2).foregroundStyle(.white).frame(width: 36, height: 36)
-                    .background(LinearGradient(colors: [.teal, .blue], startPoint: .topLeading, endPoint: .bottomTrailing),
-                                in: RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("内网雷达").font(.system(size: 16, weight: .semibold))
-                    if let date = monitor.updated {
-                        Text((monitor.rows.first { $0.route == "本机" }?.name ?? "本机") + " · \(date.formatted(date: .omitted, time: .standard))").font(.caption).foregroundStyle(.secondary)
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Glyph(kind: "orbit").frame(width: 34, height: 34).foregroundStyle(iris)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Orbit").font(.system(size: 20, weight: .semibold, design: .rounded))
+                    Text(monitor.rows.first(where: { $0.isLocal })?.name ?? "This Mac")
+                        .font(.system(size: 12)).foregroundStyle(subdued)
                 }
                 Spacer()
+                if let date = monitor.updated {
+                    Text(date.formatted(date: .omitted, time: .standard))
+                        .monospacedDigit().font(.caption).foregroundStyle(subdued)
+                }
                 Button { Task { await monitor.refresh() } } label: {
-                    Label(monitor.busy ? "检测中" : "复测", systemImage: "arrow.clockwise")
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .foregroundStyle(Color.accentColor)
-                        .background(Color.accentColor.opacity(0.1), in: Capsule())
-                }.buttonStyle(.plain).disabled(monitor.busy)
-            }
+                    Image(systemName: monitor.busy ? "ellipsis" : "arrow.clockwise")
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(iris)
+                        .frame(width: 30, height: 30).background(iris.opacity(0.10), in: Circle())
+                }.buttonStyle(.plain).disabled(monitor.busy).help("Refresh paths").accessibilityLabel("Refresh paths")
+            }.padding(.horizontal, 21).frame(height: 78)
+            Divider()
             if let error = monitor.error {
-                Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            } else if monitor.rows.isEmpty {
-                Text(monitor.busy ? "正在探测设备路径…" : "暂无设备").foregroundStyle(.secondary)
+                Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).padding(22)
+            } else if peers.isEmpty {
+                Text(monitor.busy ? "Checking paths…" : "No devices").foregroundStyle(subdued).padding(22)
             }
             ForEach(groups, id: \.self) { group in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(group).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                    VStack(spacing: 0) {
-                        let rows = monitor.rows.filter { $0.group == group }
-                        ForEach(rows) { row in
-                            if row.id != rows.first?.id { Divider().padding(.leading, 36) }
-                            DeviceRow(row: row, history: monitor.history[row.id] ?? [])
-                        }
-                    }.background(Color.primary.opacity(0.045)).clipShape(RoundedRectangle(cornerRadius: 10))
+                HStack(spacing: 12) {
+                    Text(group).tracking(1.5).font(.system(size: 10, weight: .semibold)).foregroundStyle(iris)
+                    Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
+                }.padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 4)
+                ForEach(peers.filter { $0.group == group }) { row in
+                    DeviceRow(row: row, history: monitor.history[row.id] ?? []).padding(.horizontal, 12)
                 }
             }
-            if monitor.rows.contains(where: { $0.url?.port != nil }) {
-                Text("加速入口的延迟仅测到中转机").font(.caption).foregroundStyle(.secondary)
+            if peers.contains(where: { $0.isGateway }) {
+                Text("Screen relay latency measures the first hop only.").font(.caption)
+                    .foregroundStyle(subdued).padding(.horizontal, 22).padding(.top, 5)
             }
-            Divider()
+            Divider().padding(.top, 10)
             HStack {
-                Text("每分钟刷新 · 最近 8 次延迟").font(.caption).foregroundStyle(.secondary)
+                Text("Updates every minute  ·  Hover for history")
                 Spacer()
-                Button("退出") { NSApp.terminate(nil) }.buttonStyle(.plain).foregroundStyle(.secondary)
-            }
-        }.padding(16).frame(width: 390).fixedSize(horizontal: false, vertical: true)
-        .background(Color(nsColor: .windowBackgroundColor))
+                Button("Quit Orbit") { NSApp.terminate(nil) }.buttonStyle(.plain)
+            }.font(.system(size: 11)).foregroundStyle(subdued).padding(.horizontal, 22).frame(height: 40)
+        }.frame(width: 404).fixedSize(horizontal: false, vertical: true)
+        .background(RadialGradient(colors: [Color(red: 0.165, green: 0.16, blue: 0.235),
+                                          Color(red: 0.092, green: 0.095, blue: 0.115)],
+                                   center: .topLeading, startRadius: 4, endRadius: 290))
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -153,7 +228,7 @@ struct LinkPanel: View {
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--preview" {
             Task {
                 await monitor.refresh()
-                let renderer = ImageRenderer(content: LinkPanel(monitor: monitor).environment(\.colorScheme, .light))
+                let renderer = ImageRenderer(content: LinkPanel(monitor: monitor).environment(\.colorScheme, .dark))
                 renderer.scale = 2
                 guard let image = renderer.cgImage,
                       let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
@@ -164,7 +239,13 @@ struct LinkPanel: View {
             }
             return
         }
-        item.button?.image = NSImage(systemSymbolName: "network", accessibilityDescription: "内网雷达")
+        let mark = ImageRenderer(content: Glyph(kind: "orbit").frame(width: 18, height: 18).foregroundStyle(.black))
+        mark.scale = 2
+        let image = mark.nsImage
+        image?.isTemplate = true
+        item.button?.image = image
+        item.button?.setAccessibilityLabel("Orbit")
+        popover.appearance = NSAppearance(named: .darkAqua)
         item.button?.target = self
         item.button?.action = #selector(toggle)
         popover.behavior = .transient

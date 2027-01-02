@@ -7,6 +7,39 @@ struct LinkSample: Identifiable {
     let route: String
     let ms: Int?
     let url: URL?
+    let icon: String?
+
+    init(id: String, group: String, name: String, route: String, ms: Int?, url: URL?, icon: String? = nil) {
+        self.id = id
+        self.group = group
+        self.name = name
+        self.route = route
+        self.ms = ms
+        self.url = url
+        self.icon = icon
+    }
+
+    var isLocal: Bool { route == "本机" }
+    var isRelay: Bool { route.hasSuffix("中继") }
+    var isFailure: Bool { route == "超时" || route == "检测失败" }
+    var isGateway: Bool { url?.scheme == "vnc" && (icon == "relay" || (icon == nil && (url?.port ?? 5900) != 5900)) }
+
+    var pathLabel: String {
+        switch route {
+        case "本机": return "This Mac"
+        case "未找到": return "Not Found"
+        case "离线": return "Offline"
+        case "超时": return "Timed Out"
+        case "检测失败": return "Failed"
+        case "IPv6 直连": return "IPv6 Direct"
+        case "IPv4 直连": return "IPv4 Direct"
+        case "局域网": return "LAN"
+        case "旧金山中继": return "SFO Relay"
+        case "杭州中继": return "Hangzhou Relay"
+        case "其他中继": return "Peer Relay"
+        default: return isRelay ? "\(route.dropLast(2)) Relay" : "Unknown"
+        }
+    }
 }
 
 enum Probe {
@@ -16,6 +49,7 @@ enum Probe {
         let group: String
         let url: URL?
         let relayHost: String?
+        let icon: String?
     }
 
     struct Status: Decodable {
@@ -45,13 +79,13 @@ enum Probe {
         guard let file = Bundle.main.url(forResource: "Peers", withExtension: "json"),
               let targets = try? decoder.decode([Target].self, from: Data(contentsOf: file)),
               !targets.isEmpty, Set(targets.map(\.ip)).count == targets.count else {
-            throw Failure("设备清单缺失或格式有误")
+            throw Failure("Missing or invalid device list.")
         }
         let candidates = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale",
                           NSHomeDirectory() + "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
                           "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
         guard let cli = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else {
-            throw Failure("请先安装 Tailscale")
+            throw Failure("Install Tailscale to get started.")
         }
         let data = try await run(cli, ["status", "--json"])
         let status = try connectedStatus(data)
@@ -70,7 +104,7 @@ enum Probe {
                     let canOpen = result.0 != "本机" && ["smb", "vnc"].contains(target.url?.scheme ?? "")
                     let link = canOpen ? target.url : nil
                     return (index, LinkSample(id: target.ip, group: target.group, name: target.name,
-                                              route: result.0, ms: result.1, url: link))
+                                              route: result.0, ms: result.1, url: link, icon: target.icon))
                 }
             }
             var rows: [(Int, LinkSample)] = []
@@ -80,15 +114,15 @@ enum Probe {
     }
 
     static func connectedStatus(_ data: Data) throws -> Status {
-        guard !data.isEmpty else { throw Failure("Tailscale 没有返回状态，请稍后复测") }
+        guard !data.isEmpty else { throw Failure("Tailscale returned no status. Try again.") }
         guard let status = try? JSONDecoder().decode(Status.self, from: data) else {
-            throw Failure("无法解析 Tailscale 返回的状态")
+            throw Failure("Could not read Tailscale status.")
         }
         switch status.BackendState {
         case "Running": return status
-        case "NeedsLogin": throw Failure("请先登录 Tailscale")
-        case "Stopped": throw Failure("Tailscale 已断开，请重新连接")
-        default: throw Failure("Tailscale 尚未就绪（\(status.BackendState)），请稍后复测")
+        case "NeedsLogin": throw Failure("Sign in to Tailscale.")
+        case "Stopped": throw Failure("Tailscale is disconnected. Reconnect to continue.")
+        default: throw Failure("Tailscale is not ready (\(status.BackendState)). Try again.")
         }
     }
 
@@ -101,7 +135,12 @@ enum Probe {
             let ms = Int((duration * factor).rounded())
             let path = String(m.1)
             if path == "DERP(sfo)" { return ("旧金山中继", ms) }
-            if path.hasPrefix("DERP(") { return ("其他中继", ms) }
+            if path.hasPrefix("DERP(") {
+                guard let match = path.wholeMatch(of: #/DERP\(([a-zA-Z0-9-]{1,8})\)/#) else {
+                    return ("DERP中继", ms)
+                }
+                return ("\(match.1.uppercased())中继", ms)
+            }
             if path.hasPrefix("peer-relay(") {
                 if let relayHost, path.hasPrefix("peer-relay(\(relayHost):") { return ("杭州中继", ms) }
                 return ("其他中继", ms)
@@ -129,7 +168,7 @@ enum Probe {
                 process.standardOutput = pipe
                 process.standardError = arguments.first == "status" ? FileHandle.nullDevice : pipe
                 do { try process.run() } catch {
-                    continuation.resume(throwing: Failure("无法启动 Tailscale 命令"))
+                    continuation.resume(throwing: Failure("Could not launch the Tailscale CLI."))
                     return
                 }
                 let timeout = DispatchWorkItem {
