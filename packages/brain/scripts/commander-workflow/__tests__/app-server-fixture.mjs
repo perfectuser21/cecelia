@@ -82,6 +82,7 @@ export function appServerFixture(action='finishTurn();') {
           return runGoal();
         }
         case undefined:
+          if(id==='route'&&globalThis.follow)return globalThis.follow();
           if(id==='verify-test'){
             fs.writeFileSync('tool-response.json',line);
             return finishTurn();

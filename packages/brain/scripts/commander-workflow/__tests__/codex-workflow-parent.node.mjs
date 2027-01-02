@@ -1,3 +1,4 @@
+import './activity-transitions.node.mjs';
 import './verification-channel.node.mjs';
 import './native-action.node.mjs';
 import './workflow-recovery.node.mjs';

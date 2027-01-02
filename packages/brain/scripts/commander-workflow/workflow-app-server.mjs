@@ -19,7 +19,7 @@ function objectiveFor(workspace,prompt,resuming) {
   return guidance+'\n先分段读完本单指令，遇输出截断或中间省略须缩小范围补读，确认无遗漏再执行。文件 '+file+'，SHA-256 '+createHash('sha256').update(prompt).digest('hex');
 }
 
-export function workflowSession({verification,send, taskId, runId, businessDeadlineMs, workspace, prompt, onThread, threadId, finish, fail}) {
+export function workflowSession({verification,flow,record,reportProgress,send, taskId, runId, businessDeadlineMs, workspace, prompt, onThread, threadId, finish, fail}) {
   const objective=objectiveFor(workspace,prompt,!!threadId);
   const pending=new Map();
   let serial=0, closed=false, running=false;
@@ -53,7 +53,7 @@ export function workflowSession({verification,send, taskId, runId, businessDeadl
   // 0.167.1 starts a turn on activation and on resume of an active goal.
   function open(resuming){
     const params=resuming?{threadId,cwd:workspace}:{cwd:workspace,ephemeral:false};
-    if(verification&&!resuming)params.dynamicTools=[verificationTool(verification.instances,verification.mode)];
+    if(verification&&!resuming)params.dynamicTools=[verificationTool(verification.instances,verification.mode),...(flow?[flow.tool]:[])];
     request(resuming?'thread/resume':'thread/start',params,({thread,model})=>{
       if(typeof thread?.id!=='string'||!thread.id||thread.ephemeral!==false||thread.cwd!==workspace
         ||resuming&&thread.id!==threadId)return stop('workflow_parent_thread_mismatch');
@@ -76,6 +76,14 @@ export function workflowSession({verification,send, taskId, runId, businessDeadl
     if(closed)return;
     if(message.method&&message.id!=null){
       if(message.method==='item/tool/call'&&verification&&running){
+        if(flow&&message.params?.tool===flow.tool.name){
+          send({id:message.id,result:flow.report(threadId,message.params,record,reportProgress)});
+          return;
+        }
+        if(flow&&!flow.canVerify(message.params?.arguments?.instance_key)){
+          send({id:message.id,result:{success:false,contentItems:[{type:'inputText',text:'尚未到达该核验节点。'}]}});
+          return;
+        }
         void toolResponse(verification,threadId,message.params).then(result=>{
           if(!closed)send({id:message.id,result});
         }).catch(()=>stop('workflow_parent_verification_failed'));
