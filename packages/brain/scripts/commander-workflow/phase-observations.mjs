@@ -51,14 +51,18 @@ function facts(item){
 }
 
 export function phaseObserver({workspace,taskId,runId,resources,instances}){
- const phases=new Map(instances.map(i=>[i.key,{...i}]));
+ const phases=new Map(instances.map(i=>[i.key,{...i,attempt:0}]));
+ const reportPaths=new Set();
  const children=new Map(),assigned=new Set(),parentReads=new Map(),commands=new Map();
  function observe(parent,{method,params}){
   const thread=params?.threadId,item=params?.item;
   if(!parent||!uuid.test(thread))return;
   const child=children.get(thread);
-  if(thread!==parent&&!child)return;
-  if(method==='turn/started'&&child){child.finished=false;child.report=undefined;child.rejection=undefined;}
+  if(thread!==parent&&(!child||child.phase.child!==child))return;
+  if(method==='turn/started'&&child){
+   child.finished=false;child.report=undefined;child.rejection=undefined;
+   child.reads.clear();child.queries.clear();child.reports.clear();
+  }
   if(method==='turn/completed'&&child){
    child.finished=params.turn?.status==='completed'&&(child.report??child.rejection)?.turn===params.turn.id;
    return;
@@ -73,9 +77,15 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
   if(thread===parent&&item.type==='subAgentActivity'&&item.kind==='started'){
    if(assigned.has(item.agentThreadId))return;
    assigned.add(item.agentThreadId);
-   const phase=[...phases.values()].find(p=>item.agentPath==='/root/'+p.key+'_readback');
-   if(!phase?.delivery||!uuid.test(item.agentThreadId)||item.agentThreadId===parent)return;
+   // 重交只更换交件，不释放已占用的线程名。恢复后可能已跳过若干序号。
+   if(typeof item.agentPath!=='string')return;
+   const match=/^\/root\/(.+)_readback(?:__retry_([2-9]|[1-9][0-9]+))?$/.exec(item.agentPath);
+   if(!match)return;
+   const phase=phases.get(match[1]),attempt=Number(match[2]??1);
+   if(!phase?.delivery||!Number.isSafeInteger(attempt)||attempt<=phase.attempt
+    ||!uuid.test(item.agentThreadId)||item.agentThreadId===parent)return;
    const state={phase,reads:new Map(),queries:new Set(),reports:new Map()};
+   phase.attempt=attempt;
    phase.child=state;
    children.set(item.agentThreadId,state);
    return;
@@ -95,11 +105,12 @@ export function phaseObserver({workspace,taskId,runId,resources,instances}){
    }
    return;
   }
-  if(child&&item.type==='fileChange'&&item.status==='completed'&&child.queries.size){
+  if(child&&item.type==='fileChange'&&item.status==='completed'){
    for(const change of item.changes){
     const file=path.relative(workspace,path.resolve(workspace,change.path));
-    if(change.kind?.type==='add'&&file.startsWith('evidence/')&&file.endsWith('.json'))
-     child.reports.set(file,original(workspace,file).hash);
+    if(change.kind?.type!=='add'||!file.startsWith('evidence/')||!file.endsWith('.json')||reportPaths.has(file))continue;
+    reportPaths.add(file);
+    if(child.queries.size)child.reports.set(file,original(workspace,file).hash);
    }
    return;
   }

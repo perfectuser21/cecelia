@@ -21,7 +21,8 @@ export function verificationPrompt(instances,mode){
   '从冻结 activity-methods.json 读取每个实例的 scope、criteria 和 evidence。交件按 scope 每项一份在本轮 workspace 的 evidence/ 下，使用相对路径、英文文件名和 .json 后缀。保留原始 {outputs,evidence} 交件，不重写原件。',
   '主线程逐份单独执行 /bin/cat evidence/文件.json 原样读取并核实。仅在有证据时发独立一行消息 PHASE_FACTS {"phase":"实例名","files":["evidence/文件.json"],"verdict":"PASS"}，files 按 scope 原顺序。不可用命令打印代替消息。',
   '然后用 fork_turns=none 和 after 对应的原 agent_type 派只读独立子线程，task_name 为 实例名_readback。向其完整转达此协议和冻结标准。子线程须逐份再次执行 /bin/cat 并依法独立查询 Skill 指定的真实来源，仅在全部标准满足时通过。',
-  '原生只读查询须为独立成功的工具调用。PG 可用 psql -X -A -t -q -c "SELECT 列 FROM 表 WHERE 已授权范围条件"；受管设备可用 adb -P 已分配端口 -s 已分配串号 shell -T dumpsys 服务名 等只读观察。不得传凭据、拼接命令、用打印或本地文件代替外部读回。若授权要求与此不符或缺少可信输出，停止核验。',
+  '核验失败由主线程决定补证、退回修正或停止。只补验时保留已生效的业务成果，交件变动须先重读并重发 PHASE_FACTS。每次补验新建独立线程，名称依次为 实例名_readback__retry_2、实例名_readback__retry_3，重新读交件、查询和另名新建报告。主线程仅在核验工具返回 PASS 后确认放行。',
+  '原生只读查询须为独立成功的工具调用。PG 直接执行 psql -X -A -t -q -c "SELECT 列 FROM 表 WHERE 已授权范围条件"；受管设备可用 adb -P 已分配端口 -s 已分配串号 shell -T dumpsys 服务名 等只读观察。脚本包装的查询无法由宿主确认。不得传凭据、拼接命令、用打印或本地文件代替外部读回。若授权要求与此不符或缺少可信输出，停止核验。',
   '子线程对非空查询输出去两端空白后的 UTF-8 字节计算 query_sha256，按顺序计算每份交件原始字节的 SHA-256。仅将摘要、脱敏依据和结论用 apply_patch 新建到独立的 evidence/报告.json，字段 task_id、run_id、phase、verdict、checks（交件摘要数组）、query_sha256 和 assessment（逐项判据和复核依据）。',
   '独立读回发现不符或缺证时，子线程仅发一行 PHASE_FACTS {"phase":"实例名","files":["evidence/文件.json"],"verdict":"FAIL","activity":"范围内活动键","field":"交件.vid"}。缺证用 UNKNOWN。files 与主线程相同，field 只写字段名，不写值。主线程等结束后调用同一工具取得诊断，诊断只用于核对，不是通过凭证。',
   '仅通过时，子线程最后以相同 PHASE_FACTS 消息加 proof 字段指向报告相对路径，不能传正文。主线程等该子线程完成再调核验工具。未核实、缺证或冲突一律不得声明 PASS。'
@@ -228,5 +229,5 @@ export async function verificationSession({plan,run,store,verify,agentRoot,chann
    return {instance_key:key,verdict:'PASS',evidence_sha256:result.evidence_sha256};
   }finally{busy=false;}
  }
- return {instances,mode,call,attach,requireComplete(){need(!busy&&receipts.size===instances.length);}};
+ return {instances,mode,call,attach,passed:key=>receipts.has(key),requireComplete(){need(!busy&&receipts.size===instances.length);}};
 }

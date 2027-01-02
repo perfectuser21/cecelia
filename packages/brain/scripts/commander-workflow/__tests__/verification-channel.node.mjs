@@ -234,10 +234,12 @@ test('动作账操作异常先查回原行，保留预约或已落账事实，�
   };
   await assert.rejects(verification.call(args),/transient/);
   assert.throws(verification.requireComplete,/verification_required/);
+  assert.equal(verification.passed(args.instance_key),false);
   const index=operations.length;
   assert.equal((await verification.call(args)).verdict,'PASS');
   assert.equal(operations[index],'lookup');
   verification.requireComplete();
+  assert.equal(verification.passed(args.instance_key),true);
   assert.equal(operations.filter(op=>op==='reserve').length,1);
  }
 });
@@ -354,3 +356,83 @@ for(const [variant,expected] of [['wrong-activity',/报告/],['private-field',/�
   assert.equal(saved.size,0);
  });
 }
+
+test('受管查库不可确认后，主线程补验原交件，独立线程不能沿用旧查询或报告',async t=>{
+ const {instance_key,...refs}=args;
+ const parent=randomUUID(),first=randomUUID(),second=randomUUID(),third=randomUUID();
+ const {launch,saved,recover}=await scenario(t,{async phaseReadback(_,__,observations){
+  assert.equal(observations.readback.thread,third);
+  return {object:{refs},readback:{source:'private-upstream'}};
+ }});
+ const workspace=launch.runDir,verification=launch.verification;
+ const observer=verification.attach({workspace,taskId:launch.taskId,runId:launch.runId});
+ const send=(threadId,item,method='item/completed')=>observer.observe(parent,{
+  method,params:{threadId,item,turnId:'t',turn:{id:'t',status:'completed'}}
+ });
+ const bind=(id,suffix)=>send(parent,{id:randomUUID(),type:'subAgentActivity',kind:'started',
+  agentPath:'/root/final_readback'+suffix,agentThreadId:id});
+ const cmd=(threadId,command,aggregatedOutput)=>{
+  const item={id:randomUUID(),type:'commandExecution',cwd:workspace,command,aggregatedOutput,status:'completed',exitCode:0};
+  send(threadId,item,'item/started');
+  send(threadId,item);
+ };
+ const delivery='evidence/one.json',data='{"outputs":{"count":1}}';
+ fs.mkdirSync(path.join(workspace,'evidence'));
+ fs.writeFileSync(path.join(workspace,delivery),data);
+ const read=id=>cmd(id,'/bin/cat '+delivery,data);
+ const submit=(id,proof)=>send(id,{id:randomUUID(),type:'agentMessage',text:'PHASE_FACTS '+JSON.stringify({
+  phase:instance_key,files:[delivery],verdict:'PASS',proof
+ })});
+ const report=(id,file)=>{
+  const sha=value=>createHash('sha256').update(value).digest('hex');
+  const result={task_id:launch.taskId,run_id:launch.runId,phase:instance_key,verdict:'PASS',
+   checks:[sha(data)],query_sha256:sha('1'),assessment:'独立查询一致'};
+  fs.writeFileSync(path.join(workspace,file),JSON.stringify(result));
+  send(id,{id:randomUUID(),type:'fileChange',status:'completed',changes:[{kind:{type:'add'},path:file}]});
+  submit(id,file);
+  send(id,null,'turn/completed');
+ };
+ const call=()=>toolResponse(verification,parent,{threadId:parent,tool:'verify_workflow_instance',arguments:{instance_key}});
+ const denied=async reason=>{
+  const response=await call();
+  assert.equal(response.success,false);
+  assert.match(response.contentItems[0].text,reason);
+  assert.equal(saved.size,0);
+ };
+ const query='psql -XAtq -c "SELECT count FROM records WHERE id=7"';
+ read(parent);submit(parent);
+ bind(first,'');read(first);cmd(first,'python3 read.py','1');
+ report(first,'evidence/first.json');
+ await denied(/独立查询/);
+ submit(parent);
+ bind(first,'__retry_2');
+ bind(randomUUID(),'__retry_02');
+ await denied(/线程绑定/);
+ bind(second,'__retry_2');
+ await denied(/重读交件/);
+ read(second);cmd(second,query,'1');
+ submit(second,'evidence/first.json');
+ await denied(/报告缺失/);
+ report(second,'evidence/second.json');
+ send(second,null,'turn/started');
+ submit(second,'evidence/second.json');
+ send(second,null,'turn/completed');
+ await denied(/重读交件/);
+ submit(parent);
+ bind(third,'__retry_3');
+ read(third);
+ cmd(second,query,'1');
+ report(second,'evidence/late.json');
+ await denied(/独立查询/);
+ cmd(third,query,'1');
+ report(third,'evidence/second.json');
+ await denied(/报告缺失/);
+ assert.equal(verification.passed(instance_key),false);
+ report(third,'evidence/third.json');
+ assert.equal(verification.passed(instance_key),false);
+ assert.equal((await call()).success,true);
+ assert.equal(verification.passed(instance_key),true);
+ assert.equal(verification.passed('other'),false);
+ assert.equal((await recover()).passed(instance_key),true);
+ assert.equal(saved.size,1);
+});

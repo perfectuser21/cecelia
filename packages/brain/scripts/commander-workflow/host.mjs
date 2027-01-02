@@ -35,7 +35,7 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
-const nativeLaunchFiles = ['verification-channel.mjs','native-recovery.mjs','capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','activity-progress-mcp.mjs','workflow-app-server.mjs','workflow-agent-bindings.mjs','workflow-agent-roles.mjs','agents-workflow-parent.mjs','agents-host-tool.mjs','../../src/lib/openai-agents-client.js','../../src/lib/openai-agents-cleanup.js','../../src/lib/openai-agents-worker-tool.js','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','run-review-policy.json','../../src/workflow-foundation/run-report.js','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
+const nativeLaunchFiles = ['activity-transitions.mjs','verification-channel.mjs','native-recovery.mjs','capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','activity-progress-mcp.mjs','workflow-app-server.mjs','workflow-agent-bindings.mjs','workflow-agent-roles.mjs','agents-workflow-parent.mjs','agents-host-tool.mjs','../../src/lib/openai-agents-client.js','../../src/lib/openai-agents-cleanup.js','../../src/lib/openai-agents-worker-tool.js','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','run-review-policy.json','../../src/workflow-foundation/run-report.js','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
 export function agentsExecutionDeadline(jobDeadline,cleanupDeadline,now=Date.now()) {
   return Math.min(jobDeadline,cleanupDeadline-Math.min(AGENTS_CLEANUP_BUDGET_MS,Math.floor(Math.max(0,cleanupDeadline-now)/3)));
 }
@@ -150,7 +150,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
             }:undefined,
             workflowSkill:pin(profile.workflow_agent.workflow_skill),
             supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
-            activityKeys:job.contract.activities.map(activity=>activity.key),
+            contract:job.contract,activityKeys:job.contract.activities.map(activity=>activity.key),
             onActivityProgress:process.connected?event=>{
               if(process.connected)process.send({type:'foundation_activity_progress',...event},()=>{});
             }:undefined,
