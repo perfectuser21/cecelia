@@ -12,7 +12,21 @@ enum Tests {
         "Peer":{"a":{"TailscaleIPs":["100.64.0.2"],"Online":false},
                 "b":{"TailscaleIPs":["100.64.0.3"],"Online":true}}}
         """.utf8)
-        let status = try JSONDecoder().decode(Probe.Status.self, from: data)
+        let status = try Probe.connectedStatus(data)
+        for (input, reason) in [
+            ("", "没有返回状态"),
+            ("not json", "无法解析"),
+            (#"{"BackendState":"NeedsLogin"}"#, "登录"),
+            (#"{"BackendState":"Stopped"}"#, "已断开"),
+            (#"{"BackendState":"Starting"}"#, "尚未就绪")
+        ] {
+            do {
+                _ = try Probe.connectedStatus(Data(input.utf8))
+                preconditionFailure("未识别状态异常")
+            } catch let error as Probe.Failure {
+                precondition(error.localizedDescription.contains(reason))
+            }
+        }
         precondition(status.inactiveRoute("100.64.0.1") == "本机")
         precondition(status.inactiveRoute("100.64.0.2") == "离线")
         precondition(status.inactiveRoute("100.64.0.3") == nil)

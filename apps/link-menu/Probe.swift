@@ -54,10 +54,7 @@ enum Probe {
             throw Failure("请先安装 Tailscale")
         }
         let data = try await run(cli, ["status", "--json"])
-        guard let status = try? decoder.decode(Status.self, from: data),
-              status.BackendState == "Running" else {
-            throw Failure("无法读取状态，请确认 Tailscale 已登录并连接")
-        }
+        let status = try connectedStatus(data)
         let relay = targets.compactMap(\.relayHost).first
         return await withTaskGroup(of: (Int, LinkSample).self) { tasks in
             for (index, target) in targets.enumerated() {
@@ -79,6 +76,19 @@ enum Probe {
             var rows: [(Int, LinkSample)] = []
             for await row in tasks { rows.append(row) }
             return rows.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+    }
+
+    static func connectedStatus(_ data: Data) throws -> Status {
+        guard !data.isEmpty else { throw Failure("Tailscale 没有返回状态，请稍后复测") }
+        guard let status = try? JSONDecoder().decode(Status.self, from: data) else {
+            throw Failure("无法解析 Tailscale 返回的状态")
+        }
+        switch status.BackendState {
+        case "Running": return status
+        case "NeedsLogin": throw Failure("请先登录 Tailscale")
+        case "Stopped": throw Failure("Tailscale 已断开，请重新连接")
+        default: throw Failure("Tailscale 尚未就绪（\(status.BackendState)），请稍后复测")
         }
     }
 
@@ -112,6 +122,9 @@ enum Probe {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: cli)
                 process.arguments = arguments
+                var environment = ProcessInfo.processInfo.environment
+                environment["TAILSCALE_BE_CLI"] = "1"
+                process.environment = environment
                 let pipe = Pipe()
                 process.standardOutput = pipe
                 process.standardError = arguments.first == "status" ? FileHandle.nullDevice : pipe
