@@ -114,7 +114,9 @@ function phaseMessages(launch,variant=''){
   const requests=()=>fs.readFileSync('requests.jsonl','utf8').trim().split('\\n').map(x=>JSON.parse(x));
   const tool=requests().find(x=>x.method==='thread/start').params.dynamicTools.find(t=>t.name==='read_verification_source');
   assert.deepEqual(tool.inputSchema.properties.instance_key.enum,['final']);
-  assert(goal.objective.includes(tool.name));
+  const prompt=goal.objective.includes('workflow-owner-prompt.txt')
+   ?fs.readFileSync('../workflow-owner-prompt.txt','utf8'):goal.objective;
+  assert(prompt.includes(tool.name));
   globalThis.follow=()=>{
    const {result}=requests().find(x=>x.id==='route');
    assert.equal(result.success,true);
